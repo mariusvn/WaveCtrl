@@ -81,11 +81,11 @@ Each has a choice made meanwhile.
 ## Platforms
 | System | What was checked |
 |---|---|
-| Linux x86-64 | built, 306 tests, every view looked at, with software Vulkan |
+| Linux x86-64 | built, 314 tests, every view looked at, with software Vulkan |
 | Windows x86-64 | cross-compiled and linked into a complete `wavectrl.exe` (GNU toolchain); never run: Wine does not start on this machine. The icon was left out of that check |
 | macOS ARM | everything compiles; the final link needs Apple's SDK, which only a Mac has |
 
-The two cross-builds are older than the live missions and the undo: they were made at `f8d1271` and not again since. The code differs from one system to another in four small places only: system fonts on Linux (`fonts.rs`), the title bar, which macOS keeps its own (`title_bar.rs`), the language of the system at the first start (never run on Windows nor macOS), and the icon and console of the Windows program. `crates/app/Cargo.toml` holds what `cargo packager` needs for the installers; none was made.
+The two cross-builds were made again with the live missions and the twelve theatres. The code differs from one system to another in four small places only: system fonts on Linux (`fonts.rs`), the title bar, which macOS keeps its own (`title_bar.rs`), the language of the system at the first start (never run on Windows nor macOS), and the icon and console of the Windows program. `crates/app/Cargo.toml` holds what `cargo packager` needs for the installers; none was made.
 
 ## Speed, measured here
 | What | Target (PLAN 2) | Measured |

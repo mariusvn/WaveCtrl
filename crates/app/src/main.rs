@@ -80,7 +80,8 @@ fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(args)
 }
 
-/// "fr_FR.UTF-8", "fr-CA" or "fr": the language alone.
+/// "fr_FR.UTF-8", "fr-CA" or "fr": the language alone. Windows gives a number instead.
+#[cfg(any(not(windows), test))]
 fn language_of_locale(locale: &str) -> Option<i18n::Language> {
     i18n::Language::from_code(&locale.split(['_', '-', '.', '@']).next()?.to_lowercase())
 }
