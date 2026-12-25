@@ -84,6 +84,7 @@ impl State {
 
 enum Choice {
     Open,
+    Connect,
     Practise,
     Recent(PathBuf),
     Close,
@@ -100,6 +101,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, is_escape_taken: bool) {
     match card.show(ctx, &open_keys).or(escapes.then_some(Choice::Close)) {
         // the card stays if the user changes their mind in the dialog
         Some(Choice::Open) => app.pending.push(Action::OpenRecording),
+        Some(Choice::Connect) => crate::connect::open(app),
         Some(Choice::Practise) => app.practise(ctx),
         Some(Choice::Recent(path)) => app.open_file(ctx, &path),
         Some(Choice::Close) => app.welcome.close(),
@@ -130,7 +132,7 @@ impl Card {
             Some(known) => Recent { path: path.clone(), title: known.title.clone(), position: known.position.clone(), day: day_text(known.opened_unix_s, now_unix_s) },
             None => Recent { path: path.clone(), title: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), position: String::new(), day: String::new() },
         };
-        Card { backdrop: Backdrop::new(&app.chart, ctx, app.is_automated()), recents: app.recent_recordings.iter().map(recent).collect() }
+        Card { backdrop: Backdrop::new(&app.published_chart, ctx, app.is_automated()), recents: app.recent_recordings.iter().map(recent).collect() }
     }
 
     fn show(&mut self, ctx: &egui::Context, open_keys: &str) -> Option<Choice> {
@@ -216,7 +218,7 @@ impl Card {
 fn start_column(ui: &Ui, column: Rect, open_keys: &str) -> Option<Choice> {
     heading(ui, column, tr!("Start"));
     let starts: [(ImageSource<'static>, &str, &str, Option<Choice>); 4] = [
-        (own_icon!("plug"), tr!("Connect to a Server…"), "", None),
+        (own_icon!("plug"), tr!("Connect to a Server…"), "", Some(Choice::Connect)),
         (icon!("open"), tr!("Open a Recording…"), open_keys, Some(Choice::Open)),
         (own_icon!("radar"), tr!("Practise Without DCS"), "", Some(Choice::Practise)),
         (own_icon!("settings"), tr!("Set Up My Server…"), "", None),
@@ -279,10 +281,14 @@ fn row(ui: &Ui, rect: Rect, id: (&str, usize), row: &Row) -> Response {
 fn links(ui: &Ui, footer: Rect) {
     ui.painter().hline(footer.x_range(), footer.top() + 0.5, Stroke::new(1.0_f32, theme::BORDER));
     let middle = footer.center().y;
+    let guide = match i18n::language() {
+        i18n::Language::French => "https://github.com/mariusvn/WaveCtrl/blob/main/docs/GUIDE.fr.md",
+        i18n::Language::English => "https://github.com/mariusvn/WaveCtrl/blob/main/docs/GUIDE.md",
+    };
     let mut left = footer.left() + 24.0;
     for (text, address) in [
         (tr!("What's new"), "https://github.com/mariusvn/WaveCtrl/releases"),
-        (tr!("Guide"), "https://github.com/mariusvn/WaveCtrl#readme"),
+        (tr!("Guide"), guide),
         (tr!("Report a problem"), "https://github.com/mariusvn/WaveCtrl/issues"),
     ] {
         let rect = draw::put(ui, pos2(left, middle), Align2::LEFT_CENTER, draw::cut(ui, text, draw::body(), theme::LINK, 200.0));

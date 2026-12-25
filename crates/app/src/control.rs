@@ -60,6 +60,11 @@ pub fn opened(app: &mut App) {
     (app.selected, app.hovered) = (None, None);
     app.traffic = scope::traffic::Traffic::default();
     app.control.floating.forget();
+    if let Some(session) = &app.session {
+        // without any time of entry nobody will ever be in it
+        app.control.floating.let_inbound(session.plans.iter().any(|plan| plan.entry_time_s.is_some()));
+    }
+    app.approach.forget();
     app.control.alerts = Alerts::default();
     app.work.forget();
     app.control.radio = app.session.as_ref().map(|session| Box::new(PractiseRadio::new(&session.exercise, &app.chart, session.duration_s)) as Box<dyn Radio>);
@@ -89,7 +94,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     app.control.hovered_in_list = None;
     crate::bars::tool_palette(app, ui);
     if !app.panels_hidden {
-        ui::panels::docks(app, ui, "Control");
+        crate::panels::docks(app, ui, "Control");
     }
     crate::work::command_line(app, ui);
     // before the scope, whose labels avoid them; they are in layers above it, so they are drawn over it and take the mouse first

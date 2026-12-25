@@ -142,6 +142,46 @@ pub struct Ask {
     pub since_s: f64,
 }
 
+/// What the orders are about: an order replaces the ones before it on the same topic, and leaves the others.
+#[derive(Clone, Copy)]
+enum Topic {
+    Control,
+    Level,
+    /// A heading ends the direct route, and a direct route the heading.
+    Route,
+    Speed,
+    Approach,
+    /// What is asked by a neighbour is settled by an exit level.
+    Exit,
+    Name,
+    Note,
+    Identity,
+    Count,
+    Type,
+    Plan,
+}
+
+pub const TOPICS: usize = Topic::Plan as usize + 1;
+
+impl Order {
+    fn topic(&self) -> Topic {
+        match self {
+            Order::Announce | Order::Assume | Order::Transfer(_) | Order::Concern | Order::Release => Topic::Control,
+            Order::Level(_) => Topic::Level,
+            Order::Heading(_) | Order::Direct(_) => Topic::Route,
+            Order::Speed(_) => Topic::Speed,
+            Order::Approach(_) => Topic::Approach,
+            Order::ExitLevel(_) | Order::Ask { .. } | Order::AcceptAsk | Order::RefuseAsk => Topic::Exit,
+            Order::Declare { .. } | Order::DeclareHostile | Order::DeclareFriend | Order::DeclareUnknown | Order::DeclareNeutral => Topic::Identity,
+            Order::DeclareCount(_) => Topic::Count,
+            Order::DeclareType(_) => Topic::Type,
+            Order::MatchPlan(_) | Order::UnmatchPlan => Topic::Plan,
+            Order::Name(_) => Topic::Name,
+            Order::Note(_) => Topic::Note,
+        }
+    }
+}
+
 /// What was done with one flight or echo.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Work {
@@ -165,10 +205,13 @@ pub struct Work {
     pub declared_type: Option<String>,
     /// Callsign of the plan that a controller gave to this echo: no code says so.
     pub plan_by_hand: Option<String>,
+    /// Seconds of the last order on each topic, those that take something back included.
+    pub last_order_s: [Option<f64>; TOPICS],
 }
 
 impl Work {
     fn apply(&mut self, command: &Command) {
+        self.last_order_s[command.order.topic() as usize] = Some(command.time_s);
         match command.order.clone() {
             Order::Approach(approach) => self.approach = Some(approach),
             Order::Announce => self.state = ControlState::Announced,
@@ -220,6 +263,51 @@ impl Work {
         }
     }
 
+    /// The same aircraft was worked on under two names: on each topic, the last word holds.
+    fn join(&mut self, other: &Work) {
+        let is_later: [bool; TOPICS] = std::array::from_fn(|topic| other.last_order_s[topic] > self.last_order_s[topic]);
+        let is_later = |topic: Topic| is_later[topic as usize];
+        if is_later(Topic::Control) {
+            (self.state, self.transferred_to) = (other.state, other.transferred_to.clone());
+        }
+        if is_later(Topic::Level) {
+            (self.cleared_level, self.cleared_level_since_s) = (other.cleared_level, other.cleared_level_since_s);
+        }
+        if is_later(Topic::Route) {
+            (self.heading, self.direct) = (other.heading, other.direct.clone());
+        }
+        if is_later(Topic::Speed) {
+            self.speed = other.speed;
+        }
+        if is_later(Topic::Approach) {
+            self.approach = other.approach;
+        }
+        if is_later(Topic::Exit) {
+            (self.exit_level, self.ask) = (other.exit_level, other.ask.clone());
+        }
+        if is_later(Topic::Name) {
+            self.name.clone_from(&other.name);
+        }
+        if is_later(Topic::Note) {
+            self.note.clone_from(&other.note);
+        }
+        if is_later(Topic::Identity) {
+            self.declaration.clone_from(&other.declaration);
+        }
+        if is_later(Topic::Count) {
+            self.declared_count = other.declared_count;
+        }
+        if is_later(Topic::Type) {
+            self.declared_type.clone_from(&other.declared_type);
+        }
+        if is_later(Topic::Plan) {
+            self.plan_by_hand.clone_from(&other.plan_by_hand);
+        }
+        for (last_s, other_s) in self.last_order_s.iter_mut().zip(other.last_order_s) {
+            *last_s = if other_s > *last_s { other_s } else { *last_s };
+        }
+    }
+
     fn declare(&mut self, identity: Identity, author: String, time_s: f64) {
         self.declaration = (identity != Identity::Pending).then_some(Declaration { identity, author, time_s });
     }
@@ -241,6 +329,12 @@ impl Board {
     pub fn give(&mut self, command: Command) {
         let place = self.commands.partition_point(|earlier| earlier.time_s <= command.time_s);
         self.commands.insert(place, command);
+    }
+
+    /// The last one that is the same: the others stay. Whether there was one.
+    pub fn take_back(&mut self, command: &Command) -> bool {
+        let place = self.commands.iter().rposition(|given| given == command);
+        place.map(|place| self.commands.remove(place)).is_some()
     }
 
     pub fn until(&self, time_s: f64) -> &[Command] {
@@ -311,8 +405,51 @@ impl Contact {
     }
 }
 
+/// Unlawful interference, radio failure, emergency: codes that every pilot may answer, and that no plan has.
+pub fn is_emergency_code(code: u16) -> bool {
+    matches!(code, 7500 | 7600 | 7700)
+}
+
+/// Which code finds the plan of a track: the one it answers, or the one it answered until it called for help. That one is a memory of
+/// the same track, and a track that answers it now has the last word.
+#[derive(Default)]
+struct CodesHeard {
+    /// How many tracks answer each code, and how many answered it before an emergency code.
+    counts: HashMap<u16, [u32; 2]>,
+}
+
+impl CodesHeard {
+    fn of(tracks: &[Track]) -> CodesHeard {
+        let mut heard = CodesHeard::default();
+        for track in tracks {
+            if let Some(code) = track.code {
+                heard.counts.entry(code).or_default()[0] += 1;
+            }
+            if let Some(code) = Self::remembered(track) {
+                heard.counts.entry(code).or_default()[1] += 1;
+            }
+        }
+        heard
+    }
+
+    fn remembered(track: &Track) -> Option<u16> {
+        track.code_before_emergency.filter(|_| track.code.is_some_and(is_emergency_code))
+    }
+
+    /// One track alone has it.
+    fn is_found(&self, code: u16) -> bool {
+        matches!(self.counts.get(&code), Some([1, _] | [0, 1]))
+    }
+
+    fn code_of(&self, track: &Track) -> Option<u16> {
+        let is_heard_nowhere = |code: &u16| self.counts.get(code).is_some_and(|[heard, _]| *heard == 0);
+        Self::remembered(track).filter(is_heard_nowhere).or(track.code).filter(|&code| self.is_found(code))
+    }
+}
+
 /// Joins tracks, plans and work. A plan is matched to a track by its code, when one track alone answers with it and no other plan has it;
 /// else to the track a controller gave it to. That word lasts as long as the track: the tracker never gives a number twice.
+/// A flight that changes to 7500, 7600 or 7700 keeps its plan: it is still the same track.
 pub fn contacts(picture: &Picture, plans: &[Arc<FlightPlan>], works: &HashMap<Subject, Work>) -> Vec<Contact> {
     let mut plan_of_code: HashMap<u16, Option<&Arc<FlightPlan>>> = HashMap::new();
     for plan in plans {
@@ -321,28 +458,31 @@ pub fn contacts(picture: &Picture, plans: &[Arc<FlightPlan>], works: &HashMap<Su
         plan_of_code.entry(code).and_modify(|only| *only = None).or_insert(Some(plan));
     }
     let only_plan_of = |code: u16| plan_of_code.get(&code).copied().flatten();
-    let mut tracks_with_code: HashMap<u16, u32> = HashMap::new();
-    for code in picture.tracks.iter().filter_map(|track| track.code) {
-        *tracks_with_code.entry(code).or_default() += 1;
-    }
-    let is_alone_with = |code: u16| tracks_with_code.get(&code) == Some(&1);
+    let heard = CodesHeard::of(&picture.tracks);
     // the tracker may have joined two tracks: what was said of the other one still holds
-    let said_of = |track: &Track| std::iter::once(&track.number).chain(&track.former_numbers).find_map(|&number| works.get(&Subject::Track(number)));
-    let given_by_hand = |track: &Track| {
-        let callsign = said_of(track)?.plan_by_hand.as_ref()?;
+    let said_of = |track: &Track| {
+        let mut said = Work::default();
+        std::iter::once(&track.number).chain(&track.former_numbers).filter_map(|&number| works.get(&Subject::Track(number))).for_each(|work| said.join(work));
+        said
+    };
+    let given_by_hand = |said: &Work| {
+        let callsign = said.plan_by_hand.as_ref()?;
         let plan = plans.iter().find(|plan| plan.callsign == *callsign)?;
         // the transponder has the last word
-        let is_found_by_code = plan.code.is_some_and(|code| is_alone_with(code) && only_plan_of(code).is_some_and(|only| Arc::ptr_eq(only, plan)));
+        let is_found_by_code = plan.code.is_some_and(|code| heard.is_found(code) && only_plan_of(code).is_some_and(|only| Arc::ptr_eq(only, plan)));
         (!is_found_by_code).then_some(plan)
     };
     let contact = |track: &Track| {
-        let by_code = track.code.filter(|&code| is_alone_with(code)).and_then(only_plan_of);
-        let by_hand = if by_code.is_none() { given_by_hand(track) } else { None };
-        let mut contact = Contact { track: track.clone(), plan: by_code.or(by_hand).cloned(), work: Work::default() };
-        let own = if contact.plan.is_some() { works.get(&contact.subject()) } else { said_of(track) };
-        contact.work = own.cloned().unwrap_or_default();
-        contact.work.plan_by_hand = by_hand.map(|plan| plan.callsign.clone());
-        contact
+        let by_code = heard.code_of(track).and_then(only_plan_of);
+        let said = said_of(track);
+        let by_hand = if by_code.is_none() { given_by_hand(&said) } else { None };
+        let plan = by_code.or(by_hand).cloned();
+        // a name does not wipe what was said of the echo that takes it: declared hostile, it stays so, and what says a friend is shown
+        let of_flight = plan.as_ref().and_then(|plan| works.get(&Subject::Callsign(plan.callsign.clone())));
+        let mut work = of_flight.cloned().unwrap_or_default();
+        work.join(&said);
+        work.plan_by_hand = by_hand.map(|plan| plan.callsign.clone());
+        Contact { track: track.clone(), plan, work }
     };
     picture.tracks.iter().map(contact).collect()
 }
@@ -393,6 +533,54 @@ mod tests {
         assert_eq!((work.direct, work.heading), (None, Some(120)));
     }
 
+    fn said_of_track(time_s: f64, number: u32, order: Order) -> Command {
+        Command { time_s, subject: Subject::Track(number), order }
+    }
+
+    #[test]
+    fn a_word_on_an_echo_outlives_its_name() {
+        let hostile = |by: &str| Order::Declare { identity: Identity::Hostile, by: by.into() };
+        let plans = vec![Arc::new(FlightPlan { callsign: "ENFLD11".into(), code: Some(4201), is_friend: true, ..FlightPlan::default() })];
+        let picture = |code| Picture { tracks: vec![Track { number: 1, code, ..Track::default() }], ..Picture::default() };
+        let mut board = Board::new(vec![command(1.0, Order::Assume), said_of_track(5.0, 1, hostile("SA")), said_of_track(6.0, 1, Order::Note("fast".into()))]);
+        board.commands[0].subject = Subject::Callsign("ENFLD11".into());
+        // recognised by its code, or by a controller
+        let by_code = contacts(&picture(Some(4201)), &plans, &board.works_at(9.0)).remove(0);
+        board.give(said_of_track(7.0, 1, Order::MatchPlan("ENFLD11".into())));
+        let by_hand = contacts(&picture(None), &plans, &board.works_at(9.0)).remove(0);
+        for contact in [&by_code, &by_hand] {
+            assert_eq!((contact.name().as_str(), contact.work.state, contact.work.note.as_deref()), ("ENFLD11", ControlState::Assumed, Some("fast")));
+            let known = identity::known(contact);
+            assert!(known.identity == Identity::Hostile && known.contradicted_by.is_some(), "{known:?}");
+        }
+        // taken back under its new name, it does not come again from the echo
+        board.give(Command { time_s: 8.0, subject: by_hand.subject(), order: Order::declare(Identity::Pending) });
+        assert_eq!(contacts(&picture(None), &plans, &board.works_at(9.0))[0].work.declaration, None);
+    }
+
+    #[test]
+    fn two_tracks_joined_keep_the_last_word_on_each_topic() {
+        let board = Board::new(vec![
+            said_of_track(1.0, 1, Order::Assume),
+            said_of_track(2.0, 1, Order::Level(160)),
+            said_of_track(3.0, 2, Order::Level(90)),
+            said_of_track(4.0, 2, Order::Declare { identity: Identity::Hostile, by: "SA".into() }),
+            said_of_track(5.0, 2, Order::DeclareCount(2)),
+            said_of_track(6.0, 1, Order::DeclareCount(0)),
+        ]);
+        let track = Track { number: 1, former_numbers: vec![2], ..Track::default() };
+        let work = contacts(&Picture { tracks: vec![track], ..Picture::default() }, &[], &board.works_at(9.0)).remove(0).work;
+        assert_eq!((work.state, work.cleared_level, work.declared_count), (ControlState::Assumed, Some(90), None));
+        assert_eq!(work.declaration.map(|declaration| declaration.identity), Some(Identity::Hostile));
+    }
+
+    #[test]
+    fn an_order_is_taken_back_alone() {
+        let mut board = Board::new(vec![command(1.0, Order::Level(160)), command(2.0, Order::Level(180)), command(2.0, Order::Level(160))]);
+        assert!(board.take_back(&command(2.0, Order::Level(180))) && !board.take_back(&command(2.0, Order::Level(180))));
+        assert_eq!(board.all().len(), 2);
+    }
+
     /// Two aircraft with the same code: neither may be given the name.
     #[test]
     fn a_plan_belongs_to_the_only_track_with_its_code() {
@@ -401,6 +589,24 @@ mod tests {
         let names = |tracks: Vec<Track>| contacts(&Picture { tracks, ..Picture::default() }, &plans, &HashMap::new()).iter().map(Contact::name).collect::<Vec<_>>();
         assert_eq!(names(vec![track(1, Some(4201)), track(2, None)]), ["ENFLD11", "P2"]);
         assert_eq!(names(vec![track(1, Some(4201)), track(2, Some(4201))]), ["P1", "P2"]);
+    }
+
+    #[test]
+    fn a_flight_in_distress_keeps_its_plan_and_its_work() {
+        let track = |number, code, code_before_emergency| Track { number, code, code_before_emergency, ..Track::default() };
+        let plans = vec![Arc::new(FlightPlan { callsign: "ENFLD11".into(), code: Some(4201), ..FlightPlan::default() })];
+        let board = Board::new(vec![Command { time_s: 1.0, subject: Subject::Callsign("ENFLD11".into()), order: Order::Assume }]);
+        let seen = |tracks: Vec<Track>| contacts(&Picture { tracks, ..Picture::default() }, &plans, &board.works_at(2.0));
+        let names = |tracks| seen(tracks).iter().map(Contact::name).collect::<Vec<_>>();
+        for code in [7500, 7600, 7700] {
+            let contacts = seen(vec![track(1, Some(code), Some(4201))]);
+            assert_eq!((contacts[0].name().as_str(), contacts[0].work.state, contacts[0].is_matched_by_hand()), ("ENFLD11", ControlState::Assumed, false));
+        }
+        // another code is a change of code; a track that never said it is nobody
+        assert_eq!(names(vec![track(1, Some(1200), Some(4201)), track(2, Some(7700), None)]), ["P1", "P2"]);
+        // the code that is answered now against the one that is remembered, and two memories of it
+        assert_eq!(names(vec![track(1, Some(7700), Some(4201)), track(2, Some(4201), None)]), ["P1", "ENFLD11"]);
+        assert_eq!(names(vec![track(1, Some(7700), Some(4201)), track(2, Some(7600), Some(4201))]), ["P1", "P2"]);
     }
 
     /// Two plans with the same code: the track that answers with it may be either.

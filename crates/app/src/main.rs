@@ -5,6 +5,7 @@ mod action;
 mod app;
 mod approach;
 mod bars;
+mod connect;
 mod control;
 mod coverage;
 mod debrief;
@@ -42,6 +43,8 @@ pub struct Args {
     at_s: Option<f64>,
     /// Draw the window, save a PNG of it and quit (visual checks).
     screenshot: Option<PathBuf>,
+    /// A server to join: "10.0.0.2" or "10.0.0.2:42674".
+    connect: Option<String>,
     /// Synthetic input (see `ui::automation`).
     script: Option<String>,
     /// Actions to run at start (names of keymap.txt).
@@ -50,7 +53,7 @@ pub struct Args {
     language: Option<i18n::Language>,
 }
 
-const USAGE: &str = "usage: wavectrl [recording.acmi] [--at seconds] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action]";
+const USAGE: &str = "usage: wavectrl [recording.acmi] [--connect host[:port]] [--at seconds] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action]";
 
 fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args::default();
@@ -60,6 +63,7 @@ fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             "--at" => args.at_s = Some(value()?.parse().ok().filter(|seconds: &f64| seconds.is_finite() && *seconds >= 0.0).ok_or("--at 300")?),
             "--screenshot" => args.screenshot = Some(value()?.into()),
             "--script" => args.script = Some(value()?),
+            "--connect" => args.connect = Some(value()?),
             "--exec" => args.exec = value()?.split(',').map(str::to_string).collect(),
             "--lang" => args.language = Some(i18n::Language::from_code(&value()?).ok_or("--lang en|fr")?),
             "--size" => {
@@ -73,6 +77,38 @@ fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
         }
     }
     Ok(args)
+}
+
+/// "fr_FR.UTF-8", "fr-CA" or "fr": the language alone.
+fn language_of_locale(locale: &str) -> Option<i18n::Language> {
+    i18n::Language::from_code(&locale.split(['_', '-', '.', '@']).next()?.to_lowercase())
+}
+
+/// None: it could not be read, or it is none of ours.
+fn language_of_system() -> Option<i18n::Language> {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            safe fn GetUserDefaultUILanguage() -> u16;
+        }
+        // the ten lower bits are the language, the others the country
+        const FRENCH: u16 = 0x0c;
+        (GetUserDefaultUILanguage() & 0x3ff == FRENCH).then_some(i18n::Language::French)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // a program that is not started from a terminal has no LANG there. The line after the bracket: `    "fr-FR",`
+        let output = std::process::Command::new("defaults").args(["read", "-g", "AppleLanguages"]).output().ok()?;
+        let list = String::from_utf8_lossy(&output.stdout).into_owned();
+        language_of_locale(list.lines().nth(1)?.trim().trim_matches(['"', ',']))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        // the first that is set decides, as for any program
+        let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().filter_map(|name| std::env::var(name).ok()).find(|locale| !locale.is_empty())?;
+        language_of_locale(&locale)
+    }
 }
 
 fn main() -> std::process::ExitCode {
@@ -93,7 +129,9 @@ fn main() -> std::process::ExitCode {
     let settings: HashMap<String, String> = if automated { Default::default() } else { startup::saved_settings() };
     let saved_language = settings.get("language").and_then(|code| i18n::Language::from_code(code));
     // before any text is drawn, the native loading card included; the first call wins
-    i18n::set_language(args.language.or(saved_language).unwrap_or_default());
+    // at the first start, that of the system; a check must not depend on it
+    let of_system = || if automated { None } else { language_of_system() };
+    i18n::set_language(args.language.or(saved_language).or_else(of_system).unwrap_or_default());
     // eframe multiplies it by the size of the interface
     let interface_size = settings.get("preferences").map_or(100, |setting| preferences::Preferences::from_setting(setting).interface_size);
     let least_window_divisor = (interface_size as f32 / 100.0).max(1.0);
@@ -120,6 +158,12 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_language_of_the_system_is_read() {
+        use i18n::Language::{English, French};
+        assert_eq!(["fr_FR.UTF-8", "fr-CA", "fr", "en_GB", "C.UTF-8", "de_DE@euro"].map(language_of_locale), [Some(French), Some(French), Some(French), Some(English), None, None]);
+    }
 
     #[test]
     fn reads_the_command_line() {

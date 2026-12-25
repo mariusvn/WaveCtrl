@@ -169,7 +169,7 @@ fn no_track_without_an_aircraft() {
 fn the_break_of_the_sample_is_followed_leg_by_leg() {
     let runway = Runway { name: "07".into(), true_heading_deg: 69.0, length_ft: 7870.0, glide_path_deg: 3.0, decision_altitude_ft: 245.0 };
     let position = [-8.3, -18.6].map(|nm| nm * METRES_PER_NM);
-    let kobuleti = Airfield { name: "Kobuleti".into(), code: "KBL".into(), position, elevation_ft: 45.0, runway, pattern: Default::default() };
+    let kobuleti = Airfield { name: "Kobuleti".into(), code: "KBL".into(), position, elevation_ft: 45.0, runway, other_runways: Vec::new(), pattern: Default::default() };
     let mut replay = replay_of(sample());
     let number = track_with_code(&replay.picture_at(300.0), 4256).number;
     let (mut before, mut legs) = (None, Vec::new());

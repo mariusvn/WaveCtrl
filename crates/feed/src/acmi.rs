@@ -1,4 +1,4 @@
-//! Reader of ACMI 2.x, Tacview's text format (PLAN.md, 6).
+//! Reader of ACMI 2.x, Tacview's text format (PLAN.md, 6), whether it comes whole from a file or bit by bit from a running mission.
 //!
 //! What the format leaves open is settled so:
 //! - Frames may come out of order: samples are sorted by time, and the last one written wins for a same time. "Unchanged" fields of
@@ -13,10 +13,14 @@
 //! - Objects that never had a position are left out.
 //! - Positions without `U|V` go through `projection`, around the reference point of the file, or around the first position when
 //!   there is no reference. Should a file mix both kinds, a place given in both ties them together.
+//!
+//! A stream gives the same recording as its file, but for what cannot be known before it comes: a name or a side written later than
+//! the first positions only holds from there on, and a heading that the source does not give is that of the movement so far.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
+use world::recording::{order_codes, order_samples};
 use world::{Event, EventKind, Flat, Object, ObjectId, Recording, Sample, Side};
 
 use crate::projection::{Geographic, TangentPlane};
@@ -33,6 +37,9 @@ const MAX_TIME_S: f64 = 1e7;
 /// A frame that comes later than this after the one before is damage, unless the next one agrees with it.
 const LONGEST_SILENCE_S: f64 = 6.0 * 3600.0;
 
+/// Far more than the longest mission has; whoever sends us lines without end does not fill the memory.
+const MAX_LIVES: usize = 500_000;
+
 /// One anchor for each cell of this size, in degrees: some 5 km.
 const ANCHOR_CELL_DEG: f64 = 0.05;
 const MAX_ANCHORS: usize = 512;
@@ -40,72 +47,140 @@ const MAX_ANCHORS: usize = 512;
 /// Without a heading in the source, a shorter move between samples does not tell where the nose points.
 const MIN_MOVE_FOR_HEADING_M: f64 = 1.0;
 
+/// Slower than this over the map, an aircraft may be left out of frames because it stands still.
+const LEAST_FLIGHT_MPS: f64 = 25.0;
+/// A longer silence about an aircraft in flight is a cut, not the pace of the source.
+const LONGEST_PACE_S: f64 = 10.0;
+
 type Reason = &'static str;
 
 pub fn parse(bytes: &[u8]) -> Result<Loaded, String> {
-    let mut lines = Lines::new(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)).peekable();
-    if !lines.next().is_some_and(|(_, line)| line.trim_ascii() == HEADER.as_bytes()) {
-        return Err(format!("this is not an ACMI recording: its first line is not {HEADER}"));
-    }
-    if let Some(version) = lines.peek().and_then(|(_, line)| line.strip_prefix(b"FileVersion=")) {
-        let version = version.trim_ascii();
-        if version != b"2" && !version.starts_with(b"2.") {
-            return Err(format!("ACMI version {} is not supported, only 2.x is", String::from_utf8_lossy(version)));
+    let mut stream = Stream::default();
+    stream.push(bytes)?;
+    stream.end()?;
+    Ok(Loaded { recording: stream.reader.take(), damages: stream.damages, damage_count: stream.damage_count })
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Expected {
+    #[default]
+    Header,
+    Version,
+    Body,
+}
+
+/// Cuts into lines a text that comes in any number of parts, and reads them.
+#[derive(Default)]
+pub struct Stream {
+    pub reader: Reader,
+    expected: Expected,
+    /// The beginning of a line whose end did not come yet.
+    unfinished: Vec<u8>,
+    lines_read: usize,
+    /// The first ones.
+    damages: Vec<Damage>,
+    damage_count: usize,
+}
+
+impl Stream {
+    /// An error means that this is not a recording at all; damaged lines are only counted.
+    pub fn push(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if self.unfinished.is_empty() {
+            let read_bytes = self.read_lines(bytes)?;
+            self.unfinished.extend_from_slice(&bytes[read_bytes..]);
+            return Ok(());
         }
-        lines.next();
+        let mut text = std::mem::take(&mut self.unfinished);
+        text.extend_from_slice(bytes);
+        let read_bytes = self.read_lines(&text)?;
+        text.drain(..read_bytes);
+        self.unfinished = text;
+        Ok(())
     }
 
-    let mut reader = Reader { is_time_known: true, ..Reader::default() };
-    let mut damages = Vec::new();
-    let mut damage_count = 0;
-    for (line_number, line) in lines {
+    /// Nothing follows: what remains is the last line, though nothing ends it.
+    pub fn end(&mut self) -> Result<(), String> {
+        let line = std::mem::take(&mut self.unfinished);
+        if !line.is_empty() {
+            self.read_line(&line)?;
+        }
+        if self.expected == Expected::Header { Err(no_header()) } else { Ok(()) }
+    }
+
+    /// Another connection to the same source begins with the header again.
+    pub fn begin_again(&mut self) {
+        (self.expected, self.lines_read) = (Expected::Header, 0);
+        self.unfinished.clear();
+        self.reader.begin_again();
+    }
+
+    /// Of the line that did not end yet.
+    pub fn unfinished_bytes(&self) -> usize {
+        self.unfinished.len()
+    }
+
+    /// Returns the length of the lines that were whole.
+    fn read_lines(&mut self, text: &[u8]) -> Result<usize, String> {
+        let mut read_bytes = 0;
+        while let Some((length, line_count)) = length_of_line(&text[read_bytes..]) {
+            self.read_line(&text[read_bytes..read_bytes + length - 1])?;
+            // those that a backslash joined count too, for whoever looks for a damaged line in an editor
+            self.lines_read += line_count - 1;
+            read_bytes += length;
+        }
+        Ok(read_bytes)
+    }
+
+    fn read_line(&mut self, line: &[u8]) -> Result<(), String> {
+        self.lines_read += 1;
+        match self.expected {
+            Expected::Header => {
+                if line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line).trim_ascii() != HEADER.as_bytes() {
+                    return Err(no_header());
+                }
+                self.expected = Expected::Version;
+                return Ok(());
+            }
+            Expected::Version => {
+                self.expected = Expected::Body;
+                if let Some(version) = line.strip_prefix(b"FileVersion=") {
+                    let version = version.trim_ascii();
+                    if version != b"2" && !version.starts_with(b"2.") {
+                        return Err(format!("ACMI version {} is not supported, only 2.x is", String::from_utf8_lossy(version)));
+                    }
+                    return Ok(());
+                }
+            }
+            Expected::Body => {}
+        }
         // a pilot's name cut in the middle of a letter must not cost the whole line
-        if let Err(reason) = reader.read_line(&String::from_utf8_lossy(line)) {
-            damage_count += 1;
-            if damages.len() < MAX_DAMAGES_KEPT {
-                damages.push(Damage { line: line_number, reason: reason.into() });
+        if let Err(reason) = self.reader.read_line(&String::from_utf8_lossy(line)) {
+            self.damage_count += 1;
+            if self.damages.len() < MAX_DAMAGES_KEPT {
+                self.damages.push(Damage { line: self.lines_read, reason: reason.into() });
             }
         }
-    }
-    Ok(Loaded { recording: reader.finish(), damages, damage_count })
-}
-
-/// Lines with the number of the first one they come from: a backslash at the end of a line continues it on the next.
-struct Lines<'a> {
-    rest: &'a [u8],
-    next_number: usize,
-}
-
-impl<'a> Lines<'a> {
-    fn new(bytes: &'a [u8]) -> Lines<'a> {
-        Lines { rest: bytes, next_number: 1 }
+        Ok(())
     }
 }
 
-impl<'a> Iterator for Lines<'a> {
-    type Item = (usize, &'a [u8]);
+fn no_header() -> String {
+    format!("this is not an ACMI recording: its first line is not {HEADER}")
+}
 
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.rest.is_empty() {
-            return None;
+/// Bytes of the first line, its end included, and how many lines an editor shows for it: a backslash at the end of one continues it on
+/// the next. None as long as its end did not come.
+fn length_of_line(text: &[u8]) -> Option<(usize, usize)> {
+    let is_comment = text.starts_with(b"//");
+    let mut start = 0;
+    let mut line_count = 1;
+    loop {
+        let end = start + text[start..].iter().position(|&byte| byte == b'\n')?;
+        if is_comment || !is_continued(&text[start..end]) {
+            return Some((end + 1, line_count));
         }
-        let text = self.rest;
-        let number = self.next_number;
-        let is_comment = text.starts_with(b"//");
-        let mut searched_from = 0;
-        let end = loop {
-            let Some(offset) = text[searched_from..].iter().position(|&byte| byte == b'\n') else {
-                break text.len();
-            };
-            self.next_number += 1;
-            let line_end = searched_from + offset;
-            if is_comment || !is_continued(&text[searched_from..line_end]) {
-                break line_end;
-            }
-            searched_from = line_end + 1;
-        };
-        self.rest = text.get(end + 1..).unwrap_or_default();
-        Some((number, &text[..end]))
+        start = end + 1;
+        line_count += 1;
     }
 }
 
@@ -132,6 +207,7 @@ struct Cursor {
 /// One object between its appearance and its removal.
 #[derive(Default)]
 struct Life {
+    /// As it is now, with the samples and the codes that were not taken yet.
     object: Object,
     cursor: Cursor,
     /// Indexes of the samples whose position is still `[longitude, latitude]`, relative to the reference point.
@@ -142,6 +218,13 @@ struct Life {
     anchor_cell: Option<(i32, i32)>,
     /// Its identifier belonged to an object removed before.
     is_newcomer: bool,
+    /// Something of it is to be taken.
+    is_touched: bool,
+    /// The last sample that was taken, since the last connection.
+    last_taken: Option<Sample>,
+    was_taken: bool,
+    /// The source did not speak of it since the last connection.
+    is_unconfirmed: bool,
 }
 
 enum Subject {
@@ -151,26 +234,55 @@ enum Subject {
 }
 
 #[derive(Default)]
-struct Reader {
+pub struct Reader {
     lives: Vec<Life>,
+    /// Those with something to take.
+    touched: Vec<usize>,
     /// The latest life of each identifier of the file.
     latest_lives: HashMap<u64, usize>,
+    /// Identifiers given to newcomers, or found taken on the way, counted down from the largest.
+    newcomer_ids_used: u64,
+    /// Not taken yet.
     events: Vec<(Event, Vec<Subject>)>,
     time_s: f64,
-    is_time_known: bool,
+    /// The line of the frame could not be read: when what follows happens is not known.
+    is_time_lost: bool,
     /// The earliest one.
     first_frame_s: Option<f64>,
     /// The time of a frame that came too long after the one before.
     doubtful_frame_s: Option<f64>,
+    /// Second 0 of the recording, once something was taken.
+    start_s: Option<f64>,
     title: String,
     /// `ReferenceTime`.
     reference_unix_s: i64,
     reference: Geographic,
+    /// Where positions without flat coordinates are laid, once there is one.
+    plane: Option<TangentPlane>,
     /// A place known both ways, before the reference is added.
     anchor: Option<(Geographic, Flat)>,
-    /// Places by cell, before the reference is added, with their flat position when the file gives it.
-    anchors: BTreeMap<(i32, i32), (Geographic, Option<Flat>)>,
+    anchor_cells: BTreeSet<(i32, i32)>,
+    /// Not taken yet: one place for each cell, before the reference is added, with its flat position when the file gives it.
+    anchors: Vec<(Geographic, Option<Flat>)>,
+
+    // of a source that is followed
+    /// The latest one, and the latest that another one followed.
+    newest_frame_s: Option<f64>,
+    newest_whole_frame_s: Option<f64>,
+    /// In a row, far before the latest one.
+    frames_far_back: u32,
+    frames_since_beginning: u32,
+    /// `ReferenceTime` before the last connection.
+    former_unix_s: Option<i64>,
+    /// When the former connection was lost, until what is missing since then is dropped.
+    cut_s: Option<f64>,
+    /// Between two samples of an aircraft in flight.
+    longest_gap_s: f64,
 }
+
+/// Frames may come out of order, but not by this much, nor several times in a row: the clock of the source went back.
+const FAR_BACK_S: f64 = 60.0;
+const FRAMES_TO_GO_BACK: u32 = 3;
 
 impl Reader {
     fn read_line(&mut self, line: &str) -> Result<(), Reason> {
@@ -187,14 +299,13 @@ impl Reader {
             id => {
                 // read whole before anything is applied: a damaged line changes nothing
                 let update = ObjectUpdate::parse(properties)?;
-                self.apply(id, &update);
-                Ok(())
+                self.apply(id, &update)
             }
         }
     }
 
     fn start_frame(&mut self, time: &str) -> Result<(), Reason> {
-        self.is_time_known = false;
+        self.is_time_lost = true;
         let time_s = parse_number(time, MAX_TIME_S)?.ok_or("a frame without its time")?;
         let is_after_silence = |before_s: f64| time_s - before_s > LONGEST_SILENCE_S;
         let is_confirmed = self.doubtful_frame_s.is_some_and(|doubtful_s| time_s >= doubtful_s && !is_after_silence(doubtful_s));
@@ -205,18 +316,34 @@ impl Reader {
         self.doubtful_frame_s = None;
         // turns -0 into 0, which sorting would otherwise tell apart
         self.time_s = time_s + 0.0;
-        self.is_time_known = true;
+        self.is_time_lost = false;
         self.first_frame_s = Some(self.first_frame_s.map_or(self.time_s, |first_s| first_s.min(self.time_s)));
+        let is_far_back = self.newest_frame_s.is_some_and(|newest_s| self.time_s < newest_s - FAR_BACK_S);
+        self.frames_far_back = if is_far_back { self.frames_far_back + 1 } else { 0 };
+        self.frames_since_beginning = self.frames_since_beginning.saturating_add(1);
+        self.newest_whole_frame_s = self.newest_frame_s;
+        self.newest_frame_s = Some(self.newest_frame_s.map_or(self.time_s, |newest_s| newest_s.max(self.time_s)));
         Ok(())
     }
 
     fn remove(&mut self, id: &str) -> Result<(), Reason> {
         let id = parse_id(id.split(',').next().unwrap_or(id))?;
         if let Some(&index) = self.latest_lives.get(&id) {
-            let removed_s = &mut self.lives[index].object.removed_s;
-            *removed_s = Some(removed_s.map_or(self.time_s, |known_s| known_s.min(self.time_s)));
+            self.remove_life(index, self.time_s);
         }
         Ok(())
+    }
+
+    fn remove_life(&mut self, index: usize, time_s: f64) {
+        let removed_s = &mut self.lives[index].object.removed_s;
+        *removed_s = Some(removed_s.map_or(time_s, |known_s| known_s.min(time_s)));
+        self.touch(index);
+    }
+
+    fn touch(&mut self, index: usize) {
+        if !std::mem::replace(&mut self.lives[index].is_touched, true) {
+            self.touched.push(index);
+        }
     }
 
     fn read_global_properties(&mut self, properties: &str) -> Result<(), Reason> {
@@ -264,7 +391,9 @@ impl Reader {
             rest = "";
         }
         if kind == EventKind::Destroyed && let Some(Subject::Life(index)) = subjects.first() {
-            self.lives[*index].object.destroyed_s.get_or_insert(self.time_s);
+            let index = *index;
+            self.lives[index].object.destroyed_s.get_or_insert(self.time_s);
+            self.touch(index);
         }
         let event = Event { time_s: self.time_s, kind, objects: Vec::new(), text: unescaped(rest).into_owned() };
         self.events.push((event, subjects));
@@ -274,18 +403,26 @@ impl Reader {
         self.latest_lives.get(&id).map_or(Subject::Unknown(ObjectId(id)), |&index| Subject::Life(index))
     }
 
-    fn apply(&mut self, id: u64, update: &ObjectUpdate) {
+    fn apply(&mut self, id: u64, update: &ObjectUpdate) -> Result<(), Reason> {
         let time_s = self.time_s;
         let known_index = self.latest_lives.get(&id).copied();
         let current_index = known_index
             .filter(|&index| self.lives[index].object.removed_s.is_none_or(|removed_s| time_s < removed_s));
-        let index = current_index.unwrap_or_else(|| {
-            let object = Object { id: ObjectId(id), ..Object::default() };
-            self.lives.push(Life { object, is_newcomer: known_index.is_some(), ..Life::default() });
-            self.latest_lives.insert(id, self.lives.len() - 1);
-            self.lives.len() - 1
-        });
+        let index = match current_index {
+            Some(index) => index,
+            None if self.lives.len() >= MAX_LIVES => return Err("more objects than any mission has"),
+            None => {
+                let object = Object { id: ObjectId(id), ..Object::default() };
+                // another object may have received this identifier already, from us
+                let is_newcomer = known_index.is_some() || id > u64::MAX - self.newcomer_ids_used;
+                self.lives.push(Life { object, is_newcomer, ..Life::default() });
+                self.latest_lives.insert(id, self.lives.len() - 1);
+                self.lives.len() - 1
+            }
+        };
+        self.touch(index);
         let life = &mut self.lives[index];
+        life.is_unconfirmed = false;
 
         if let Some(transform) = &update.transform {
             life.cursor.follow(transform);
@@ -297,13 +434,13 @@ impl Reader {
                 && (transform.has_flat_fields || !life.cursor.is_flat)
             {
                 let cell = (cell_of(place[0]), cell_of(place[1]));
-                if life.anchor_cell != Some(cell) && self.anchors.len() < MAX_ANCHORS {
+                if life.anchor_cell != Some(cell) && self.anchor_cells.len() < MAX_ANCHORS && self.anchor_cells.insert(cell) {
                     let flat = if life.cursor.is_flat { life.cursor.flat() } else { None };
-                    self.anchors.entry(cell).or_insert((place, flat));
+                    self.anchors.push((place, flat));
                 }
                 life.anchor_cell = Some(cell);
             }
-            if self.is_time_known {
+            if !self.is_time_lost {
                 life.add_sample(time_s);
             }
         }
@@ -320,28 +457,31 @@ impl Reader {
         }
         life.colour_side = update.colour.and_then(side_of_colour).or(life.colour_side);
         life.coalition_side = update.coalition.and_then(side_of_coalition).or(life.coalition_side);
+        life.object.side = life.colour_side.or(life.coalition_side);
+        Ok(())
     }
 
-    fn finish(mut self) -> Recording {
-        let anchors = self.flatten_positions();
+    /// What came since the last time, as a piece of the recording (`Recording::add`): all of it, for a file.
+    pub fn take(&mut self) -> Recording {
         // whole seconds, as the date is
-        let start_s = self.first_frame_s.unwrap_or(0.0).floor();
-        let mut newcomer_id = u64::MAX;
-        for life in &mut self.lives {
-            life.start_at(start_s);
-            life.tidy();
-            if life.is_newcomer {
-                while self.latest_lives.contains_key(&newcomer_id) {
-                    newcomer_id -= 1;
+        let start_s = *self.start_s.get_or_insert(self.first_frame_s.unwrap_or(0.0).floor());
+        let mut touched = std::mem::take(&mut self.touched);
+        // in the order they appeared
+        touched.sort_unstable();
+        for &index in &touched {
+            self.lives[index].is_touched = false;
+            if std::mem::take(&mut self.lives[index].is_newcomer) {
+                while self.latest_lives.contains_key(&(u64::MAX - self.newcomer_ids_used)) {
+                    self.newcomer_ids_used += 1;
                 }
-                life.object.id = ObjectId(newcomer_id);
-                newcomer_id -= 1;
+                self.lives[index].object.id = ObjectId(u64::MAX - self.newcomer_ids_used);
+                self.newcomer_ids_used += 1;
             }
         }
+        let anchors = self.flatten_positions(&touched);
 
         let lives = &self.lives;
-        let mut events: Vec<Event> = self
-            .events
+        let mut events: Vec<Event> = std::mem::take(&mut self.events)
             .into_iter()
             .map(|(event, subjects)| {
                 let id_of = |subject| match subject {
@@ -353,30 +493,39 @@ impl Reader {
             .collect();
         events.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
 
-        let mut objects: Vec<Object> =
-            self.lives.into_iter().map(|life| life.object).filter(|object| !object.samples.is_empty()).collect();
+        let mut objects = Vec::with_capacity(touched.len());
+        for index in touched {
+            let life = &mut self.lives[index];
+            let former = life.last_taken;
+            if let Some(object) = life.take(start_s) {
+                if object.is_aircraft() {
+                    self.longest_gap_s = self.longest_gap_s.max(longest_flight_gap_s(former.as_ref(), &object.samples));
+                }
+                objects.push(object);
+            }
+        }
         objects.sort_unstable_by_key(|object| object.id);
         let ends_s = objects.iter().flat_map(|object| [object.samples.last().map(|sample| sample.time_s), object.removed_s]).flatten();
         let duration_s = ends_s.chain(events.last().map(|event| event.time_s)).fold(0.0, f64::max);
-        Recording { title: self.title, start_unix_s: self.reference_unix_s + start_s as i64, duration_s, objects, events, anchors }
+        Recording { title: self.title.clone(), start_unix_s: self.reference_unix_s + start_s as i64, duration_s, objects, events, anchors }
     }
 
-    /// Returns the anchors of the recording.
-    fn flatten_positions(&mut self) -> Vec<(Geographic, Flat)> {
+    /// Lays the positions to be taken on the flat map. Returns the anchors to be taken.
+    fn flatten_positions(&mut self, touched: &[usize]) -> Vec<(Geographic, Flat)> {
         let reference = self.reference;
         let absolute = |place: Geographic| [place[0] + reference[0], place[1] + reference[1]];
-        let places = std::mem::take(&mut self.anchors).into_values();
-        let first_position =
-            self.lives.iter().find_map(|life| life.geographic_samples.first().map(|&index| life.object.samples[index].position));
-        let Some(first_position) = first_position else {
+        if self.plane.is_none() {
+            let mut lives = touched.iter().map(|&index| &self.lives[index]);
+            let first_position = lives.find_map(|life| life.geographic_samples.first().map(|&index| life.object.samples[index].position));
+            self.plane = first_position.map(|first_position| {
+                let origin = if reference != [0.0, 0.0] { reference } else { self.anchor.map_or(first_position, |(place, _)| place) };
+                TangentPlane::new(origin)
+            });
+        }
+        let places = std::mem::take(&mut self.anchors).into_iter();
+        let Some(plane) = &self.plane else {
             return places.filter_map(|(place, flat)| Some((absolute(place), flat?))).collect();
         };
-        let origin = if reference != [0.0, 0.0] {
-            reference
-        } else {
-            self.anchor.map_or(first_position, |(place, _)| place)
-        };
-        let plane = TangentPlane::new(origin);
         let shift = self.anchor.map_or([0.0, 0.0], |(place, flat)| {
             let projected = plane.flat_of(absolute(place));
             [flat[0] - projected[0], flat[1] - projected[1]]
@@ -385,15 +534,77 @@ impl Reader {
             let projected = plane.flat_of(absolute(place));
             [projected[0] + shift[0], projected[1] + shift[1]]
         };
-        for life in &mut self.lives {
-            for &index in &life.geographic_samples {
-                let sample = &mut life.object.samples[index];
+        for &index in touched {
+            let life = &mut self.lives[index];
+            for sample_index in life.geographic_samples.drain(..) {
+                let sample = &mut life.object.samples[sample_index];
                 sample.position = on_plane(sample.position);
             }
         }
         // what the source says of its own map is worth more than our plane
         let is_given = self.anchor.is_some();
         places.filter_map(|(place, flat)| Some((absolute(place), if is_given { flat? } else { on_plane(place) }))).collect()
+    }
+
+    // ---------------- a source that is followed ----------------
+
+    /// Seconds of the recording at its last frame, those that may still be coming left out; none before it.
+    pub fn newest_whole_s(&self) -> Option<f64> {
+        let start_s = self.start_s.or(self.first_frame_s.map(f64::floor))?;
+        Some((self.newest_whole_frame_s? - start_s).max(0.0))
+    }
+
+    /// The source pauses: its last frame is whole.
+    pub fn end_frame(&mut self) {
+        self.newest_whole_frame_s = self.newest_frame_s;
+    }
+
+    /// Something came since the last piece was taken.
+    pub fn has_news(&self) -> bool {
+        !self.touched.is_empty() || !self.events.is_empty()
+    }
+
+    /// The longest silence about an aircraft in flight since the last call.
+    pub fn take_longest_gap_s(&mut self) -> f64 {
+        std::mem::take(&mut self.longest_gap_s)
+    }
+
+    /// The source says everything again, from where it is now.
+    fn begin_again(&mut self) {
+        self.former_unix_s = Some(self.reference_unix_s);
+        self.cut_s = self.cut_s.or(self.newest_frame_s);
+        (self.frames_far_back, self.frames_since_beginning) = (0, 0);
+        (self.doubtful_frame_s, self.is_time_lost) = (None, false);
+        self.end_frame();
+        for life in &mut self.lives {
+            life.is_unconfirmed = life.object.removed_s.is_none();
+            (life.cursor, life.last_taken) = (Cursor::default(), None);
+        }
+    }
+
+    /// The clock went back or the date changed: it is not the mission that was followed.
+    pub fn is_other_mission(&self) -> bool {
+        let has_other_date = self.frames_since_beginning > 0 && self.former_unix_s.is_some_and(|unix_s| unix_s != self.reference_unix_s);
+        has_other_date || self.frames_far_back >= FRAMES_TO_GO_BACK
+    }
+
+    /// It may be another mission: the next frames will tell.
+    pub fn is_in_doubt(&self) -> bool {
+        self.frames_far_back > 0
+    }
+
+    /// Whatever was there before the last connection and is not any more left while nobody listened. Call it before taking a piece.
+    pub fn drop_missing(&mut self) {
+        // the first frame holds everything there is
+        if self.frames_since_beginning < 2 {
+            return;
+        }
+        let Some(cut_s) = self.cut_s.take() else { return };
+        for index in 0..self.lives.len() {
+            if std::mem::take(&mut self.lives[index].is_unconfirmed) {
+                self.remove_life(index, cut_s);
+            }
+        }
     }
 }
 
@@ -438,53 +649,54 @@ impl Life {
         });
     }
 
-    /// Counts its times from another second. What came before the first frame belongs to it.
-    fn start_at(&mut self, start_s: f64) {
-        let object = &mut self.object;
-        let samples = object.samples.iter_mut().map(|sample| &mut sample.time_s);
-        let codes = object.squawks.iter_mut().map(|(from_s, _)| from_s);
-        for time_s in samples.chain(codes).chain(&mut object.removed_s).chain(&mut object.destroyed_s) {
-            *time_s = (*time_s - start_s).max(0.0);
+    /// What is to be taken of it, with times counted from `start_s`: what came before the first frame belongs to it. None as long as it
+    /// has no position.
+    fn take(&mut self, start_s: f64) -> Option<Object> {
+        let since_start_s = |time_s: f64| (time_s - start_s).max(0.0);
+        let removed_s = self.object.removed_s.map(since_start_s);
+        let mut samples = std::mem::take(&mut self.object.samples);
+        for sample in &mut samples {
+            sample.time_s = since_start_s(sample.time_s);
         }
-    }
-
-    fn tidy(&mut self) {
-        let samples = &mut self.object.samples;
-        samples.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
-        samples.dedup_by(|later, kept| {
-            let is_same_time = later.time_s == kept.time_s;
-            if is_same_time {
-                *kept = *later;
-            }
-            is_same_time
-        });
-        if let Some(removed_s) = self.object.removed_s {
+        order_samples(&mut samples);
+        if let Some(removed_s) = removed_s {
             samples.retain(|sample| sample.time_s <= removed_s);
         }
-        fill_headings(samples);
-        let squawks = &mut self.object.squawks;
-        squawks.sort_by(|a, b| a.0.total_cmp(&b.0));
-        squawks.dedup_by(|later, kept| {
-            let is_same_time = later.0 == kept.0;
-            if is_same_time {
-                *kept = *later;
-            }
-            is_same_time
-        });
-        // some programs write it at every frame
-        squawks.dedup_by_key(|(_, code)| *code);
-        self.object.side = self.colour_side.or(self.coalition_side);
+        if samples.is_empty() && !self.was_taken {
+            return None;
+        }
+        fill_headings(&mut samples, self.last_taken.as_ref());
+        self.was_taken = true;
+        self.last_taken = samples.last().copied().or(self.last_taken);
+        let mut squawks = std::mem::take(&mut self.object.squawks);
+        for (from_s, _) in &mut squawks {
+            *from_s = since_start_s(*from_s);
+        }
+        order_codes(&mut squawks);
+        // the description stays here: the next piece says it again
+        Some(Object { samples, squawks, removed_s, destroyed_s: self.object.destroyed_s.map(since_start_s), ..self.object.clone() })
     }
 }
 
-fn fill_headings(samples: &mut [Sample]) {
+/// Between two samples of an aircraft that flies.
+fn longest_flight_gap_s(former: Option<&Sample>, samples: &[Sample]) -> f64 {
+    let before = former.into_iter().chain(samples);
+    let gaps_s = before.zip(samples.iter().skip(usize::from(former.is_none()))).filter_map(|(from, to)| {
+        let (gap_s, east_m, north_m) = (to.time_s - from.time_s, to.position[0] - from.position[0], to.position[1] - from.position[1]);
+        (gap_s > 0.0 && gap_s <= LONGEST_PACE_S && east_m.hypot(north_m) >= LEAST_FLIGHT_MPS * gap_s).then_some(gap_s)
+    });
+    gaps_s.fold(0.0, f64::max)
+}
+
+/// `former` is the sample before them.
+fn fill_headings(samples: &mut [Sample], former: Option<&Sample>) {
     if !samples.iter().any(|sample| sample.heading_deg.is_nan()) {
         return;
     }
-    let mut heading_deg = f64::NAN;
+    let mut heading_deg = former.map_or(f64::NAN, |former| former.heading_deg);
     for index in 0..samples.len() {
         if samples[index].heading_deg.is_nan() {
-            let from = samples[index.saturating_sub(1)].position;
+            let from = index.checked_sub(1).map(|before| &samples[before]).or(former).unwrap_or(&samples[0]).position;
             let to = samples[(index + 1).min(samples.len() - 1)].position;
             let (east_m, north_m) = (to[0] - from[0], to[1] - from[1]);
             if east_m.hypot(north_m) >= MIN_MOVE_FOR_HEADING_M {

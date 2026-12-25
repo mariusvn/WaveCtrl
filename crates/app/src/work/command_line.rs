@@ -1,7 +1,6 @@
 //! `ENFLD11 C160 S250`: a flight, then orders. The flight may be left out when one is selected, or shortened when only one fits.
 //! What was understood is said as it is typed.
 
-use super::speech;
 use crate::app::App;
 use egui::{Color32, FontId, Key, Ui};
 use i18n::tr;
@@ -33,11 +32,17 @@ pub const MOST_AIRCRAFT: u8 = 99;
 /// Orders that could be taken for the beginning of a callsign.
 const LONG_ORDERS: [&str; 3] = ["BL", "BR", "SI"];
 
-/// The flight that `word` names: all of it, else the only one that begins with it.
+/// "P4014" and "H4014" are the same echo: its letter changes with what it is declared to be, and its number never.
+fn track_number(word: &str) -> Option<u32> {
+    word.strip_prefix(['P', 'p', 'H', 'h'])?.parse().ok()
+}
+
+/// The flight that `word` names: all of it, else its number, else the only one that begins with it.
 fn find<'a>(word: &str, contacts: &'a [Contact]) -> Option<&'a Contact> {
     let is = |contact: &&Contact| contact.name().eq_ignore_ascii_case(word);
+    let has_number = |contact: &&Contact| track_number(word).is_some_and(|number| contact.track.number == number || contact.track.former_numbers.contains(&number));
     let begins = |contact: &&Contact| contact.name().get(..word.len()).is_some_and(|start| start.eq_ignore_ascii_case(word));
-    contacts.iter().find(is).or_else(|| {
+    contacts.iter().find(is).or_else(|| contacts.iter().find(has_number)).or_else(|| {
         let mut fitting = contacts.iter().filter(begins).filter(|_| word.len() >= 2 && !LONG_ORDERS.iter().any(|order| order.eq_ignore_ascii_case(word)));
         fitting.next().filter(|_| fitting.next().is_none())
     })
@@ -64,8 +69,9 @@ fn order<'a>(word: &str, rest: &mut impl Iterator<Item = &'a str>, contact: &Con
     let not_understood = || tr!("“{word}” is not an order", word = word);
     let is_echo = contact.plan.is_none();
     let identity = declared(&upper);
-    if !is_echo && (identity.is_some() || ["COUNT", "TYPE"].contains(&upper.as_str())) {
-        return Err(tr!("{name} is identified by its transponder", name = contact.name()));
+    // that is in its plan; what it is may still be the word of a controller
+    if !is_echo && ["COUNT", "TYPE"].contains(&upper.as_str()) {
+        return Err(tr!("The flight plan of {name} says it", name = contact.name()));
     }
     if let Some(identity) = identity {
         return Ok(Order::declare(identity));
@@ -73,7 +79,6 @@ fn order<'a>(word: &str, rest: &mut impl Iterator<Item = &'a str>, contact: &Con
     match upper.as_str() {
         "A" => return Ok(Order::Assume),
         "R" => return Ok(Order::Release),
-        "SI" | "BL" | "BR" if is_echo => return Err(tr!("{name} has no flight plan", name = contact.name())),
         "SI" => return Ok(Order::Approach(Approach::Straight)),
         "BL" => return Ok(Order::Approach(Approach::Break(BreakSide::Left))),
         "BR" => return Ok(Order::Approach(Approach::Break(BreakSide::Right))),
@@ -92,7 +97,9 @@ fn order<'a>(word: &str, rest: &mut impl Iterator<Item = &'a str>, contact: &Con
         }
         "D" => {
             let point = rest.next().ok_or_else(|| tr!("Direct to which point?").to_string())?.to_uppercase();
-            return if chart.point(&point).is_some() { Ok(Order::Direct(point)) } else { Err(tr!("No point “{name}”", name = point)) };
+            // the approach of its plan is not a point of the map
+            let is_planned = contact.plan.as_ref().is_some_and(|plan| plan.exit_point == point);
+            return if is_planned || chart.point(&point).is_some() { Ok(Order::Direct(point)) } else { Err(tr!("No point “{name}”", name = point)) };
         }
         "N" => return Ok(Order::Note(rest.collect::<Vec<_>>().join(" "))),
         _ => {}
@@ -122,6 +129,46 @@ pub fn parse(text: &str, contacts: &[Contact], selected: Option<&Subject>, chart
         orders.push(order(word, &mut words, contact, chart)?);
     }
     Ok(Understood { subject: contact.subject(), name: contact.name(), orders })
+}
+
+/// Every word, for whoever types "?".
+fn all_words() -> [(&'static str, &'static str); 16] {
+    [
+        ("A", tr!("assume")),
+        ("R", tr!("release")),
+        ("T, T KC", tr!("transfer to the next sector, or to this one")),
+        ("C160", tr!("cleared to level 160")),
+        ("H090, H", tr!("magnetic heading; alone: own navigation")),
+        ("S250, S", tr!("speed in knots; alone: free speed")),
+        ("D KTS, D ILS07", tr!("direct to a point, an airfield, or the approach of its plan")),
+        ("X180", tr!("exit level")),
+        ("SI, BL, BR", tr!("arrives straight in, break left, break right")),
+        ("UNKNOWN NEUTRAL SUSPECT HOSTILE", tr!("what it is, in your opinion")),
+        ("AFRIEND FRIEND", tr!("assumed friend, friend")),
+        ("PENDING", tr!("takes back what was declared")),
+        ("COUNT 2", tr!("how many aircraft in an echo")),
+        ("TYPE SU27", tr!("which aircraft it is")),
+        ("N …", tr!("a note, up to the end of the line")),
+        ("?", tr!("this list")),
+    ]
+}
+
+/// The list of the words, above the line.
+fn show_words(ui: &Ui, line: egui::Rect) {
+    let area = egui::Area::new(egui::Id::new("command-words")).order(egui::Order::Foreground).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(line.left_top() + egui::vec2(0.0, -8.0)).interactable(false);
+    area.show(ui.ctx(), |ui| {
+        ui::dialog::frame().corner_radius(3).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+            ui.label(egui::RichText::new(tr!("A callsign, or nothing for the selected flight, then one or several orders")).font(theme::semibold(12.0)));
+            ui.add_space(4.0);
+            egui::Grid::new("command-words-grid").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {
+                for (word, meaning) in all_words() {
+                    ui.label(egui::RichText::new(word).color(theme::SEL_TEXT));
+                    ui.label(egui::RichText::new(meaning).color(theme::TEXT));
+                    ui.end_row();
+                }
+            });
+        });
+    });
 }
 
 /// The bar under the scope.
@@ -155,6 +202,12 @@ fn contents(app: &mut App, ui: &mut Ui) {
             line.text = line.recalled.checked_sub(1).and_then(|back| line.sent.iter().rev().nth(back)).cloned().unwrap_or_default();
         }
     }
+    // alone, or after a callsign: a note may end with one
+    let mut words = app.work.command.text.split_whitespace();
+    if matches!([words.next(), words.next(), words.next()], [Some("?"), None, None] | [Some(_), Some("?"), None]) {
+        show_words(ui, field.rect);
+        return;
+    }
     let is_sent = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
     let Some(session) = &app.session else { return };
     if app.work.command.text.trim().is_empty() {
@@ -164,12 +217,14 @@ fn contents(app: &mut App, ui: &mut Ui) {
     match &understood {
         Ok(understood) if understood.orders.is_empty() => {
             let state = session.contact(&understood.subject).map_or(ControlState::NotConcerned, |contact| contact.work.state);
-            let hint = if state == ControlState::Assumed { tr!("C level, H heading, S speed, D point, SI straight in, BL or BR break, T transfer") } else { tr!("A to assume it") };
+            let hint = if state == ControlState::Assumed { tr!("C level, H heading, S speed, D point, SI straight in, BL or BR break, T transfer, ? for all") } else { tr!("A to assume it, or an order, which assumes it too; ? for every word") };
             ui.label(egui::RichText::new(hint).color(theme::WEAK));
         }
         Ok(understood) => {
-            let said: Vec<String> = understood.orders.iter().map(|order| speech::describe(&understood.name, order)).collect();
-            ui.label(egui::RichText::new(said.join(", ")).color(theme::WEAK));
+            // with what would come first: an order assumes the flight
+            let state = session.contact(&understood.subject).map_or(ControlState::NotConcerned, |contact| contact.work.state);
+            let orders = super::with_assume(understood.orders.clone(), state);
+            ui.label(egui::RichText::new(super::words_of(&understood.name, orders.iter())).color(theme::WEAK));
             ui.label(egui::RichText::new(tr!("Enter to send")).color(Color32::from_rgb(0x6f, 0x76, 0x7f)));
         }
         Err(e) => {
@@ -182,8 +237,8 @@ fn contents(app: &mut App, ui: &mut Ui) {
     match understood {
         Ok(understood) => {
             app.selected = Some(understood.subject.clone());
-            for order in understood.orders {
-                super::give(app, &understood.subject, order);
+            if !understood.orders.is_empty() {
+                super::give_together(app, &understood.subject, understood.orders);
             }
             let line = &mut app.work.command;
             line.sent.push(std::mem::take(&mut line.text));
@@ -203,7 +258,9 @@ mod tests {
 
     fn contacts() -> Vec<Contact> {
         let flight = |callsign: &str| Contact { plan: Some(Arc::new(FlightPlan { callsign: callsign.into(), next_sector: "KC".into(), ..FlightPlan::default() })), ..Contact::default() };
-        vec![flight("ENFLD11"), flight("HAWG41"), flight("HERKY51"), Contact { track: Track { number: 4033, ..Track::default() }, ..Contact::default() }]
+        let mut hawg = flight("HAWG41");
+        hawg.plan = hawg.plan.map(|plan| Arc::new(FlightPlan { exit_point: "ILS07".into(), ..FlightPlan::clone(&plan) }));
+        vec![flight("ENFLD11"), hawg, flight("HERKY51"), Contact { track: Track { number: 4033, ..Track::default() }, ..Contact::default() }]
     }
 
     fn read(text: &str, selected: Option<&str>) -> Result<(String, Vec<Order>), String> {
@@ -221,6 +278,10 @@ mod tests {
         assert_eq!(read("enf h070 s250 d vekta", None), Ok(("ENFLD11".into(), vec![Order::Heading(Some(70)), Order::Speed(Some(250)), Order::Direct("VEKTA".into())])));
         assert_eq!(read("T", Some("HAWG41")), Ok(("HAWG41".into(), vec![Order::Transfer("KC".into())])));
         assert_eq!(read("P4033 hostile count 2 type su-27", None), Ok(("P4033".into(), vec![Order::declare(Identity::Hostile), Order::DeclareCount(2), Order::DeclareType("SU-27".into())])));
+        // an echo works as a flight, by any of its letters; the approach of a plan is a place to go to
+        assert_eq!(read("h4033 a c160 br", None).map(|(name, orders)| (name, orders.len())), Ok(("P4033".into(), 3)));
+        assert_eq!(read("HAWG41 D ILS07", None), Ok(("HAWG41".into(), vec![Order::Direct("ILS07".into())])));
+        assert_eq!(read("ENFLD11 hostile", None), Ok(("ENFLD11".into(), vec![Order::declare(Identity::Hostile)])));
         assert_eq!(read("HAWG41 bl", None), Ok(("HAWG41".into(), vec![Order::Approach(Approach::Break(BreakSide::Left))])));
         // no flight is called so, even if one began with these letters
         assert_eq!(read("SI", Some("HAWG41")), read("HAWG41 SI", None));
@@ -230,8 +291,8 @@ mod tests {
 
     #[test]
     fn refuses_what_it_does_not_understand() {
-        // two flights begin with an H; no such point; no such level; a plan already says who it is
-        for wrong in ["H C160", "ENFLD11 D NOWHERE", "ENFLD11 C9000", "ENFLD11 HOSTILE", "ENFLD11 COUNT 2", "P4033 COUNT many", "P4033 BR", "ENFLD11 é", "C160"] {
+        // two flights begin with an H; no such point; no such level; a plan already says how many they are
+        for wrong in ["H C160", "ENFLD11 D NOWHERE", "ENFLD11 C9000", "ENFLD11 D ILS07", "ENFLD11 COUNT 2", "P4033 COUNT many", "P9999 A", "ENFLD11 é", "C160"] {
             assert!(read(wrong, None).is_err(), "{wrong}");
         }
     }

@@ -92,9 +92,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         }
     }
     if let Some((subject, orders)) = answer {
-        for order in orders {
-            crate::work::give(app, &subject, order);
-        }
+        crate::work::give_together(app, &subject, orders);
     }
     if hovered.is_some() {
         app.control.hovered_in_list = hovered;

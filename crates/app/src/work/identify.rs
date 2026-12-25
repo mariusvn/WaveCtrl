@@ -153,8 +153,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     });
     let has_escaped = ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) && !has_list;
     if is_saved {
-        for order in form.orders(contact) {
-            super::give(app, &subject, order);
+        let orders = form.orders(contact);
+        if !orders.is_empty() {
+            super::give_together(app, &subject, orders);
         }
         app.selected = Some(form.plan.map_or(subject, Subject::Callsign));
         ctx.request_repaint();

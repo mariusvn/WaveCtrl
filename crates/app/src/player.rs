@@ -1,12 +1,15 @@
-//! Plays a recording on a thread of its own: the clock and the radars run there, and hand over finished pictures. The interface
-//! never waits for them.
+//! Plays a recording on a thread of its own, or follows a mission: the clock and the radars run there, and hand over finished pictures.
+//! The interface never waits for them.
+//!
+//! Of a mission that goes on, the interface is not even given the truth: it stays in the thread until the mission is over (rule 1).
 
+use feed::live::{Client, Status};
 use picture::Picture;
 use radar::{Hidden, Replay};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use world::{Clock, Side, World};
+use world::{Clock, Recording, Side, World};
 
 /// The picture changes once a second, as the clock of the window does; a radar turns in 4 s at best, so nothing is lost.
 const PICTURE_STEP_S: f64 = 1.0;
@@ -14,25 +17,59 @@ const PICTURE_STEP_S: f64 = 1.0;
 const FASTEST_REFRESH: Duration = Duration::from_millis(33);
 /// Longest calculation ahead before orders are read again.
 const SLICE: Duration = Duration::from_millis(15);
+/// How often one looks at what came of a mission.
+const LIVE_POLL: Duration = Duration::from_millis(100);
+/// A host that says nothing for longer than this is worth a word: its simulator may be paused.
+const NOTABLE_SILENCE_S: u64 = 5;
 
 enum Request {
     Play(bool),
     Speed(u32),
     Jump(f64),
+    /// Back to the present of a mission.
+    Follow,
+    /// Leaves the mission.
+    Leave,
     /// Whether what no radar sees is wanted too.
     Explain(bool),
+}
+
+/// A mission that is being followed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Live {
+    pub status: Status,
+    /// The picture is that of the present, not of a moment one went back to.
+    pub is_following: bool,
+    /// From the picture to the last thing the host said, in seconds of the mission.
+    pub behind_s: f64,
+    /// Since the host last said something, once it is long.
+    pub silence_s: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ending {
+    /// The user left.
+    Left,
+    /// The host began another one.
+    OtherMission,
 }
 
 /// What the thread last gave.
 #[derive(Clone)]
 pub struct Moment {
     pub picture: Arc<Picture>,
-    /// Debrief only: empty unless `explain` was asked.
+    /// Debrief only: empty unless `explain` was asked, and always while a mission goes on.
     pub hidden: Arc<Vec<Hidden>>,
     /// `hidden` was looked for.
     pub is_explained: bool,
     pub is_playing: bool,
     pub speed: u32,
+    /// Of the recording; of a mission, as far as one may go now.
+    pub duration_s: f64,
+    /// None for a recording, and once the mission is over.
+    pub live: Option<Live>,
+    /// Why the mission is over.
+    pub ending: Option<Ending>,
     /// Changes with each new moment.
     pub number: u64,
 }
@@ -40,21 +77,65 @@ pub struct Moment {
 pub struct Player {
     requests: Sender<Request>,
     moment: Arc<Mutex<Moment>>,
+    /// Of a mission that goes on: its terrain and nothing else.
     pub world: Arc<World>,
+    /// The truth of a mission that is over, until `reveal` takes it.
+    revealed: Arc<Mutex<Option<Arc<World>>>>,
+    pub side: Side,
+}
+
+/// A mission whose first frame came, and what is left to come.
+pub struct Mission {
+    pub client: Client,
+    /// Of the batch that `World::recording` holds.
+    pub newest_s: f64,
+    pub settled_s: f64,
 }
 
 impl Player {
     /// Starts paused at `start_s`; the first picture is ready when this returns. `repaint` is called from the thread at each new one.
     pub fn new(world: Arc<World>, side: Side, start_s: f64, repaint: impl Fn() + Send + 'static) -> Player {
-        let mut replay = Replay::new(world.clone(), side);
         let mut clock = Clock::new(world.recording.duration_s);
         clock.jump(start_s);
-        let first = Moment { picture: replay.picture_at(clock.time_s()), hidden: Arc::default(), is_explained: false, is_playing: false, speed: clock.speed(), number: 1 };
+        Player::start(world.clone(), Replay::new(world, side), clock, None, side, repaint)
+    }
+
+    /// Follows a mission from now on; `world` holds what its first batch said, and must not be shared any more.
+    pub fn of_mission(world: Arc<World>, side: Side, mission: Mission, repaint: impl Fn() + Send + 'static) -> Player {
+        let known = &world.recording;
+        let recording = Recording { title: known.title.clone(), start_unix_s: known.start_unix_s, ..Recording::default() };
+        let shown_world = Arc::new(World { recording, terrain: world.terrain.clone(), stations: Vec::new() });
+        let replay = Replay::of_mission(world, side, mission.settled_s);
+        let clock = Clock::live(replay.end_s());
+        Player::start(shown_world, replay, clock, Some(mission), side, repaint)
+    }
+
+    fn start(shown_world: Arc<World>, mut replay: Replay, clock: Clock, mission: Option<Mission>, side: Side, repaint: impl Fn() + Send + 'static) -> Player {
+        let live = mission.as_ref().map(|mission| mission.live(&clock, clock.time_s()));
+        let first = Moment {
+            picture: replay.picture_at(clock.time_s()),
+            hidden: Arc::default(),
+            is_explained: false,
+            is_playing: clock.is_playing(),
+            speed: clock.speed(),
+            duration_s: clock.duration_s(),
+            live,
+            ending: None,
+            number: 1,
+        };
         let moment = Arc::new(Mutex::new(first));
-        let (requests, received) = channel();
-        let given = moment.clone();
-        std::thread::Builder::new().name("radar".into()).spawn(move || run(&received, replay, clock, &given, repaint)).expect("starting the radar's thread");
-        Player { requests, moment, world }
+        let revealed = Arc::new(Mutex::new(None));
+        let (requests, receiver) = channel();
+        let given = Given { moment: moment.clone(), revealed: revealed.clone() };
+        std::thread::spawn(move || run(&receiver, replay, clock, mission, &given, repaint));
+        Player { requests, moment, world: shown_world, revealed, side }
+    }
+
+    /// Call it when the moment changed: once a mission is over, `world` holds all of it, and Debrief may open.
+    pub fn reveal(&mut self) {
+        if let Some(world) = self.revealed.lock().expect("the radar's thread does not panic").take() {
+            self.world = world;
+        }
     }
 
     pub fn moment(&self) -> Moment {
@@ -79,6 +160,16 @@ impl Player {
         let _ = self.requests.send(Request::Jump(time_s));
     }
 
+    /// Back to the present of a mission.
+    pub fn follow(&self) {
+        let _ = self.requests.send(Request::Follow);
+    }
+
+    /// Leaves the mission: what was received of it stays, as a recording.
+    pub fn leave(&self) {
+        let _ = self.requests.send(Request::Leave);
+    }
+
     /// Whether the next moments also hold the aircraft that no radar sees. The truth stays in the thread otherwise.
     pub fn explain(&self, is_wanted: bool) {
         let _ = self.requests.send(Request::Explain(is_wanted));
@@ -96,12 +187,49 @@ fn set_playing(clock: &mut Clock, is_playing: bool) {
     if is_playing { clock.play() } else { clock.pause() }
 }
 
-fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, given: &Mutex<Moment>, repaint: impl Fn()) {
+impl Mission {
+    fn live(&self, clock: &Clock, shown_s: f64) -> Live {
+        let silence_s = self.client.silence().as_secs();
+        Live {
+            status: self.client.status(),
+            is_following: clock.is_following(),
+            behind_s: (self.newest_s - shown_s).max(0.0),
+            silence_s: (silence_s >= NOTABLE_SILENCE_S).then_some(silence_s),
+        }
+    }
+
+    /// Takes in what came. Returns why the mission is over, if it is.
+    fn take_in(&mut self, replay: &mut Replay, clock: &mut Clock) -> Option<Ending> {
+        loop {
+            match self.client.try_next() {
+                Ok(batch) => {
+                    replay.grow(batch.piece, batch.settled_s);
+                    clock.grow(replay.end_s());
+                    self.newest_s = batch.newest_s;
+                }
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => return Some(Ending::OtherMission),
+            }
+        }
+    }
+}
+
+/// What the thread hands over.
+struct Given {
+    moment: Arc<Mutex<Moment>>,
+    revealed: Arc<Mutex<Option<Arc<World>>>>,
+}
+
+fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut mission: Option<Mission>, given: &Given, repaint: impl Fn()) {
     let mut before = Instant::now();
     let mut is_prepared = false;
     let mut explains = false;
+    let mut ending = None;
     // the clock when the last picture was made, and the time of that picture
     let (mut last_clock_s, mut last_shown_s) = (clock.time_s(), clock.time_s());
+    let mut was_playing = clock.is_playing();
+    // what was last said of the link, to say it again only when it changes
+    let mut last_link = mission.as_ref().map(|mission| link_of(&mission.live(&clock, last_shown_s), &clock));
     loop {
         let wait = if clock.is_playing() {
             let to_next_s = (last_clock_s.floor() + PICTURE_STEP_S - clock.time_s()).max(0.0) / clock.speed() as f64;
@@ -109,6 +237,7 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, given
         } else {
             Duration::from_secs(3600)
         };
+        let wait = if mission.is_some() { wait.min(LIVE_POLL) } else { wait };
         // the time left is used to compute ahead, so that jumps are immediate
         let request = if is_prepared {
             requests.recv_timeout(wait)
@@ -117,8 +246,8 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, given
             loop {
                 match requests.try_recv() {
                     Ok(request) => break Ok(request),
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break Err(RecvTimeoutError::Disconnected),
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => break Err(RecvTimeoutError::Disconnected),
+                    Err(TryRecvError::Empty) => {}
                 }
                 if is_prepared || Instant::now() >= deadline {
                     break requests.recv_timeout(deadline.saturating_duration_since(Instant::now()));
@@ -129,54 +258,153 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, given
         let now = Instant::now();
         clock.advance(now - before);
         before = now;
-        let mut is_changed = clock.time_s() != last_clock_s;
+        let mut wants_to_leave = false;
+        let mut is_asked = false;
+        let mut follow_request = |request| {
+            is_asked = true;
+            match request {
+                Request::Play(is_playing) => set_playing(&mut clock, is_playing),
+                Request::Speed(speed) => clock.set_speed(speed),
+                Request::Jump(time_s) => clock.jump(time_s),
+                Request::Follow => clock.follow(),
+                Request::Leave => wants_to_leave = true,
+                Request::Explain(is_wanted) => explains = is_wanted,
+            }
+        };
         match request {
-            Ok(Request::Play(is_playing)) => {
-                set_playing(&mut clock, is_playing);
-                is_changed = true;
-            }
-            Ok(Request::Speed(speed)) => {
-                clock.set_speed(speed);
-                is_changed = true;
-            }
-            Ok(Request::Jump(time_s)) => {
-                clock.jump(time_s);
-                is_changed = true;
-            }
-            Ok(Request::Explain(is_wanted)) => {
-                explains = is_wanted;
-                is_changed = true;
-            }
+            Ok(request) => follow_request(request),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         // several jumps at once (a dragged timeline): only the last one is worth a picture
         while let Ok(request) = requests.try_recv() {
-            match request {
-                Request::Play(is_playing) => set_playing(&mut clock, is_playing),
-                Request::Speed(speed) => clock.set_speed(speed),
-                Request::Jump(time_s) => clock.jump(time_s),
-                Request::Explain(is_wanted) => explains = is_wanted,
-            }
+            follow_request(request);
         }
-        if !is_changed {
+        if let Some(followed) = &mut mission {
+            let is_over = followed.take_in(&mut replay, &mut clock);
+            // there may be more to compute ahead
+            is_prepared = false;
+            ending = is_over.or(wants_to_leave.then_some(Ending::Left));
+        }
+        if ending.is_some() && mission.take().is_some() {
+            replay.finish();
+            clock.grow(replay.end_s());
+            clock.end_live();
+            *given.revealed.lock().expect("the interface does not panic while reading") = Some(replay.world().clone());
+            is_asked = true;
+        }
+
+        let time_s = time_to_show(clock.time_s(), clock.is_playing(), last_clock_s, last_shown_s);
+        let live = mission.as_ref().map(|mission| mission.live(&clock, time_s));
+        let link = live.as_ref().map(|live| link_of(live, &clock));
+        if !is_asked && time_s == last_shown_s && clock.is_playing() == was_playing && link == last_link {
             continue;
         }
-        let time_s = time_to_show(clock.time_s(), clock.is_playing(), last_clock_s, last_shown_s);
+        (last_link, was_playing) = (link, clock.is_playing());
         (last_clock_s, last_shown_s) = (clock.time_s(), time_s);
         let picture = replay.picture_at(time_s);
-        let hidden = if explains { Arc::new(replay.hidden()) } else { Arc::default() };
+        // the enemy of a mission that goes on is nobody's to see, whoever asks
+        let hidden = if explains && mission.is_none() { Arc::new(replay.hidden()) } else { Arc::default() };
         {
-            let mut moment = given.lock().expect("the interface does not panic while reading");
-            *moment = Moment { picture, hidden, is_explained: explains, is_playing: clock.is_playing(), speed: clock.speed(), number: moment.number + 1 };
+            let mut moment = given.moment.lock().expect("the interface does not panic while reading");
+            *moment = Moment {
+                picture,
+                hidden,
+                is_explained: explains,
+                is_playing: clock.is_playing(),
+                speed: clock.speed(),
+                duration_s: clock.duration_s(),
+                live,
+                ending,
+                number: moment.number + 1,
+            };
         }
         repaint();
     }
 }
 
+/// What a new moment is worth being given for, even when its picture is the same: for one who went back, the present goes on.
+fn link_of(live: &Live, clock: &Clock) -> (Status, bool, Option<u64>, u64) {
+    (live.status.clone(), live.is_following, live.silence_s, clock.duration_s() as u64)
+}
+
+/// The host of the trials of `feed`. Each test needs a part of it.
 #[cfg(test)]
-mod tests {
-    use super::time_to_show;
+#[allow(dead_code)]
+#[path = "../../feed/examples/fake_tacview/server.rs"]
+mod fake_host;
+
+#[cfg(test)]
+pub mod tests {
+    use super::fake_host::Server;
+    use super::*;
+    use world::Terrain;
+
+    pub fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(found) = look() {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The sample, flown until that second.
+    pub fn host_at(time_s: f64) -> Server {
+        let host = Server::start(0, include_str!("../../../samples/senaki.acmi"), &[]).unwrap();
+        host.play_until(time_s);
+        host
+    }
+
+    fn moment_when(player: &Player, what: &str, is_right: impl Fn(&Moment) -> bool) -> Moment {
+        until(what, || Some(player.moment()).filter(&is_right))
+    }
+
+    #[test]
+    fn a_mission_is_followed_then_left() {
+        let host = host_at(0.0);
+        let client = Client::connect("127.0.0.1", host.address.port(), "");
+        let first = until("the first batch", || client.try_next().ok());
+        let mut recording = Recording::default();
+        recording.add(first.piece);
+        let stations = radar::stations(&recording, &[], Side::Blue);
+        let world = Arc::new(World { recording, terrain: Terrain::flat(), stations });
+        let mission = Mission { client, newest_s: first.newest_s, settled_s: first.settled_s };
+        let mut player = Player::of_mission(world, Side::Blue, mission, || {});
+        let live = |moment: &Moment| moment.live.clone().unwrap();
+
+        host.play_until(60.0);
+        moment_when(&player, "the mission is known until 58 s", |moment| moment.duration_s >= 58.0);
+        player.follow();
+        let moment = moment_when(&player, "the present is shown", |moment| moment.picture.time_s >= 57.0);
+        assert!(moment.picture.time_s <= 58.0 && live(&moment).is_following && live(&moment).behind_s >= 2.0);
+        assert!(!moment.picture.tracks.is_empty());
+        // what no radar sees is not given, even to whoever asks
+        player.explain(true);
+        let moment = moment_when(&player, "the question is heard", |moment| moment.is_explained);
+        assert!(moment.hidden.is_empty() && player.world.recording.objects.is_empty());
+
+        // one goes back while the mission goes on, and nothing pulls them forward
+        player.play(false);
+        player.jump(20.0);
+        host.play_until(80.0);
+        let moment = moment_when(&player, "the mission is known until 78 s", |moment| moment.duration_s >= 78.0 && moment.picture.time_s < 57.0);
+        assert!(moment.picture.time_s == 20.0 && !moment.is_playing && !live(&moment).is_following);
+        player.follow();
+        moment_when(&player, "back to the present", |moment| moment.picture.time_s >= 77.0 && live(moment).is_following);
+
+        // once it is left, it is a recording like another
+        player.leave();
+        let moment = moment_when(&player, "the mission is over", |moment| moment.live.is_none());
+        assert_eq!((moment.ending, moment.duration_s, moment.is_playing), (Some(Ending::Left), 80.0, false));
+        assert!(!moment.hidden.is_empty());
+        player.reveal();
+        assert_eq!(player.world.recording.objects.len(), 23);
+        let mut replay = Replay::new(player.world.clone(), Side::Blue);
+        assert_eq!(*replay.picture_at(moment.picture.time_s), *moment.picture);
+    }
 
     #[test]
     fn playing_again_does_not_go_back_in_time() {

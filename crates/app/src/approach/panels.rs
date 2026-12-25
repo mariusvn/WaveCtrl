@@ -1,7 +1,7 @@
 //! The column of the precision approach: what to say, who comes, the settings, and what to do when the approach is broken off.
 
-use super::talkdown::{self, Progress};
-use super::{Follows, leg_text, runway_name, short_decimal};
+use super::talkdown::{self, Phraseology, Progress};
+use super::{Follows, leg_text, name_text, runway_name, short_decimal};
 use crate::app::App;
 use crate::widgets::{self, Cell, Column};
 use egui::{Align, Color32, Frame, ImageSource, Label, Layout, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2};
@@ -45,8 +45,8 @@ pub fn say_now(app: &mut App, ui: &mut Ui) {
                 });
             });
         }
-        (_, Some(inbound)) if inbound.is_lost() => message(ui, &tr!("No radar sees {callsign} any more", callsign = inbound.name)),
-        (_, Some(inbound)) => message(ui, &tr!("{callsign} is not on final yet", callsign = inbound.name)),
+        (_, Some(inbound)) if inbound.is_lost() => message(ui, &tr!("No radar sees {callsign} any more", callsign = name_text(inbound))),
+        (_, Some(inbound)) => message(ui, &tr!("{callsign} is not on final yet", callsign = name_text(inbound))),
         _ => message(ui, tr!("Nobody is on final")),
     }
     if let Some(session) = &app.session {
@@ -122,18 +122,89 @@ pub fn sequence(app: &mut App, ui: &mut Ui) {
                 Progress::Lost => tr!("Lost"),
             };
             let behind_color = if inbound.behind_nm.is_some_and(|gap_nm| gap_nm < state.wanted_nm(index)) { theme::WARN } else { theme::TEXT };
+            // the other aircraft of a flight: its words go over the empty column of the type
+            let [name, aircraft_type] = if inbound.companion.is_some() { [Cell::weak(name_text(inbound)), Cell::new("")] } else { [Cell::new(inbound.name.as_str()).strong(), Cell::new(inbound.aircraft_type.as_str())] };
             vec![
-                Cell::new(inbound.name.as_str()).strong(),
-                Cell::new(inbound.aircraft_type.as_str()),
+                name,
+                aircraft_type,
                 Cell::new(if inbound.is_lost() { String::new() } else { miles(inbound.to_go_nm) }),
                 Cell::colored(inbound.behind_nm.map(miles).unwrap_or_default(), behind_color),
                 if inbound.is_lost() { Cell::colored(progress, theme::WARN) } else { Cell::new(progress) },
             ]
         })
         .collect();
-    let clicked = widgets::table(ui, &columns, &rows, state.followed);
-    if let Some(subject) = clicked.and_then(|index| Some(state.sequence.get(index)?.subject.clone())) {
+    let subject_of = |index: usize| state.sequence.get(index).map(|inbound| inbound.companion.as_ref().map_or(&inbound.subject, |companion| &companion.leader).clone());
+    let menus: Vec<Option<RowMenu>> = state.sequence.iter().map(|inbound| RowMenu::of(app, inbound)).collect();
+    let mut asked = None;
+    let clicked = widgets::table_with_menus(ui, &columns, &rows, state.followed, |ui, index| {
+        if let Some(choice) = menus[index].as_ref().and_then(|menu| menu.show(ui)) {
+            asked = Some((index, choice));
+        }
+    });
+    let clicked = clicked.and_then(subject_of);
+    let asked = asked.and_then(|(index, choice)| Some((subject_of(index)?, choice)));
+    match asked {
+        Some((subject, Some(order))) => crate::work::give(app, &subject, order),
+        Some((subject, None)) => super::select(app, subject),
+        None => {}
+    }
+    if let Some(subject) = clicked {
         super::select(app, subject);
+    }
+}
+
+/// What the right button offers for a line of the sequence. For the other aircraft of a flight, that of its leader.
+struct RowMenu {
+    approach: Approach,
+    usual_side: BreakSide,
+    /// The tower of the airfield and whether the flight is there already; none when the chart has none.
+    tower: Option<(String, String, bool)>,
+}
+
+impl RowMenu {
+    fn of(app: &App, inbound: &talkdown::Inbound) -> Option<RowMenu> {
+        let subject = inbound.companion.as_ref().map_or(&inbound.subject, |companion| &companion.leader);
+        let contact = app.session.as_ref()?.contact(subject)?;
+        let airfield = app.chart.airfields.get(app.approach.airfield)?;
+        // sectors are named after their airfield: "Kobuleti Tower"
+        let tower = app.chart.sectors.iter().find(|sector| sector.name.starts_with(&airfield.name) && sector.name.ends_with("Tower"));
+        let is_there = |code: &str| contact.work.transferred_to.as_deref() == Some(code);
+        Some(RowMenu { approach: contact.approach(), usual_side: airfield.pattern.side, tower: tower.map(|tower| (tower.name.clone(), tower.code.clone(), is_there(&tower.code))) })
+    }
+
+    /// Some(None): the line is only selected.
+    fn show(&self, ui: &mut Ui) -> Option<Option<Order>> {
+        let mut chosen = None;
+        if ui.button(tr!("Select")).clicked() {
+            chosen = Some(None);
+        }
+        ui.separator();
+        for approach in approaches(self.usual_side) {
+            if ui.add_enabled(approach != self.approach, egui::Button::new(approach_text(approach)).selected(approach == self.approach)).clicked() {
+                chosen = Some(Some(Order::Approach(approach)));
+            }
+        }
+        if let Some((name, code, is_there)) = &self.tower {
+            ui.separator();
+            if ui.add_enabled(!is_there, egui::Button::new(tr!("Transfer to {sector}", sector = name))).clicked() {
+                chosen = Some(Some(Order::Transfer(code.clone())));
+            }
+        }
+        chosen
+    }
+}
+
+/// The usual break first.
+fn approaches(usual_side: BreakSide) -> [Approach; 3] {
+    let other_side = if usual_side == BreakSide::Left { BreakSide::Right } else { BreakSide::Left };
+    [Approach::Straight, Approach::Break(usual_side), Approach::Break(other_side)]
+}
+
+fn approach_text(approach: Approach) -> &'static str {
+    match approach {
+        Approach::Straight => tr!("Straight in"),
+        Approach::Break(BreakSide::Left) => tr!("Overhead, break left"),
+        Approach::Break(BreakSide::Right) => tr!("Overhead, break right"),
     }
 }
 
@@ -191,18 +262,22 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             ui.selectable_value(&mut settings.follows, possible, follows(possible));
         }
     });
+    let place = value_place(ui, tr!("Words"));
+    let words = |phraseology: Phraseology| match phraseology {
+        Phraseology::American => tr!("American"),
+        Phraseology::Icao => tr!("ICAO"),
+    };
+    choice(ui, place, "words", words(settings.phraseology), |ui| {
+        for possible in [Phraseology::American, Phraseology::Icao] {
+            ui.selectable_value(&mut settings.phraseology, possible, words(possible));
+        }
+    });
     if let Some((subject, name, approach)) = coming {
         let place = value_place(ui, &name);
-        let words = |approach: Approach| match approach {
-            Approach::Straight => tr!("Straight in"),
-            Approach::Break(BreakSide::Left) => tr!("Overhead, break left"),
-            Approach::Break(BreakSide::Right) => tr!("Overhead, break right"),
-        };
-        let other_side = if usual_side == BreakSide::Left { BreakSide::Right } else { BreakSide::Left };
         let mut chosen = approach;
-        choice(ui, place, "approach", words(approach), |ui| {
-            for possible in [Approach::Straight, Approach::Break(usual_side), Approach::Break(other_side)] {
-                ui.selectable_value(&mut chosen, possible, words(possible));
+        choice(ui, place, "approach", approach_text(approach), |ui| {
+            for possible in approaches(usual_side) {
+                ui.selectable_value(&mut chosen, possible, approach_text(possible));
             }
         });
         if chosen != approach {

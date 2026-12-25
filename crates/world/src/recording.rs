@@ -54,6 +54,11 @@ pub struct Object {
     pub destroyed_s: Option<f64>,
 }
 
+/// Where nobody looks closely any more, an aircraft keeps one sample for each of these: in the tightest turn, 11 m from the truth.
+const THINNED_AIRCRAFT_GAP_S: f64 = 1.0;
+/// Same, for what only sails, rolls or stands.
+const THINNED_OTHER_GAP_S: f64 = 10.0;
+
 /// Two samples closer than this say nothing of the speed.
 const MIN_SAMPLE_GAP_S: f64 = 1e-6;
 
@@ -96,6 +101,28 @@ impl Object {
         }
     }
 
+    /// Takes in what is new about it: later samples and codes, and its description as it is now. Returns whether that one changed.
+    fn add(&mut self, piece: Object) -> bool {
+        let is_described_anew = (&self.kind, &self.pilot, &self.group, self.side, &self.tags) != (&piece.kind, &piece.pilot, &piece.group, piece.side, &piece.tags);
+        if is_described_anew {
+            (self.kind, self.pilot, self.group, self.side, self.tags) = (piece.kind, piece.pilot, piece.group, piece.side, piece.tags);
+        }
+        let is_later = self.samples.last().zip(piece.samples.first()).is_none_or(|(last, first)| first.time_s > last.time_s);
+        self.samples.extend(piece.samples);
+        if !is_later {
+            order_samples(&mut self.samples);
+        }
+        if !piece.squawks.is_empty() {
+            self.squawks.extend(piece.squawks);
+            order_codes(&mut self.squawks);
+        }
+        (self.removed_s, self.destroyed_s) = (piece.removed_s, piece.destroyed_s);
+        if let Some(removed_s) = self.removed_s {
+            self.samples.truncate(self.samples.partition_point(|sample| sample.time_s <= removed_s));
+        }
+        is_described_anew
+    }
+
     pub fn has_tag(&self, tag: &str) -> bool {
         self.tags.iter().any(|known| known == tag)
     }
@@ -107,6 +134,31 @@ impl Object {
     pub fn is_rotorcraft(&self) -> bool {
         self.has_tag("Rotorcraft")
     }
+}
+
+/// In time order; of several at the same time, the last one written.
+pub fn order_samples(samples: &mut Vec<Sample>) {
+    samples.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    samples.dedup_by(|later, kept| {
+        let is_same_time = later.time_s == kept.time_s;
+        if is_same_time {
+            *kept = *later;
+        }
+        is_same_time
+    });
+}
+
+/// Same, and without those that repeat the one before: some programs write it at every frame.
+pub fn order_codes(squawks: &mut Vec<(f64, Option<u16>)>) {
+    squawks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    squawks.dedup_by(|later, kept| {
+        let is_same_time = later.0 == kept.0;
+        if is_same_time {
+            *kept = *later;
+        }
+        is_same_time
+    });
+    squawks.dedup_by_key(|(_, code)| *code);
 }
 
 fn state_between(before: &Sample, after: &Sample, time_s: f64) -> State {
@@ -172,6 +224,61 @@ impl Recording {
         self.objects.binary_search_by_key(&id, |object| object.id).ok().map(|index| &self.objects[index])
     }
 
+    /// Takes in what came since: a piece holds the new samples, codes, events and anchors, and the objects they are about as they are
+    /// now. Returns the objects that are new, or described otherwise than before.
+    pub fn add(&mut self, piece: Recording) -> Vec<ObjectId> {
+        self.title = piece.title;
+        self.start_unix_s = piece.start_unix_s;
+        self.duration_s = self.duration_s.max(piece.duration_s);
+        self.anchors.extend(piece.anchors);
+        if !piece.events.is_empty() {
+            self.events.extend(piece.events);
+            // stable: those of a same time stay in the order they came
+            self.events.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+        }
+        let mut described = Vec::new();
+        let mut newcomers = Vec::new();
+        for object in piece.objects {
+            let id = object.id;
+            let is_described_anew = match self.objects.binary_search_by_key(&id, |known| known.id) {
+                Ok(index) => self.objects[index].add(object),
+                Err(_) => {
+                    newcomers.push(object);
+                    true
+                }
+            };
+            if is_described_anew {
+                described.push(id);
+            }
+        }
+        if !newcomers.is_empty() {
+            self.objects.extend(newcomers);
+            self.objects.sort_unstable_by_key(|object| object.id);
+        }
+        described
+    }
+
+    /// Between two moments, keeps only the samples that a picture of the past needs. A mission followed for hours would otherwise fill
+    /// the memory.
+    pub fn thin(&mut self, from_s: f64, to_s: f64) {
+        for object in &mut self.objects {
+            let least_gap_s = if object.is_aircraft() { THINNED_AIRCRAFT_GAP_S } else { THINNED_OTHER_GAP_S };
+            let samples = &mut object.samples;
+            let [start, end] = [from_s, to_s].map(|time_s| samples.partition_point(|sample| sample.time_s < time_s));
+            let mut kept_s = start.checked_sub(1).map_or(f64::NEG_INFINITY, |index| samples[index].time_s);
+            let mut write = start;
+            for read in start..end {
+                // the last one too: what follows is interpolated from it
+                if samples[read].time_s - kept_s >= least_gap_s || read + 1 == end {
+                    kept_s = samples[read].time_s;
+                    samples[write] = samples[read];
+                    write += 1;
+                }
+            }
+            samples.drain(write..end.max(write));
+        }
+    }
+
     /// The reference point that this side gives its positions from, when the recording has one.
     pub fn bullseye(&self, side: Side) -> Option<Flat> {
         self.bullseye_object(side)?.samples.first().map(|sample| sample.position)
@@ -235,6 +342,40 @@ mod tests {
         assert_eq!(recording.object(ObjectId(40)).unwrap().id, ObjectId(40));
         assert!(recording.object(ObjectId(3)).is_none());
         assert!(aircraft().is_aircraft() && !aircraft().is_rotorcraft());
+    }
+
+    #[test]
+    fn a_recording_grows_piece_by_piece() {
+        let object = |id, samples: Vec<Sample>| Object { samples, ..Object { id: ObjectId(id), ..aircraft() } };
+        let piece = |objects| Recording { objects, ..Recording::default() };
+        let mut recording = Recording::default();
+        assert_eq!(recording.add(piece(vec![object(7, vec![sample(0.0, 0.0, 0.0, 0.0), sample(2.0, 2.0, 0.0, 0.0)])])), [ObjectId(7)]);
+        // another one before it, and a sample that comes late
+        let late = object(7, vec![sample(1.0, 1.0, 0.0, 0.0), sample(3.0, 3.0, 0.0, 0.0)]);
+        assert_eq!(recording.add(piece(vec![object(3, vec![sample(3.0, 0.0, 0.0, 0.0)]), late])), [ObjectId(3)]);
+        let times_s: Vec<f64> = recording.object(ObjectId(7)).unwrap().samples.iter().map(|sample| sample.time_s).collect();
+        assert_eq!((recording.objects[0].id, times_s), (ObjectId(3), vec![0.0, 1.0, 2.0, 3.0]));
+        // renamed, then gone
+        let renamed = Object { kind: "Su-27".into(), removed_s: Some(2.5), ..object(7, Vec::new()) };
+        assert_eq!(recording.add(piece(vec![renamed.clone()])), [ObjectId(7)]);
+        assert!(recording.add(piece(vec![renamed])).is_empty());
+        assert_eq!(recording.object(ObjectId(7)).unwrap().samples.len(), 3);
+    }
+
+    #[test]
+    fn old_samples_are_thinned_and_the_others_kept() {
+        let samples = (0..100).map(|index| sample(f64::from(index) * 0.25, f64::from(index), 0.0, 90.0)).collect();
+        let mut recording = Recording { objects: vec![Object { samples, ..aircraft() }], ..Recording::default() };
+        let before = recording.objects[0].state_at(7.1).unwrap();
+        recording.thin(0.0, 10.0);
+        let samples = &recording.objects[0].samples;
+        assert_eq!(samples.iter().filter(|sample| sample.time_s < 10.0).count(), 11);
+        assert_eq!(samples.iter().filter(|sample| sample.time_s >= 10.0).count(), 60);
+        let after = recording.objects[0].state_at(7.1).unwrap();
+        assert!((after.position[0] - before.position[0]).abs() < 1e-9);
+        let count = samples.len();
+        recording.thin(0.0, 0.0);
+        assert_eq!(recording.objects[0].samples.len(), count);
     }
 
     #[test]

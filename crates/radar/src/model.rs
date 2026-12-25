@@ -7,6 +7,8 @@ use world::Object;
 
 const RADARS: &str = include_str!("../data/radars.ron");
 const ECHOES: &str = include_str!("../data/echoes.ron");
+/// What detection depends on besides the code.
+pub const TABLES: [&str; 2] = [RADARS, ECHOES];
 
 /// One radar of `data/radars.ron`, which says what each value means.
 #[derive(Clone, Debug, PartialEq, Deserialize)]

@@ -41,7 +41,7 @@ impl Mode {
         use Panel::*;
         let in_column = |height| Some((Dock::Right, height));
         match (self, panel) {
-            (Mode::Control, Flight) => in_column(260.0),
+            (Mode::Control, Flight) => in_column(340.0),
             (Mode::Control | Mode::Approach, Radio) => in_column(240.0),
             (Mode::Control, Coordination) => in_column(200.0),
             (Mode::Control, Radars) => in_column(200.0),

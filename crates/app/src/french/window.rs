@@ -47,4 +47,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Put Panels Back", "Remettre les panneaux en place"),
     ("Open Recent", "Ouvrir récent"),
     ("The labels use B612 Mono, under the SIL Open Font License.", "Les étiquettes utilisent B612 Mono, sous licence SIL Open Font License."),
+    ("Undo: {order}", "Annuler : {order}"),
+    ("Redo: {order}", "Refaire : {order}"),
+    ("Identity", "Identité"),
 ];

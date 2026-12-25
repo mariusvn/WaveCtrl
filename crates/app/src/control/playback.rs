@@ -61,7 +61,18 @@ pub fn show(app: &mut App, ui: &mut Ui, room: Rect) {
     let time_width = draw::figures(ui, &total, draw::body(), theme::TEXT).size().x;
     let mut shown_s = session.time_s();
     if width >= LEAST_WIDTH_WITH_LINE {
-        let total_rect = draw::put(ui, egui::pos2(speed_rect.left() - 6.0, middle), Align2::RIGHT_CENTER, total_galley);
+        let total_right = egui::pos2(speed_rect.left() - 6.0, middle);
+        // the end of a mission that goes on is the present
+        let total_rect = match &session.moment.live {
+            Some(live) => {
+                let (rect, is_clicked) = crate::connect::live_button(ui, total_right, live);
+                if is_clicked {
+                    session.player.follow();
+                }
+                rect
+            }
+            None => draw::put(ui, total_right, Align2::RIGHT_CENTER, total_galley),
+        };
         let line = Rect::from_min_max(egui::pos2(time_left + time_width + 12.0, middle - 11.0), egui::pos2(total_rect.left() - 12.0, middle + 11.0));
         let response = ui.interact(line.expand2(Vec2::new(5.0, 0.0)), ui.id().with("time-line"), Sense::click_and_drag());
         let duration_s = session.duration_s.max(1e-3);

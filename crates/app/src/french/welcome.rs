@@ -38,4 +38,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{file} exists already: choose it to replace it", "{file} existe déjà : choisissez-le pour le remplacer"),
     ("Exercise saved: {file}", "Exercice enregistré : {file}"),
     ("The exercise could not be saved: {error}", "L'exercice n'a pas pu être enregistré : {error}"),
+    ("What you did before on this recording is kept as {file}", "Ce que vous aviez fait avant sur cet enregistrement est gardé : {file}"),
+    (
+        "What you said of echoes is put aside: with this terrain or this version, the radars number them otherwise",
+        "Ce que vous aviez dit des échos est mis de côté : avec ce terrain ou cette version, les radars les numérotent autrement",
+    ),
 ];

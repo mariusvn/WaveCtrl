@@ -1,7 +1,8 @@
-//! Readers that fill `world`. Only ACMI files for now; Tacview live will come beside them (PLAN.md, 6).
+//! Readers that fill `world`: ACMI files, and the same text live from a running mission (PLAN.md, 6).
 
 mod acmi;
 mod archive;
+pub mod live;
 mod projection;
 
 use std::path::Path;

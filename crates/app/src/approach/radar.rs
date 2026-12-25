@@ -178,13 +178,14 @@ fn draw_flights(app: &App, ui: &Ui, painter: &Painter, plot: &Plot, path: &Path,
     let others = (0..state.sequence.len()).filter(|&index| Some(index) != followed);
     for index in followed.into_iter().chain(others) {
         let inbound = &state.sequence[index];
+        let name = super::name_text(inbound);
         let color = if followed == Some(index) { FOLLOWED } else { OTHER };
         let trail = state.trails.iter().find(|trail| trail.subject == inbound.subject);
         if inbound.is_lost() {
             // the last places where it was seen, and no aircraft
             if let Some((trail, last)) = trail.and_then(|trail| Some((trail, trail.points.first()?))).filter(|(_, last)| (0.0..=plot.range_nm).contains(&last.to_go_nm)) {
                 draw_trail(painter, plot, &trail.points, f64::MIN, color);
-                label(painter, plot.deviation(last.to_go_nm, last.right_ft), &[(tr!("Lost"), CAUTION, false), (inbound.name.as_str(), color, true)], &mut taken);
+                label(painter, plot.deviation(last.to_go_nm, last.right_ft), &[(tr!("Lost"), CAUTION, false), (name.as_str(), color, true)], &mut taken);
             }
             continue;
         }
@@ -208,11 +209,11 @@ fn draw_flights(app: &App, ui: &Ui, painter: &Painter, plot: &Plot, path: &Path,
             }
             let (glide_words, glide_color) = if leg.is_some() { (words.clone(), color) } else { glide_words(high_ft, amount, color) };
             let at = pos2(place.x, place.y.max(plot.side.top() + 40.0));
-            label(painter, at, &[(glide_words.as_str(), glide_color, false), (inbound.name.as_str(), color, true)], &mut taken);
+            label(painter, at, &[(glide_words.as_str(), glide_color, false), (name.as_str(), color, true)], &mut taken);
             label(painter, beside, &[(words.as_str(), words_color, false)], &mut taken);
             remember_nearest(&mut nearest, pointer, place, index);
         } else {
-            label(painter, beside, &[(words.as_str(), words_color, false), (inbound.name.as_str(), color, true)], &mut taken);
+            label(painter, beside, &[(words.as_str(), words_color, false), (name.as_str(), color, true)], &mut taken);
         }
         cross(painter, beside, color);
         remember_nearest(&mut nearest, pointer, beside, index);
@@ -306,7 +307,7 @@ mod tests {
     #[test]
     fn the_picture_is_that_of_the_mock_up() {
         let runway = Runway { name: "07".into(), true_heading_deg: 69.0, length_ft: 7870.0, glide_path_deg: 3.0, decision_altitude_ft: 245.0 };
-        let airfield = Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [0.0, 0.0], elevation_ft: 45.0, runway, pattern: Default::default() };
+        let airfield = Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [0.0, 0.0], elevation_ft: 45.0, runway, other_runways: Vec::new(), pattern: Default::default() };
         let plot = Plot::new(Rect::from_min_size(Pos2::ZERO, vec2(1220.0, 642.0)), &Path::new(&airfield, 0.0), 10.0);
         let is_near = |place: Pos2, x: f32, y: f32| (place - pos2(x, y)).length() < 2.0;
         assert!(is_near(plot.height(0.0, 45.0), 1150.0, 327.8) && is_near(plot.height(10.0, 3229.0), 80.0, 98.0), "{:?}", plot.height(10.0, 3229.0));

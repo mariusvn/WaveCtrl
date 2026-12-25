@@ -3,7 +3,7 @@
 
 use crate::chart::Airfield;
 use crate::geometry::METRES_PER_NM;
-use crate::pattern::{Landing, landing};
+use crate::pattern::{Landing, is_companion, landing};
 use crate::{Contact, ControlState, Flat, Subject};
 
 pub const LOOK_AHEAD_S: f64 = 120.0;
@@ -48,7 +48,9 @@ pub fn find(contacts: &[Contact], airfields: &[Airfield]) -> Vec<Conflict> {
         for (other, other_landing) in &watched[i + 1..] {
             if is_ours(one) || is_ours(other) {
                 let is_same_pattern = one_landing.zip(*other_landing).is_some_and(|(a, b)| a.airfield == b.airfield && (a.is_in_pattern || b.is_in_pattern));
-                conflicts.extend(between(one, other, is_same_pattern));
+                // the aircraft of one flight break a few seconds apart: they see one another
+                let is_led_by = |leader: &Contact, landing: &Option<Landing>, echo: &Contact| landing.is_some_and(|landing| landing.is_in_pattern && is_companion(&airfields[landing.airfield], leader, echo));
+                conflicts.extend(between(one, other, is_same_pattern).filter(|_| !is_led_by(one, one_landing, other) && !is_led_by(other, other_landing, one)));
             }
         }
     }

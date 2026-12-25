@@ -97,21 +97,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     follow_recording(app);
     crate::bars::tool_palette(app, ui);
     if !app.panels_hidden {
-        ui::panels::docks(app, ui, "Coverage");
+        crate::panels::docks(app, ui, "Coverage");
     }
     refresh(app);
     exchange_scopes(app);
     if !app.is_view_placed {
         // wider than Control, as in the mock-up; where the radars are when they are far from the chart
-        app.view = View { centre: app.map_shapes.rings_centre, metres_per_point: METRES_PER_NM / 7.05, ..View::default() };
+        app.view = View { centre: app.map_shapes.rings_centre, metres_per_point: METRES_PER_NM / 7.05, up_deg: app.preferences.north_deg(&app.chart), ..View::default() };
         app.view.rect = ui.available_rect_before_wrap();
         app.view.pan(egui::vec2(-2.0, 63.0));
         app.is_view_placed = true;
     }
     let nothing: &[picture::Contact] = &[];
     // sectors would be lost under the coverage, and hide its edges
-    let layers = std::mem::take(&mut app.layers);
-    app.layers = scope::map::Layers { sectors: false, ..layers.clone() };
+    let layers = app.layers;
+    app.layers = scope::map::Layers { sectors: false, radars: Some(false), ..layers };
     // a click chooses a point and a drag moves the map, whatever tool Control uses
     let tool = std::mem::take(&mut app.work.tool);
     let (response, click) = crate::scope_area::show(app, ui, Some(nothing), draw_coverage, draw_point);
@@ -385,6 +385,9 @@ fn list(app: &mut App, ui: &mut Ui) {
         ]
     };
     let rows: Vec<Vec<Cell>> = radars(app).iter().enumerate().map(row).collect();
+    if rows.is_empty() {
+        return ui::panels::message(ui, tr!("No radar on your side"));
+    }
     let columns = [Column::left(tr!("On map"), 116.0), Column::left(tr!("Type"), 116.0), Column::right(tr!("Range"), 74.0), Column::left(tr!("State"), 74.0)];
     if let Some((clicked, is_on_box)) = widgets::table_with_ticks(ui, &columns, &rows, Some(app.coverage.chosen_radar)) {
         let hidden = &mut app.coverage.hidden_radars;

@@ -19,7 +19,7 @@ pub enum End {
 fn position_of(app: &App, end: &End) -> Option<Flat> {
     match end {
         End::Place(position) => Some(*position),
-        End::Flight(subject) => app.session.as_ref()?.contact(subject).map(|contact| contact.track.position),
+        End::Flight(subject) => app.session.as_ref()?.contact(subject).map(|contact| super::shown_position(app, &contact.track)),
     }
 }
 

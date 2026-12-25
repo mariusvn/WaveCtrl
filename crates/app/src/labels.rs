@@ -17,7 +17,7 @@ use crate::action::Action;
 use crate::app::App;
 use drawing::Drawing;
 use edit::{Direction, Spot};
-use egui::{Key, Modifiers, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Key, Rect, Sense, Stroke, Ui, pos2, vec2};
 use i18n::tr;
 use library::{Library, Own};
 use lists::Renamed;
@@ -216,6 +216,34 @@ fn copy_profile(app: &mut App) {
     use_profile(app, copy);
 }
 
+/// The filter of the dialogs for a profile given to somebody else.
+fn profile_dialog() -> rfd::FileDialog {
+    rfd::FileDialog::new().add_filter(tr!("Label profiles"), &["ron"])
+}
+
+/// Writes the profile in use, as it is now, in a file that anybody can open.
+fn export_profile(app: &mut App) {
+    // some systems refuse these signs in a name
+    let file_name: String = app.profile.name.chars().map(|letter| if letter.is_alphanumeric() || " -_,".contains(letter) { letter } else { '-' }).collect();
+    let Some(path) = profile_dialog().set_file_name(format!("{file_name}.ron")).save_file() else { return };
+    app.status = Some(match library::export(&app.profile, &path) {
+        Ok(()) => (tr!("Label profile written: {file}", file = path.display()), false),
+        Err(error) => (tr!("The label profile could not be written: {error}", error = error), true),
+    });
+}
+
+/// Adds the profiles of a file to those of the user, and uses the first one.
+fn import_profile(app: &mut App) {
+    let Some(path) = profile_dialog().pick_file() else { return };
+    match app.labels.library.import(&path) {
+        Ok(first) => {
+            use_profile(app, InUse::Own(first));
+            app.status = Some((tr!("Label profile added: {name}", name = app.profile.name), false));
+        }
+        Err(error) => app.status = Some((tr!("This file holds no label profile that can be read: {error}", error = error), true)),
+    }
+}
+
 /// Makes the profile in use one of the user's, under a free name.
 fn add_own(app: &mut App, copied_from: String) {
     let is_built_in = app.labels.built_in.iter().any(|profile| profile.name == copied_from);
@@ -294,7 +322,8 @@ fn keep_change(app: &mut App, is_typing: bool) {
     }
 }
 
-fn undo_or_redo(app: &mut App, is_redo: bool) {
+/// For Ctrl+Z and Ctrl+Y, which the window reads first.
+pub fn undo_or_redo(app: &mut App, is_redo: bool) {
     let state = &mut app.labels;
     let InUse::Own(index) = state.in_use else { return };
     let (from, to) = if is_redo { (&mut state.redo, &mut state.undo) } else { (&mut state.undo, &mut state.redo) };
@@ -431,14 +460,6 @@ fn bar(app: &mut App, ui: &mut Ui) {
 
 fn keyboard(app: &mut App, ui: &Ui) {
     let ctx = ui.ctx();
-    let (is_undo, is_redo) = ctx.input_mut(|input| {
-        // with Shift first: egui takes Ctrl+Shift+Z for a Ctrl+Z
-        let is_redo = input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || input.consume_key(Modifiers::COMMAND, Key::Y);
-        (input.consume_key(Modifiers::COMMAND, Key::Z), is_redo)
-    });
-    if is_undo || is_redo {
-        undo_or_redo(app, is_redo);
-    }
     let Some(selected) = app.labels.selected else { return };
     // as it came from the window: the program's own shortcuts already took the arrows, which move in time in the other views
     let is_plain_press = |wanted: Key| ctx.input(|input| input.raw.events.iter().any(|event| matches!(event, egui::Event::Key { key, pressed: true, modifiers, .. } if *key == wanted && modifiers.is_none())));

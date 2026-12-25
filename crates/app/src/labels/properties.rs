@@ -7,7 +7,7 @@ use crate::widgets::GOOD;
 use egui::{Color32, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use i18n::tr;
 use scope::Theme;
-use scope::label::{ClickAction, ClickActions, ColorRule, Condition, Field, FieldColor, FieldKind, LabelKind, LabelSize, Visible};
+use scope::label::{ClickAction, ClickActions, ColorRule, Condition, Field, FieldColor, FieldKind, LabelKind, LabelSize, Scale, Visible};
 use scope::theme::contrast;
 use ui::icons::{self, icon};
 use ui::panels::{body_font, fit_text};
@@ -66,6 +66,17 @@ fn content(ui: &mut Ui, field: &mut Field) {
         1 => tr!("1 character").into(),
         columns => tr!("{count} characters", count = columns).into(),
     });
+    let scales = Scale::choices(field.shows);
+    if !scales.is_empty() {
+        let place = named(ui, tr!("Format"));
+        let mut scale = field.format.scale.of(field.shows);
+        if select(ui, place, tr!("Format"), &mut scale, scales, |scale| scale.label().into()) {
+            field.format.scale = scale;
+        }
+        let place = named(ui, tr!("Unit letter"));
+        let mut bar = pieces::part(ui, "unit", place);
+        ui::dialog::segmented_switch(&mut bar, &mut field.format.has_unit, [tr!("Without"), tr!("With: F180, N430")]);
+    }
     let place = named(ui, tr!("Alternates with"));
     let mut others = [None; FieldKind::ALL.len() + 1];
     others.iter_mut().skip(1).zip(FieldKind::ALL).for_each(|(other, kind)| *other = Some(kind));
@@ -115,12 +126,15 @@ fn rules(ui: &mut Ui, rules: &mut Vec<ColorRule>, scope_theme: &Theme, of_state:
         fit_text(ui, row(1).left_center() + vec2(8.0, 0.0), tr!("Always the colour below"), body_font(), theme::WEAK, table.width() - 16.0);
     }
     let mut removed = None;
+    let rule_count = rules.len();
+    // the rule that is dragged, and before which one it would go
+    let mut dragged = None;
     for (index, rule) in rules.iter_mut().enumerate() {
         let row = row(index + 1);
         let (if_place, then_place) = (row.with_max_x(split), row.with_min_x(split));
         let text_width = |place: Rect| place.width() - 16.0;
         let id = ui.id().with(("rule", index));
-        let condition = ui.interact(if_place, id.with("if"), Sense::click());
+        let condition = ui.interact(if_place, id.with("if"), if rule_count > 1 { Sense::click_and_drag() } else { Sense::click() });
         let color = ui.interact(then_place, id.with("then"), Sense::click());
         for (response, place) in [(&condition, if_place), (&color, then_place)] {
             if response.hovered() {
@@ -139,6 +153,22 @@ fn rules(ui: &mut Ui, rules: &mut Vec<ColorRule>, scope_theme: &Theme, of_state:
             removed = Some(index);
         }
         ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0_f32, theme::BORDER));
+        if (condition.dragged() || condition.drag_stopped())
+            && let Some(pointer) = condition.interact_pointer_pos()
+        {
+            let gap = ((pointer.y - head.bottom()) / pieces::ROW_HEIGHT).round().clamp(0.0, rule_count as f32) as usize;
+            dragged = Some((index, gap, condition.drag_stopped()));
+        }
+        if rule_count > 1 {
+            condition.on_hover_text(tr!("Drag it to change the order: the first rule that holds decides"));
+        }
+    }
+    if let Some((index, gap, is_dropped)) = dragged {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        ui.painter().hline(table.x_range(), row(gap + 1).top(), Stroke::new(2.5_f32, theme::FOCUS));
+        if is_dropped {
+            edit::reorder(rules, index, gap);
+        }
     }
     if let Some(removed) = removed {
         rules.remove(removed);

@@ -4,6 +4,7 @@ pub mod command_line;
 pub mod identify;
 pub mod measure;
 mod menu;
+mod names;
 pub mod search;
 pub mod speech;
 pub mod vectoring;
@@ -55,6 +56,7 @@ pub struct WorkState {
     /// The first flight of the separation tool, then both.
     pub separation: Vec<Subject>,
     pub circles: Vec<Subject>,
+    names: names::Names,
 }
 
 /// Shown by a ring that closes on it.
@@ -80,6 +82,7 @@ impl WorkState {
         self.let_go();
         (self.menu, self.identify, self.found) = (None, None, None);
         self.wheel = Wheel::default();
+        self.names = names::Names::default();
     }
 
     /// The mouse holds nothing any more, whatever it was doing: no order is given.
@@ -100,6 +103,21 @@ impl WorkState {
     pub fn has_measures(&self) -> bool {
         !(self.measures.is_empty() && self.separation.is_empty() && self.circles.is_empty())
     }
+}
+
+/// Whatever is attached to an aircraft follows it under its new name. Call it at each frame, after the session was updated.
+pub fn follow_names(app: &mut App) {
+    let App { session: Some(session), work, selected, hovered, approach, .. } = app else { return };
+    let WorkState { names, measures, separation, circles, menu, vectoring, dragged_label, .. } = work;
+    let of_measures = measures.iter_mut().flatten().filter_map(|end| if let measure::End::Flight(subject) = end { Some(subject) } else { None });
+    let of_mouse = menu.iter_mut().map(|menu| &mut menu.subject).chain(vectoring.iter_mut().map(|vectoring| &mut vectoring.subject)).chain(dragged_label);
+    let held = selected.iter_mut().chain(hovered).chain(of_measures).chain(separation).chain(circles).chain(of_mouse).chain(approach.subjects_mut());
+    names.follow((session.moment.number, session.change_number), &session.contacts, held);
+}
+
+/// Where the scope draws a track.
+pub fn shown_position(app: &App, track: &picture::Track) -> Flat {
+    scope::traffic::shown_position(track, app.preferences.moves_at_turns)
 }
 
 /// "1 min 24 s".
@@ -128,7 +146,7 @@ pub fn draw_tools(app: &App, canvas: &mut Canvas) {
     for subject in &app.work.circles {
         if let Some(contact) = session.contact(subject) {
             let radius = picture::conflict::MINIMUM_NM as f32 * view.points_per_nm();
-            canvas.large_ring(view.to_screen(contact.track.position), radius, 1.2, theme.caution, view.rect);
+            canvas.large_ring(view.to_screen(shown_position(app, &contact.track)), radius, 1.2, theme.caution, view.rect);
         }
     }
     if let [one, other] = &app.work.separation[..]
@@ -136,8 +154,8 @@ pub fn draw_tools(app: &App, canvas: &mut Canvas) {
     {
         let (in_s, distance_nm, places) = closest_point(&one.track, &other.track);
         let [one_there, other_there] = places.map(|place| view.to_screen(place));
-        canvas.dashed_line(view.to_screen(one.track.position), one_there, 1.0, theme.caution, 5.0, 4.0);
-        canvas.dashed_line(view.to_screen(other.track.position), other_there, 1.0, theme.caution, 5.0, 4.0);
+        canvas.dashed_line(view.to_screen(shown_position(app, &one.track)), one_there, 1.0, theme.caution, 5.0, 4.0);
+        canvas.dashed_line(view.to_screen(shown_position(app, &other.track)), other_there, 1.0, theme.caution, 5.0, 4.0);
         canvas.line(one_there, other_there, 1.6, theme.caution);
         canvas.ring(one_there, 4.0, 1.2, theme.caution);
         canvas.ring(other_there, 4.0, 1.2, theme.caution);
@@ -242,12 +260,13 @@ fn take_click(app: &mut App, click: Click) {
     }
     app.selected = Some(subject.clone());
     let has_plan = matches!(subject, Subject::Callsign(_));
+    let is_assumed = app.session.as_ref().and_then(|session| session.contact(&subject)).is_some_and(|contact| contact.work.state == ControlState::Assumed);
     let mut open = |kind| app.work.menu = Some(Menu::new(app, subject.clone(), kind, at));
     match field_action {
-        // an echo has nothing to be cleared to: its menu says what it is
+        // of an echo one first says what it is
         None if is_secondary => open(if has_plan { MenuKind::Level } else { MenuKind::Identity }),
         None | Some(ClickAction::Nothing | ClickAction::OpenFlight) => {}
-        Some(ClickAction::LevelMenu) if !has_plan => open(MenuKind::Identity),
+        Some(ClickAction::LevelMenu) if !has_plan && !is_assumed => open(MenuKind::Identity),
         Some(ClickAction::LevelMenu | ClickAction::UpOrDown10) => open(MenuKind::Level),
         Some(ClickAction::HeadingMenu) => open(MenuKind::Heading),
         Some(ClickAction::SpeedMenu) => open(MenuKind::Speed),
@@ -262,7 +281,8 @@ fn take_click(app: &mut App, click: Click) {
                 give(app, &subject, Order::Level(level / 10 * 10));
             }
         }
-        Some(ClickAction::AskNextSector) => open(MenuKind::ExitLevel),
+        // without a plan it goes to nobody: only its level can be given
+        Some(ClickAction::AskNextSector) => open(if has_plan { MenuKind::ExitLevel } else { MenuKind::Level }),
     }
 }
 
@@ -314,18 +334,92 @@ pub fn centre_on(app: &mut App, position: Flat) {
 }
 
 /// Gives an order and says it in the status bar.
-pub fn give(app: &mut App, subject: &Subject, mut order: Order) {
-    if let Order::Declare { by, .. } = &mut order {
-        // a recording of elsewhere has no position, only a dash in its place
-        *by = app.own_sector().chars().filter(|letter| letter.is_alphanumeric()).collect();
+pub fn give(app: &mut App, subject: &Subject, order: Order) {
+    give_together(app, subject, vec![order]);
+}
+
+/// Said to the pilot: only who has the flight on the frequency can.
+fn is_for_the_pilot(order: &Order) -> bool {
+    matches!(order, Order::Level(_) | Order::Heading(_) | Order::Speed(_) | Order::Direct(_) | Order::Approach(_))
+}
+
+/// An order to a flight that nobody assumed takes it at the same time, unless the same line says who has it.
+fn with_assume(orders: Vec<Order>, state: ControlState) -> Vec<Order> {
+    let says_who_has_it = orders.iter().any(|order| matches!(order, Order::Announce | Order::Assume | Order::Transfer(_) | Order::Concern | Order::Release));
+    if state == ControlState::Assumed || says_who_has_it || !orders.iter().any(is_for_the_pilot) {
+        return orders;
     }
-    let Some(session) = &mut app.session else { return };
-    let name = session.contact(subject).map(picture::Contact::name).unwrap_or_else(|| match subject {
+    std::iter::once(Order::Assume).chain(orders).collect()
+}
+
+/// Name of a flight or an echo, on the radar or not.
+pub fn name_of(session: &crate::session::Session, subject: &Subject) -> String {
+    session.contact(subject).map(picture::Contact::name).unwrap_or_else(|| match subject {
         Subject::Callsign(callsign) => callsign.clone(),
         Subject::Track(number) => format!("P{number}"),
-    });
-    app.status = Some((speech::describe(&name, &order), false));
-    session.give(subject, order);
+    })
+}
+
+/// "Assume ENFLD11, clear it to…": each order in words, one after the other.
+pub fn words_of<'a>(name: &str, orders: impl Iterator<Item = &'a Order>) -> String {
+    orders.map(|order| speech::describe(name, order)).collect::<Vec<_>>().join(", ")
+}
+
+/// The orders of one gesture: they are said and taken back together.
+pub fn give_together(app: &mut App, subject: &Subject, mut orders: Vec<Order>) {
+    // a recording of elsewhere has no position, only a dash in its place
+    let author: String = app.own_sector().chars().filter(|letter| letter.is_alphanumeric()).collect();
+    for order in &mut orders {
+        if let Order::Declare { by, .. } = order {
+            by.clone_from(&author);
+        }
+    }
+    let Some(session) = &mut app.session else { return };
+    let state = session.contact(subject).map_or(ControlState::NotConcerned, |contact| contact.work.state);
+    let orders = with_assume(orders, state);
+    let words = words_of(&name_of(session, subject), orders.iter());
+    // the neighbour is not a person yet
+    let is_to_be_asked = orders.iter().any(|order| matches!(order, Order::ExitLevel(_)));
+    app.status = Some((if is_to_be_asked { tr!("{orders}: nobody is there to be asked, it is agreed at once", orders = words) } else { words }, false));
+    session.give_together(subject, orders);
+}
+
+/// "Clear ENFLD11 to flight level 160": what Undo takes back, or Redo gives again.
+pub fn step_text(app: &App, is_redo: bool) -> Option<String> {
+    let session = app.session.as_ref()?;
+    let step = if is_redo { session.next_step() } else { session.last_step() }?;
+    Some(words_of(&name_of(session, &step.first()?.subject), step.iter().map(|command| &command.order)))
+}
+
+pub fn undo_or_redo(app: &mut App, is_redo: bool) {
+    let Some(words) = step_text(app, is_redo) else { return };
+    let Some(session) = &mut app.session else { return };
+    if is_redo {
+        session.redo();
+        app.status = Some((words, false));
+    } else {
+        session.undo();
+        app.status = Some((tr!("Taken back: {order}", order = words), false));
+    }
+}
+
+/// Every sector a flight may be given to, the planned one first.
+pub fn sectors_to_transfer_to<'a>(app: &'a App, contact: &picture::Contact) -> Vec<&'a picture::chart::Sector> {
+    let planned = contact.plan.as_ref().map(|plan| plan.next_sector.as_str()).unwrap_or_default();
+    let mut sectors: Vec<_> = app.chart.sectors.iter().filter(|sector| sector.code != app.own_sector()).collect();
+    sectors.sort_by_key(|sector| sector.code != planned);
+    sectors
+}
+
+/// Asks to whom the selected flight goes, beside it on the scope.
+pub fn ask_sector(app: &mut App) {
+    let Some(subject) = app.selected.clone() else { return };
+    let Some(position) = app.session.as_ref().and_then(|session| session.contact(&subject)).map(|contact| shown_position(app, &contact.track)) else { return };
+    if !matches!(app.mode, Mode::Control | Mode::Debrief) {
+        app.mode = Mode::Control;
+    }
+    let at = app.view.rect.shrink(40.0).clamp(app.view.to_screen(position));
+    app.work.menu = Some(Menu::new(app, subject, MenuKind::Transfer, at));
 }
 
 #[cfg(test)]
@@ -344,6 +438,16 @@ mod tests {
         assert_eq!(closest_point(&track([0.0, 0.0], [100.0, 0.0]), &track([9000.0, 0.0], [101.0, 0.0])).0, None);
         let seen_once = Track { has_velocity: false, ..track([1000.0, 0.0], [0.0, 0.0]) };
         assert_eq!(closest_point(&track([0.0, 0.0], [-100.0, 0.0]), &seen_once).0, None);
+    }
+
+    #[test]
+    fn an_order_to_the_pilot_assumes_the_flight() {
+        let level = Order::Level(160);
+        assert_eq!(with_assume(vec![level.clone()], ControlState::Announced), [Order::Assume, level.clone()]);
+        assert_eq!(with_assume(vec![level.clone()], ControlState::Assumed), [level.clone()]);
+        // the line says it already; a word between controllers is not for the pilot
+        assert_eq!(with_assume(vec![level.clone(), Order::Transfer("TW".into())], ControlState::Announced).len(), 2);
+        assert_eq!(with_assume(vec![Order::ExitLevel(110)], ControlState::Concerned).len(), 1);
     }
 
     #[test]

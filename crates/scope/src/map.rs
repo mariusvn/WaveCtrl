@@ -2,13 +2,14 @@
 //! (`docs/mockups/source/Main.html`).
 
 use crate::canvas::{Canvas, text_width};
-use crate::symbol;
+use crate::symbol::{self, SymbolSet};
 use crate::theme::{Theme, at_brightness};
 use crate::view::View;
 use egui::{Color32, Pos2, Rect, Stroke, vec2};
 use picture::Flat;
 use picture::chart::{Airfield, Chart, MinimumArea, Point, Sector};
-use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM, offset};
+use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM, distance_nm, offset};
+use picture::{RadarState, RadarStatus};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
@@ -25,6 +26,8 @@ pub struct Layers {
     pub points: bool,
     pub history: bool,
     pub vectors: bool,
+    /// The radars of the controller's side; none: as the symbols of the label profile want it (`shows_radars`).
+    pub radars: Option<bool>,
     pub brightness: Brightness,
     /// Speed vectors show where an aircraft will be then.
     pub vector_length_s: u16,
@@ -35,15 +38,20 @@ pub struct Layers {
 impl Default for Layers {
     fn default() -> Layers {
         let brightness = Brightness::default();
-        Layers { relief: true, rings: true, sectors: true, points: true, history: true, vectors: true, brightness, vector_length_s: 60, history_dots: picture::HISTORY_LENGTH as u8 }
+        Layers { relief: true, rings: true, sectors: true, points: true, history: true, vectors: true, radars: None, brightness, vector_length_s: 60, history_dots: picture::HISTORY_LENGTH as u8 }
     }
 }
 
 impl Layers {
+    /// Until the controller chose: with the symbols of air defence, whose radars may be lost.
+    pub fn shows_radars(&self, symbols: SymbolSet) -> bool {
+        self.radars.unwrap_or(symbols == SymbolSet::Identity)
+    }
+
     /// With every number within its limits: a settings file can hold anything.
     pub fn within_limits(mut self) -> Layers {
-        let Brightness { relief, rings, sectors, points, history, vectors } = &mut self.brightness;
-        for percent in [relief, rings, sectors, points, history, vectors] {
+        let Brightness { relief, rings, sectors, points, history, vectors, radars } = &mut self.brightness;
+        for percent in [relief, rings, sectors, points, history, vectors, radars] {
             *percent = (*percent).clamp(*BRIGHTNESS_PERCENT.start(), *BRIGHTNESS_PERCENT.end());
         }
         self.vector_length_s = self.vector_length_s.clamp(30, 300);
@@ -65,11 +73,12 @@ pub struct Brightness {
     pub points: u8,
     pub history: u8,
     pub vectors: u8,
+    pub radars: u8,
 }
 
 impl Default for Brightness {
     fn default() -> Brightness {
-        Brightness { relief: 100, rings: 100, sectors: 100, points: 100, history: 100, vectors: 100 }
+        Brightness { relief: 100, rings: 100, sectors: 100, points: 100, history: 100, vectors: 100, radars: 100 }
     }
 }
 
@@ -111,7 +120,7 @@ impl MapShapes {
         let sector_shape = |sector: &Sector| SectorShape { surface: triangles(&sector.limits), title: sector.name.to_uppercase() };
         MapShapes {
             rings_centre: [0.0, 0.0],
-            sea: triangles(&chart.sea),
+            sea: chart.sea.iter().flat_map(|polygon| triangles(polygon)).collect(),
             sectors: chart.sectors.iter().map(sector_shape).collect(),
             airways: chart.airways.iter().filter_map(|(one, other)| Some([chart.point(one)?, chart.point(other)?])).collect(),
         }
@@ -129,7 +138,9 @@ pub fn draw(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart, shap
             }
         }
     }
-    canvas.clipped_polyline(chart.coast.iter().map(|&position| view.to_screen(position)), Stroke::new(1.2_f32, theme.coast), None, view.rect);
+    for coast in &chart.coast {
+        canvas.clipped_polyline(coast.iter().map(|&position| view.to_screen(position)), Stroke::new(1.2_f32, theme.coast), None, view.rect);
+    }
     if layers.sectors {
         sector_limits(canvas, view, theme, chart);
     }
@@ -186,6 +197,31 @@ pub fn quiet_areas(areas: &mut Vec<Rect>, view: &View, chart: &Chart, shapes: &M
             point_name(view, point).into_iter().for_each(|name| add(name.rect().union(triangle)));
         }
         bullseye_name(view, chart).into_iter().for_each(|name| add(name.rect()));
+    }
+}
+
+/// An antenna higher than any mountain flies: the traffic shows its aircraft.
+const AIRBORNE_FROM_M: f64 = 5000.0;
+
+/// The radars of the controller's side, each a small mast, crossed once nothing comes from it any more. What they cover is added to
+/// `areas`: call it after `quiet_areas`.
+pub fn draw_radars(canvas: &mut Canvas, areas: &mut Vec<Rect>, view: &View, theme: &Theme, chart: &Chart, radars: &[RadarStatus], layers: &Layers) {
+    for radar in radars.iter().filter(|radar| radar.antenna_altitude_m < AIRBORNE_FROM_M) {
+        // beside the runway of its airfield, not on it; the airfield has its name already
+        let is_on_airfield = chart.airfields.iter().any(|airfield| distance_nm(airfield.position, radar.position) < 2.0);
+        let centre = view.to_screen(radar.position) + if is_on_airfield { vec2(-12.0, -8.0) } else { vec2(0.0, 0.0) };
+        if !view.is_visible(centre, 60.0) {
+            continue;
+        }
+        let is_working = radar.state == RadarState::Working;
+        let color = at_brightness(if is_working { theme.map_text } else { theme.caution }, layers.brightness.radars);
+        symbol::own_radar(canvas, centre, is_working, color);
+        areas.push(Rect::from_min_max(centre - vec2(7.0, 9.0), centre + vec2(7.0, 7.0)));
+        if !is_on_airfield && view.points_per_nm() > NAMES_FROM {
+            let name = Name::new(centre + vec2(10.0, 4.0), radar.name.as_str(), 11.0);
+            name.draw(canvas, color);
+            areas.push(name.rect());
+        }
     }
 }
 
@@ -513,7 +549,7 @@ mod tests {
         let nautical = |east: f64, north: f64| [east * METRES_PER_NM, north * METRES_PER_NM];
         let runway = Runway { name: "09".into(), true_heading_deg: 94.0, length_ft: 7860.0, glide_path_deg: 3.0, decision_altitude_ft: 243.0 };
         let chart = Chart {
-            airfields: vec![Airfield { name: "Senaki".into(), code: "SNK".into(), position: [0.0, 0.0], elevation_ft: 43.0, runway, pattern: Default::default() }],
+            airfields: vec![Airfield { name: "Senaki".into(), code: "SNK".into(), position: [0.0, 0.0], elevation_ft: 43.0, runway, other_runways: Vec::new(), pattern: Default::default() }],
             points: vec![Point { name: "LANOR".into(), position: nautical(-48.86, -8.52) }, Point { name: "OSTIR".into(), position: nautical(-14.66, 3.48) }],
             airways: vec![("LANOR".into(), "OSTIR".into()), ("LANOR".into(), "NOWHERE".into())],
             sectors: vec![Sector { name: "Kutaisi Centre".into(), code: "KC".into(), frequency: "134.000".into(), limits: Vec::new(), name_position: nautical(53.0, 8.0) }],
@@ -576,6 +612,24 @@ mod tests {
         let mut far = Canvas::default();
         draw(&mut far, &view, &theme, &chart, &shapes, &layers, "SA");
         assert!(far.instances.is_empty());
+    }
+
+    #[test]
+    fn radars_are_masts_and_those_that_fly_are_aircraft() {
+        let radar = |name: &str, antenna_altitude_m, state| RadarStatus { name: name.into(), antenna_altitude_m, state, ..RadarStatus::default() };
+        let radars = [radar("EWR", 200.0, RadarState::Working), radar("LOST", 200.0, RadarState::Lost { since_s: 1.0 }), radar("E-3A", 9000.0, RadarState::Working)];
+        let drawn = |radars: &[RadarStatus]| {
+            let (mut canvas, mut areas) = (Canvas::default(), Vec::new());
+            draw_radars(&mut canvas, &mut areas, &View::default(), &Theme::night(), &Chart::default(), radars, &Layers::default());
+            (canvas.instances.iter().filter(|instance| instance.kind == kind::LINE).count(), areas.len())
+        };
+        // the mast and its name; two lines more once it is lost
+        let (working, lost) = (drawn(&radars[..1]), drawn(&radars[1..2]));
+        assert_eq!((working.1, lost.0), (2, working.0 + 2));
+        assert_eq!(drawn(&radars[2..]), (0, 0));
+        let layers = Layers::default();
+        assert!(!layers.shows_radars(SymbolSet::Control) && layers.shows_radars(SymbolSet::Identity));
+        assert!(!Layers { radars: Some(false), ..layers }.shows_radars(SymbolSet::Identity));
     }
 
     #[test]

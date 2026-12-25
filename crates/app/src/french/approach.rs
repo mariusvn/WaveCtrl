@@ -68,4 +68,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("No radar sees {callsign} any more", "Plus aucun radar ne voit {callsign}"),
     ("Overhead, break left", "Au break, à gauche"),
     ("Overhead, break right", "Au break, à droite"),
+    ("{callsign}, second aircraft", "{callsign}, deuxième avion"),
+    ("{callsign}, third aircraft", "{callsign}, troisième avion"),
+    ("{callsign}, aircraft {number}", "{callsign}, avion {number}"),
+    ("This map has no airfield: there is no approach to guide", "Cette carte n'a pas d'aérodrome : il n'y a aucune approche à guider"),
+    ("Words", "Langage"),
+    ("American", "Américain"),
+    ("ICAO", "OACI"),
 ];

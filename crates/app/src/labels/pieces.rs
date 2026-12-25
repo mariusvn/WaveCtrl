@@ -40,9 +40,9 @@ pub fn section(ui: &mut Ui, title: &str, note: &str, is_folded: &mut bool) -> (R
     (rect, !*is_folded)
 }
 
-/// The button at the end of a strip.
-pub fn strip_button(ui: &mut Ui, strip: Rect, icon: ImageSource<'static>, tooltip: &str) -> Response {
-    let place = Rect::from_min_size(pos2(strip.right() - 25.0, strip.top() + 2.0), Vec2::splat(20.0));
+/// A button at the end of a strip, the first one at the edge.
+pub fn strip_button(ui: &mut Ui, strip: Rect, from_right: u8, icon: ImageSource<'static>, tooltip: &str) -> Response {
+    let place = Rect::from_min_size(pos2(strip.right() - 25.0 - 22.0 * f32::from(from_right), strip.top() + 2.0), Vec2::splat(20.0));
     icons::button_at(ui, place, ui.id().with(("strip", tooltip)), icon, tooltip, true, false)
 }
 

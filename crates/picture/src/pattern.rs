@@ -257,7 +257,12 @@ pub fn place(airfield: &Airfield, track: &Track, cleared: Option<BreakSide>, bef
     if !track.has_velocity || track.coasting_s.is_some() {
         return None;
     }
-    let mut shape = Shape::new(airfield, before.map(|before| before.side).or(cleared).unwrap_or(airfield.pattern.side));
+    // until it breaks, the last side it was told holds; then, the one it took
+    let side = match before {
+        Some(before) if before.leg > Leg::Initial || cleared.is_none() => before.side,
+        _ => cleared.unwrap_or(airfield.pattern.side),
+    };
+    let mut shape = Shape::new(airfield, side);
     let leg_before = before.map(|before| before.leg);
     let mut look = Look::new(&shape, track, leg_before);
     // it turns the other way than expected
@@ -284,6 +289,30 @@ pub fn place(airfield: &Airfield, track: &Track, cleared: Option<BreakSide>, bef
         _ => before.map_or(USUAL_WIDTH_NM, |before| before.width_nm),
     };
     Some(measured(&shape, &look, leg, track.position))
+}
+
+/// How long after the leader the last of `others` aircraft may break, in intervals for each: pilots count roughly, and the estimates of
+/// two tracks do not tremble together.
+const LATEST_INTERVALS: f64 = 2.0;
+
+/// Another aircraft of a flight that breaks one after the other: an echo that answers nothing, close behind the leader in its pattern,
+/// when the plan of the leader says that they are several. `leader_place`: that of the leader; `before`: that of the echo, as for `place`.
+/// Returns where the echo is. It has no name of its own for all that.
+pub fn place_of_companion(airfield: &Airfield, leader: &Contact, leader_place: &Place, echo: &Contact, before: Option<Place>) -> Option<Place> {
+    let others = leader.plan.as_ref()?.aircraft_count.saturating_sub(1);
+    if others == 0 || leader_place.leg < Leg::Initial || echo.plan.is_some() || echo.track.code.is_some() {
+        return None;
+    }
+    let place = place(airfield, &echo.track, Some(leader_place.side), before).filter(|place| place.leg >= Leg::Initial)?;
+    let interval_s = airfield.pattern.break_interval_s.max(1.0);
+    let behind_s = place.to_go_s - leader_place.to_go_s;
+    (-interval_s..=interval_s * (1.0 + LATEST_INTERVALS * f64::from(others))).contains(&behind_s).then_some(place)
+}
+
+/// The same from one look, without what was known before.
+pub fn is_companion(airfield: &Airfield, leader: &Contact, echo: &Contact) -> bool {
+    let leader_place = place(airfield, &leader.track, cleared_side(airfield, leader), None);
+    leader_place.is_some_and(|leader_place| place_of_companion(airfield, leader, &leader_place, echo, None).is_some())
 }
 
 /// How much of a half turn lies between the axis and the aircraft. The distance from the axis tells it badly at both ends of the turn,
@@ -383,7 +412,7 @@ mod tests {
 
     fn kobuleti() -> Airfield {
         let runway = Runway { name: "07".into(), true_heading_deg: 69.0, length_ft: 7870.0, glide_path_deg: 3.0, decision_altitude_ft: 245.0 };
-        Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [-8.3, -18.6].map(|nm| nm * METRES_PER_NM), elevation_ft: 45.0, runway, pattern: Pattern::default() }
+        Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [-8.3, -18.6].map(|nm| nm * METRES_PER_NM), elevation_ft: 45.0, runway, other_runways: Vec::new(), pattern: Pattern::default() }
     }
 
     /// The pattern flown as it is drawn, from 3 NM before the initial point: a track every 2 s, trembling as a radar's do.
@@ -449,6 +478,18 @@ mod tests {
     }
 
     #[test]
+    fn the_side_may_be_changed_until_the_break() {
+        let airfield = kobuleti();
+        let shape = Shape::new(&airfield, BreakSide::Left);
+        let tracks = flown(&shape, 0.0);
+        let at = |leg: Leg| tracks.iter().find_map(|(_, track)| place(&airfield, track, Some(BreakSide::Left), None).filter(|place| place.leg == leg).map(|place| (track, place))).unwrap();
+        for (leg, side) in [(Leg::Inbound, BreakSide::Right), (Leg::Initial, BreakSide::Right), (Leg::Downwind, BreakSide::Left)] {
+            let (track, before) = at(leg);
+            assert_eq!(place(&airfield, track, Some(BreakSide::Right), Some(before)).unwrap().side, side, "{leg:?}");
+        }
+    }
+
+    #[test]
     fn what_is_left_to_fly_is_told_in_miles_and_seconds() {
         let airfield = kobuleti();
         let shape = Shape::new(&airfield, BreakSide::Left);
@@ -489,6 +530,27 @@ mod tests {
         assert_eq!(landing(initial), Some(Landing { airfield: 0, is_in_pattern: true }));
         assert_eq!(landing(on_final(4.0, 160.0, 1318.0)), Some(Landing { airfield: 0, is_in_pattern: false }));
         assert_eq!(landing(on_final(4.0, 400.0, 9000.0)), None);
+    }
+
+    #[test]
+    fn the_second_aircraft_of_a_flight_is_told_by_its_place() {
+        let airfield = kobuleti();
+        let tracks = flown(&Shape::new(&airfield, BreakSide::Left), 0.0);
+        let plan = |aircraft_count| crate::FlightPlan { to: "Kobuleti".into(), aircraft_count, approach: Approach::Break(BreakSide::Left), ..crate::FlightPlan::default() };
+        let leader = |step: usize, count| Contact { track: tracks[step].1.clone(), plan: Some(std::sync::Arc::new(plan(count))), ..Contact::default() };
+        let echo = |step: usize| Contact { track: tracks[step].1.clone(), ..Contact::default() };
+        // the leader is in the break or after it, and the other one 6 s behind
+        let first = tracks.iter().position(|(_, track)| place(&airfield, track, Some(BreakSide::Left), None).is_some_and(|place| place.leg == Leg::Break)).unwrap();
+        let steps = first..tracks.len();
+        let found = steps.clone().filter(|&step| is_companion(&airfield, &leader(step, 2), &echo(step - 3))).count();
+        // one look alone cannot tell the end of a base turn from an initial
+        assert!(found * 4 >= steps.len() * 3, "{found} of {}", steps.len());
+        // alone by its plan; an echo a minute behind; one that says who it is
+        assert!(!steps.clone().any(|step| is_companion(&airfield, &leader(step, 1), &echo(step - 3))));
+        assert!(!is_companion(&airfield, &leader(first + 30, 2), &echo(first)));
+        let mut coded = echo(first - 3);
+        coded.track.code = Some(4201);
+        assert!(!is_companion(&airfield, &leader(first, 2), &coded));
     }
 
     /// It extends its downwind behind another one: the turn and the final come later.

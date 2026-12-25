@@ -31,6 +31,7 @@ pub fn describe(name: &str, order: &Order) -> String {
         Order::Heading(None) => tr!("Give {name} own navigation", name = name),
         Order::Speed(Some(speed)) => tr!("Hold {name} at {speed} knots", name = name, speed = speed),
         Order::Speed(None) => tr!("Free the speed of {name}", name = name),
+        Order::Direct(point) if point.starts_with("ILS") => tr!("Put {name} back on {approach}", name = name, approach = point),
         Order::Direct(point) => tr!("Send {name} direct to {point}", name = name, point = point),
         Order::ExitLevel(level) => tr!("Agree on exit level {level} for {name}", name = name, level = format!("{level:03}")),
         Order::Ask { sector, level } => tr!("{sector} asks for {name} at flight level {level}", name = name, sector = sector, level = format!("{level:03}")),

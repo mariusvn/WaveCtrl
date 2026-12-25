@@ -39,6 +39,11 @@ pub struct State {
     empty_traffic: Traffic,
 }
 
+/// Whether the scope shows more than the radars gave.
+pub fn shows_unseen(app: &App) -> bool {
+    app.debrief.shown != Shown::WhatYouSaw
+}
+
 fn hidden(app: &App) -> &[Hidden] {
     app.session.as_ref().map_or(&[], |session| &session.moment.hidden)
 }
@@ -56,7 +61,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     crate::bars::tool_palette(app, ui);
     follow_summary(app, ui);
     if !app.panels_hidden {
-        ui::panels::docks(app, ui, "Debrief");
+        crate::panels::docks(app, ui, "Debrief");
     }
     let shown = app.debrief.shown;
     let on_scope = if shown == Shown::WhatYouSaw { Vec::new() } else { unseen_on_scope(app) };
@@ -276,6 +281,9 @@ fn why(app: &mut App, ui: &mut Ui) {
     if let Some(airfield) = place {
         let bearing_and_range = geometry::bearing_and_range_text(airfield.position, aircraft.position, app.chart.variation_deg);
         widgets::pair(ui, 92.0, tr!("Position"), &tr!("{bearing} from {place}", bearing = bearing_and_range, place = airfield.name), theme::TEXT);
+    } else if let Some(bullseye) = app.chart.bullseye {
+        let place = geometry::bearing_and_range_text(bullseye, aircraft.position, app.chart.variation_deg);
+        widgets::pair(ui, 92.0, tr!("Position"), &tr!("Bullseye {place}", place = place), theme::TEXT);
     }
     let height = tr!("{altitude}, ground at {ground}", altitude = widgets::feet(aircraft.altitude_ft), ground = widgets::feet(aircraft.ground_ft));
     widgets::pair(ui, 92.0, tr!("Height"), &height, theme::TEXT);

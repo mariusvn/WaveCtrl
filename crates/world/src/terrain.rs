@@ -52,6 +52,12 @@ impl Terrain {
         Ok(Terrain { columns: columns as usize, rows: rows as usize, west_m, south_m, cell_m, heights })
     }
 
+    /// `heights` row by row from the south, each from the west; the first one stands at `west_m`, `south_m`. Two of each at least.
+    pub fn from_heights(columns: usize, rows: usize, west_m: f64, south_m: f64, cell_m: f64, heights: Vec<i16>) -> Terrain {
+        assert!(columns > 1 && rows > 1 && heights.len() == columns * rows, "{columns} by {rows} heights expected, not {}", heights.len());
+        Terrain { columns, rows, west_m, south_m, cell_m, heights }
+    }
+
     /// Height 0 everywhere: for a recording that comes without its terrain.
     pub fn flat() -> Terrain {
         Terrain { columns: 0, rows: 0, west_m: 0.0, south_m: 0.0, cell_m: 1.0, heights: Vec::new() }

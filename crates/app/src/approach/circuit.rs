@@ -174,6 +174,7 @@ fn draw_flights(app: &App, ui: &Ui, painter: &Painter, plot: &Plot, response: &R
     let others = (0..state.sequence.len()).filter(|&index| Some(index) != followed);
     for index in followed.into_iter().chain(others) {
         let inbound = &state.sequence[index];
+        let name = super::name_text(inbound);
         let color = if followed == Some(index) { FOLLOWED } else { OTHER };
         let trail = state.trails.iter().find(|trail| trail.subject == inbound.subject).map(|trail| trail.points.as_slice()).unwrap_or_default();
         let mut opacity = 0.72_f32;
@@ -192,7 +193,7 @@ fn draw_flights(app: &App, ui: &Ui, painter: &Painter, plot: &Plot, response: &R
         if inbound.is_lost() {
             // the last places where it was seen, and no aircraft
             if let Some(last) = trail.first().map(|last| plot.place_of(last.to_go_nm, last.right_ft)).filter(|&last| plot.above.contains(last)) {
-                radar::label(painter, last, &[(tr!("Lost"), CAUTION, false), (inbound.name.as_str(), color, true)], &mut taken);
+                radar::label(painter, last, &[(tr!("Lost"), CAUTION, false), (name.as_str(), color, true)], &mut taken);
             }
             continue;
         }
@@ -202,12 +203,12 @@ fn draw_flights(app: &App, ui: &Ui, painter: &Painter, plot: &Plot, response: &R
         let place = plot.place_of(inbound.seen.to_go_nm, inbound.seen.right_ft);
         if plot.above.expand(8.0).contains(place) {
             let words = inbound.place.map_or(tr!("On final"), |place| super::leg_text(place.leg));
-            radar::label(painter, place, &[(words, color, false), (inbound.name.as_str(), color, true)], &mut taken);
+            radar::label(painter, place, &[(words, color, false), (name.as_str(), color, true)], &mut taken);
             radar::cross(painter, place, color);
             radar::remember_nearest(&mut nearest, pointer, place, index);
         }
         if let Some((height, words, words_color)) = altitude_words(plot, inbound, color).filter(|(height, ..)| plot.side.expand(8.0).contains(*height)) {
-            radar::label(painter, height, &[(words.as_str(), words_color, false), (inbound.name.as_str(), color, true)], &mut taken);
+            radar::label(painter, height, &[(words.as_str(), words_color, false), (name.as_str(), color, true)], &mut taken);
             radar::cross(painter, height, color);
             radar::remember_nearest(&mut nearest, pointer, height, index);
         }
@@ -239,7 +240,7 @@ mod tests {
     #[test]
     fn the_whole_pattern_is_in_the_picture_on_either_side() {
         let runway = Runway { name: "07".into(), true_heading_deg: 69.0, length_ft: 7870.0, glide_path_deg: 3.0, decision_altitude_ft: 245.0 };
-        let airfield = Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [0.0, 0.0], elevation_ft: 45.0, runway, pattern: Default::default() };
+        let airfield = Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [0.0, 0.0], elevation_ft: 45.0, runway, other_runways: Vec::new(), pattern: Default::default() };
         for side in [BreakSide::Left, BreakSide::Right] {
             let plot = Plot::new(Rect::from_min_size(Pos2::ZERO, vec2(1220.0, 642.0)), Shape::new(&airfield, side));
             for position in plot.shape.oval() {

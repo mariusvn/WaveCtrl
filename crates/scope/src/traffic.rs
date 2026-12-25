@@ -8,7 +8,7 @@ use crate::theme::at_brightness;
 use crate::{Theme, View, map};
 use egui::{Color32, Pos2, Rect, Stroke, Vec2, vec2};
 use picture::identity::{self, Identity};
-use picture::{Chart, Conflict, Contact, ControlState, Flat, Subject};
+use picture::{Chart, Conflict, Contact, ControlState, Flat, Subject, Track};
 use std::collections::HashMap;
 
 /// Between two graduations of a speed vector.
@@ -89,9 +89,16 @@ struct DrawnLabel {
     rect: Rect,
 }
 
+/// Where a track is drawn: where it is expected now, or `at_last_plot`, as a display that moves at each turn of the antenna.
+pub fn shown_position(track: &Track, at_last_plot: bool) -> Flat {
+    track.plotted_position.filter(|_| at_last_plot).unwrap_or(track.position)
+}
+
 /// Keeps what lasts between frames: the places of labels, and memory to be used again.
 #[derive(Default)]
 pub struct Traffic {
+    /// Each track stays where its last plot put it until the next one.
+    pub moves_at_turns: bool,
     flights: Vec<Flight>,
     layout: Layout,
     index_of: HashMap<Subject, usize>,
@@ -302,6 +309,22 @@ impl Traffic {
             (flight.contact, flight.unseen_s, flight.track_number) = (Some(index), 0.0, contact.track.number);
         }
         self.flight_of.truncate(scene.contacts.len());
+        self.keep_places_given_by_hand(scene);
+    }
+
+    /// A track that was joined to another, or that took a name which had a label elsewhere: the place that a hand gave goes with it.
+    fn keep_places_given_by_hand(&mut self, scene: &Scene) {
+        for left in 0..self.flights.len() {
+            if self.flights[left].contact.is_some() || !self.layout.place(left).moved_by_hand {
+                continue;
+            }
+            let number = self.flights[left].track_number;
+            let is_same_track = |contact: &Contact| contact.track.number == number || contact.track.former_numbers.contains(&number);
+            let heir = scene.contacts.iter().position(is_same_track).map(|contact| self.flight_of[contact]);
+            if let Some(heir) = heir.filter(|&heir| !self.layout.place(heir).moved_by_hand) {
+                self.layout.hand_over(left, heir);
+            }
+        }
     }
 
     fn find_or_add_flight(&mut self, contact: &Contact) -> usize {
@@ -351,7 +374,7 @@ impl Traffic {
     fn locate_symbols(&mut self, scene: &Scene, projection: &Projection) {
         for (contact, &index) in scene.contacts.iter().zip(&self.flight_of) {
             let flight = &mut self.flights[index];
-            flight.symbol = projection.position(contact.track.position);
+            flight.symbol = projection.position(shown_position(&contact.track, self.moves_at_turns));
             flight.is_visible = scene.view.is_visible(flight.symbol, 6.0);
         }
     }
@@ -430,7 +453,13 @@ impl Traffic {
                 continue;
             }
             let color = at_brightness(symbol_color(scene, contact, flight), scene.layers.brightness.history);
-            for (position, opacity) in contact.track.history.iter().zip(HISTORY_OPACITY).take(scene.layers.history_dots as usize) {
+            let shown = shown_position(&contact.track, self.moves_at_turns);
+            // where the aircraft has been since its last plot is not known yet
+            let is_past = |position: &&Flat| {
+                let velocity_mps = contact.track.velocity_mps;
+                !self.moves_at_turns || (position[0] - shown[0]) * velocity_mps[0] + (position[1] - shown[1]) * velocity_mps[1] <= 0.0
+            };
+            for (position, opacity) in contact.track.history.iter().filter(is_past).zip(HISTORY_OPACITY).take(scene.layers.history_dots as usize) {
                 let dot = projection.position(*position);
                 if scene.view.is_visible(dot, HISTORY_RADIUS) {
                     canvas.disc(dot, HISTORY_RADIUS, color.gamma_multiply(opacity));
@@ -520,7 +549,7 @@ mod tests {
     use crate::canvas::kind;
     use crate::map::Layers;
     use picture::geometry::{METRES_PER_NM, MPS_PER_KNOT, offset};
-    use picture::{FlightPlan, Source, Track, Work};
+    use picture::{FlightPlan, Source, Work};
     use std::sync::Arc;
 
     #[derive(Default)]
@@ -724,6 +753,54 @@ mod tests {
         radar.draw(&mut traffic, 0.0);
         assert!(traffic.flights.len() == 1 && traffic.layout.place(0).moved_by_hand);
         assert!(traffic.label_rect(&Subject::Callsign("ENFLD11".into())).is_some());
+    }
+
+    #[test]
+    fn a_label_placed_by_hand_follows_a_track_joined_to_another() {
+        let echo = |number: u32, east_nm: f64| {
+            let mut echo = assumed("", [east_nm, 0.0]);
+            (echo.plan, echo.track.number) = (None, number);
+            echo
+        };
+        let mut radar = Radar { contacts: vec![echo(1, 0.0), echo(2, 1.0)], ..Radar::default() };
+        let mut traffic = Traffic::default();
+        radar.draw(&mut traffic, 0.0);
+        traffic.drag_label(&Subject::Track(2), vec2(80.0, 50.0));
+        let by_hand = traffic.layout.place(1).offset;
+        // the older track goes on for both
+        radar.contacts.truncate(1);
+        radar.contacts[0].track.former_numbers = vec![2];
+        radar.draw(&mut traffic, 0.0);
+        let place = traffic.layout.place(0);
+        assert!(place.moved_by_hand && place.offset == by_hand);
+        // one that was placed by hand itself stays
+        radar.contacts.push(echo(3, 5.0));
+        radar.draw(&mut traffic, 0.0);
+        traffic.drag_label(&Subject::Track(3), vec2(9.0, 9.0));
+        radar.contacts.truncate(1);
+        radar.contacts[0].track.former_numbers = vec![2, 3];
+        radar.draw(&mut traffic, 0.0);
+        assert_eq!(traffic.layout.place(0).offset, by_hand);
+    }
+
+    #[test]
+    fn a_track_stays_at_its_last_plot_when_asked() {
+        let mut contact = assumed("ENFLD11", [2.0, 0.0]);
+        (contact.track.velocity_mps, contact.track.has_velocity) = ([200.0, 0.0], true);
+        contact.track.plotted_position = Some([0.0, 0.0]);
+        // the newest dot was left after that plot
+        contact.track.history = vec![[1000.0, 0.0], [-1000.0, 0.0]];
+        let radar = Radar { contacts: vec![contact], ..Radar::default() };
+        let drawn = |moves_at_turns: bool| {
+            let mut traffic = Traffic { moves_at_turns, ..Traffic::default() };
+            let canvas = radar.draw(&mut traffic, 0.0);
+            let dots = canvas.instances.iter().filter(|instance| instance.kind == kind::DISC && instance.shape[0] == HISTORY_RADIUS).count();
+            (traffic.flights[0].symbol, dots)
+        };
+        let (at_plot, dots) = drawn(true);
+        assert!(at_plot.distance(radar.view.to_screen([0.0, 0.0])) < 0.01 && dots == 1);
+        let (predicted, dots) = drawn(false);
+        assert!(predicted.distance(radar.view.to_screen([2.0 * METRES_PER_NM, 0.0])) < 0.01 && dots == 2);
     }
 
     #[test]

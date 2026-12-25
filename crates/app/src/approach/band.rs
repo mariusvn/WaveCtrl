@@ -49,6 +49,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     // where a lost flight is, nobody knows
     for inbound in state.sequence[..shown].iter().filter(|inbound| !inbound.is_lost()) {
         let at = pos2(x(inbound.order_nm), line);
+        if inbound.companion.is_some() {
+            // beside its leader, whose name is there
+            painter.circle_stroke(at, 3.0, Stroke::new(1.2_f32, NAME));
+            continue;
+        }
         match inbound.place {
             // not on the final: where it will be in the sequence, and what it does now
             Some(place) => {
@@ -102,7 +107,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
 fn manoeuvre_words(manoeuvre: Manoeuvre, inbound: &Inbound, other: &Inbound) -> String {
     let gap = i18n::format_decimal((other.order_nm - inbound.order_nm).abs(), 1);
-    let (callsign, other) = (&inbound.name, &other.name);
+    let (callsign, other) = (inbound.flight_name(), other.flight_name());
     match manoeuvre {
         Manoeuvre::HoldAtInitial => tr!("{callsign} {gap} NM from {other}: hold at the initial", callsign = callsign, gap = gap, other = other),
         Manoeuvre::BreakAtDepartureEnd => tr!("{callsign} {gap} NM from {other}: break at the departure end", callsign = callsign, gap = gap, other = other),

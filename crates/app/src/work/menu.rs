@@ -14,6 +14,8 @@ pub enum MenuKind {
     Heading,
     Speed,
     Direct,
+    /// Which sector takes it.
+    Transfer,
     /// What an echo is, according to the controller.
     Identity,
 }
@@ -78,6 +80,7 @@ fn title(kind: MenuKind) -> &'static str {
         MenuKind::Heading => tr!("Heading"),
         MenuKind::Speed => tr!("Speed"),
         MenuKind::Direct => tr!("Direct to"),
+        MenuKind::Transfer => tr!("Transfer to"),
         MenuKind::Identity => tr!("What it is"),
     }
 }
@@ -152,7 +155,19 @@ fn direct_rows(contact: &Contact, chart: &picture::Chart) -> Vec<Row> {
         let note = geometry::bearing_and_range_text(contact.track.position, position, chart.variation_deg);
         Row::plain(name.to_string(), Order::Direct(name.to_string())).noted(note, theme::WEAK).current(contact.work.direct.as_deref() == Some(name))
     };
-    places.into_iter().map(row).collect()
+    // back on the approach of its plan, which is not a point of the map
+    let approach = Some(exit_point).filter(|point| point.starts_with("ILS")).map(|point| {
+        Row::plain(point.to_string(), Order::Direct(point.to_string())).noted(tr!("The approach of its plan"), theme::WEAK).current(contact.next_point() == Some(point))
+    });
+    approach.into_iter().chain(places.into_iter().map(row)).collect()
+}
+
+fn transfer_rows(contact: &Contact, sectors: &[&picture::chart::Sector]) -> Vec<Row> {
+    let row = |sector: &&picture::chart::Sector| {
+        let is_there = contact.work.transferred_to.as_deref() == Some(sector.code.as_str());
+        Row::plain(sector.name.clone(), Order::Transfer(sector.code.clone())).noted(sector.frequency.as_str(), theme::WEAK).current(is_there)
+    };
+    sectors.iter().map(row).collect()
 }
 
 fn identity_rows(contact: &Contact) -> Vec<Row> {
@@ -177,9 +192,15 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         MenuKind::Heading => heading_rows(contact, app.chart.variation_deg),
         MenuKind::Speed => speed_rows(contact),
         MenuKind::Direct => direct_rows(contact, &app.chart),
+        MenuKind::Transfer => transfer_rows(contact, &super::sectors_to_transfer_to(app, contact)),
         MenuKind::Identity => identity_rows(contact),
     };
     let name = contact.name();
+    if rows.is_empty() {
+        let message = if menu.kind == MenuKind::Transfer { tr!("This map has no sector to transfer to") } else { tr!("This map has no point to go to") };
+        app.status = Some((message.to_string(), true));
+        return app.work.menu = None;
+    }
     let height = ROW_HEIGHT * (rows.len() as f32).min(VISIBLE_ROWS) + ROW_HEIGHT + 2.0;
     // beside the label, or it could not be read; never outside the window
     let window = ctx.content_rect();

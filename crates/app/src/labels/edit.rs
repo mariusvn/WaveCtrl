@@ -118,6 +118,14 @@ pub fn tick(lines: &mut Vec<Line>, field: Field) -> Option<Spot> {
     None
 }
 
+/// Moves what is at `from` before what is at `gap` now: the first rule that holds decides, so their order matters.
+pub fn reorder<T>(list: &mut Vec<T>, from: usize, gap: usize) {
+    if from < list.len() {
+        let moved = list.remove(from);
+        list.insert((if gap > from { gap - 1 } else { gap }).min(list.len()), moved);
+    }
+}
+
 /// Gives the label of a kind of flight to others, in these sizes.
 pub fn copy(profile: &mut LabelProfile, from: LabelKind, sizes: &[LabelSize], to: &[LabelKind]) {
     for &size in sizes {
@@ -190,6 +198,17 @@ mod tests {
         label.push(vec![Field::new(Type)]);
         assert_eq!(tick(&mut label, Field::new(Type)), None);
         assert_eq!(label, lines(&[&[Level, ClimbArrow]]));
+    }
+
+    #[test]
+    fn a_rule_goes_where_it_is_dropped() {
+        let reordered = |from, gap| {
+            let mut list = vec!['a', 'b', 'c'];
+            reorder(&mut list, from, gap);
+            list.into_iter().collect::<String>()
+        };
+        // on either side of itself nothing changes
+        assert_eq!([reordered(0, 0), reordered(0, 1), reordered(0, 2), reordered(0, 3), reordered(2, 0), reordered(5, 0)], ["abc", "abc", "bac", "bca", "cab", "abc"]);
     }
 
     #[test]

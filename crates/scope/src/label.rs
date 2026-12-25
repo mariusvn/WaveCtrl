@@ -80,7 +80,8 @@ impl LabelKind {
             LabelKind::Announced => tr!("Announced"),
             LabelKind::Assumed => tr!("Assumed"),
             LabelKind::Concerned => tr!("Concerned"),
-            LabelKind::Unknown => tr!("Unknown"),
+            // not `Identity::Unknown`: these kinds say who works on the flight
+            LabelKind::Unknown => tr!("Without a plan"),
             LabelKind::Hostile => tr!("Declared hostile"),
             LabelKind::Friend => tr!("Friend"),
             LabelKind::Neutral => tr!("Neutral"),
@@ -223,6 +224,64 @@ impl FieldKind {
         use FieldKind::*;
         matches!(self, Level | ClimbArrow | GroundSpeed | ClimbRate | MagneticHeading | Bullseye | TimeToPoint | RadarSource | Mode4)
     }
+}
+
+/// In what a level or a speed is counted.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
+pub enum Scale {
+    /// The first of `Scale::choices`.
+    #[default]
+    Usual,
+    HundredsOfFeet,
+    ThousandsOfFeet,
+    TensOfKnots,
+    Knots,
+}
+
+impl Scale {
+    /// Those that a field may be written in, the usual one first; none for the fields without a scale.
+    pub fn choices(kind: FieldKind) -> &'static [Scale] {
+        match kind {
+            FieldKind::Level | FieldKind::ClearedLevel | FieldKind::ExitLevel => &[Scale::HundredsOfFeet, Scale::ThousandsOfFeet],
+            FieldKind::GroundSpeed => &[Scale::TensOfKnots, Scale::Knots],
+            FieldKind::AssignedSpeed => &[Scale::Knots, Scale::TensOfKnots],
+            _ => &[],
+        }
+    }
+
+    /// The one that this field takes: a field that shows something else now keeps no scale that means nothing for it.
+    pub fn of(self, kind: FieldKind) -> Scale {
+        let choices = Scale::choices(kind);
+        if choices.contains(&self) { self } else { choices.first().copied().unwrap_or_default() }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Scale::Usual => tr!("Usual"),
+            Scale::HundredsOfFeet => tr!("Hundreds of feet: 180"),
+            Scale::ThousandsOfFeet => tr!("Thousands of feet: 18"),
+            Scale::TensOfKnots => tr!("Tens of knots: 43"),
+            Scale::Knots => tr!("Knots: 430"),
+        }
+    }
+
+    /// Before and after the figure. Those of flight plans: F180 is flight level 180, N430 is 430 knots. K is for thousands.
+    fn letters(self) -> [&'static str; 2] {
+        match self {
+            Scale::Usual => ["", ""],
+            Scale::HundredsOfFeet => ["F", ""],
+            Scale::ThousandsOfFeet => ["", "K"],
+            Scale::TensOfKnots | Scale::Knots => ["N", ""],
+        }
+    }
+}
+
+/// How the value of a field is written.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Format {
+    pub scale: Scale,
+    pub has_unit: bool,
 }
 
 /// When a field is written, besides having something to write.
@@ -400,7 +459,7 @@ impl ClickAction {
             ClickAction::Nothing => tr!("Nothing"),
             ClickAction::LevelMenu => tr!("Level menu"),
             ClickAction::ConfirmLevel => tr!("Confirm the level"),
-            ClickAction::AskNextSector => tr!("Ask the next sector"),
+            ClickAction::AskNextSector => tr!("Exit level"),
             ClickAction::HeadingMenu => tr!("Heading menu"),
             ClickAction::SpeedMenu => tr!("Speed menu"),
             ClickAction::DirectMenu => tr!("Direct-to menu"),
@@ -447,6 +506,7 @@ pub struct Field {
     pub prefix: String,
     /// In characters. 0: as long as needed.
     pub width: u8,
+    pub format: Format,
     pub visible: Visible,
     /// The first that holds decides, else `color`.
     pub rules: Vec<ColorRule>,
@@ -635,6 +695,15 @@ fn assigned(visible: Visible) -> Line {
     vec![Field::new(FieldKind::AssignedHeading).prefix("H").visible(visible), Field::new(FieldKind::AssignedSpeed).prefix("S").visible(visible)]
 }
 
+fn identity_basis() -> Field {
+    Field::new(FieldKind::IdentityBasis).rule(Condition::Contradicted, FieldColor::Yellow)
+}
+
+/// Who says that it is a foe, and which machine says that it is a friend: a line that is there only when they disagree.
+fn contradiction() -> Line {
+    vec![identity_basis().visible(Visible::WhenContradicted)]
+}
+
 fn styles_of_night() -> Vec<LabelStyle> {
     use FieldKind::*;
     let fields = |kinds: &[FieldKind]| kinds.iter().map(|kind| Field::new(*kind)).collect::<Line>();
@@ -682,8 +751,8 @@ fn styles_of_night() -> Vec<LabelStyle> {
         style(
             LabelKind::Hostile,
             vec![name(), measured(&[Level])],
-            vec![name(), measured(&[Level, GroundSpeed])],
-            vec![name(), measured(&[Level, ClimbArrow, GroundSpeed]), fields(&[MagneticHeading, Bullseye]), fields(&[RadarSource, FreeText])],
+            vec![name(), measured(&[Level, GroundSpeed]), contradiction()],
+            vec![name(), measured(&[Level, ClimbArrow, GroundSpeed]), fields(&[MagneticHeading, Bullseye]), fields(&[RadarSource, FreeText]), contradiction()],
         ),
         style(LabelKind::Arrival, vec![name()], vec![name(), fields(&[Type, Wake, FreeText])], vec![name(), fields(&[Type, Wake, FlightSize]), fields(&[Squawk, FreeText])]),
         style(LabelKind::Departure, vec![name()], vec![name(), fields(&[Type, Wake, ExitPoint])], vec![name(), fields(&[Type, Wake, ExitPoint]), fields(&[Squawk, FreeText])]),
@@ -697,8 +766,7 @@ fn styles_of_air_defence() -> Vec<LabelStyle> {
     let named = |others: &[FieldKind]| [vec![Field::new(Callsign).bold().rule(Condition::Assumed, FieldColor::White)], fields(others)].concat();
     let measured = |kinds: &[FieldKind]| [vec![alert()], fields(kinds)].concat();
     let movement = || measured(&[Level, ClimbArrow, GroundSpeed]);
-    let basis = || Field::new(IdentityBasis).rule(Condition::Contradicted, FieldColor::Yellow);
-    let contradiction = || vec![basis().visible(Visible::WhenContradicted)];
+    let basis = identity_basis;
     let style = |kind, reduced, normal, extended| LabelStyle { kind, at_rest: LabelSize::Normal, reduced, normal, extended };
     let foe = |kind| {
         style(
@@ -943,7 +1011,7 @@ fn compose_field(composed: &mut Composed, field: &Field, contact: &Contact, cont
     let mut end = text.len();
     let mut columns = text[start..end].chars().count();
     if let Some(other) = field.alternates_with {
-        write_value(text, other, contact, context);
+        write_value(text, other, field.format, contact, context);
         if text.len() > end {
             // the longest of the two decides, so that the label does not breathe
             columns = columns.max(text[end..].chars().count());
@@ -971,11 +1039,13 @@ fn write_field(text: &mut String, field: &Field, contact: &Contact, context: &La
     let start = text.len();
     text.push_str(&field.prefix);
     let after_prefix = text.len();
-    write_value(text, field.shows, contact, context);
+    write_value(text, field.shows, field.format, contact, context);
     if text.len() == after_prefix {
         text.truncate(start);
         let is_lost = field.shows.is_measured() && contact.track.coasting_s.is_some();
-        if field.visible == Visible::Always && !is_lost {
+        // who has no plan leaves the sector at no agreed level
+        let is_meaningless = field.shows == FieldKind::ExitLevel && contact.plan.is_none();
+        if field.visible == Visible::Always && !is_lost && !is_meaningless {
             text.push_str(field.shows.placeholder());
         }
     }
@@ -987,7 +1057,7 @@ fn put(text: &mut String, arguments: Arguments) {
 }
 
 /// Writes nothing when the contact does not hold the value.
-fn write_value(text: &mut String, kind: FieldKind, contact: &Contact, context: &LabelContext) {
+fn write_value(text: &mut String, kind: FieldKind, format: Format, contact: &Contact, context: &LabelContext) {
     let Contact { track, plan, work } = contact;
     if kind.is_measured() && track.coasting_s.is_some() {
         return;
@@ -999,14 +1069,14 @@ fn write_value(text: &mut String, kind: FieldKind, contact: &Contact, context: &
             let planned = || plan.as_ref().map(|plan| plan.next_sector.as_str());
             text.push_str(work.transferred_to.as_deref().or_else(planned).unwrap_or_default());
         }
-        FieldKind::Level => write_level(text, track.flight_level()),
+        FieldKind::Level => write_level(text, track.flight_level(), format),
         FieldKind::ClimbArrow => {}
-        FieldKind::ClearedLevel => write_level(text, work.cleared_level.map(i32::from)),
-        FieldKind::ExitLevel => write_level(text, exit_level_shown(contact).map(i32::from)),
+        FieldKind::ClearedLevel => write_level(text, work.cleared_level.map(i32::from), format),
+        FieldKind::ExitLevel => write_level(text, exit_level_shown(contact).map(i32::from), format),
         FieldKind::ExitPoint => text.push_str(contact.next_point().unwrap_or_default()),
         FieldKind::GroundSpeed => {
             if track.has_velocity {
-                put(text, format_args!("{:02.0}", speed_mps() / MPS_PER_KNOT / 10.0));
+                write_speed(text, speed_mps() / MPS_PER_KNOT, format, kind);
             }
         }
         FieldKind::AssignedHeading => {
@@ -1016,7 +1086,7 @@ fn write_value(text: &mut String, kind: FieldKind, contact: &Contact, context: &
         }
         FieldKind::AssignedSpeed => {
             if let Some(speed) = work.speed {
-                put(text, format_args!("{speed}"));
+                write_speed(text, f64::from(speed), format, kind);
             }
         }
         FieldKind::Type => text.push_str(plan.as_ref().map_or("", |plan| plan.short_type.as_str())),
@@ -1123,9 +1193,24 @@ fn write_name(text: &mut String, contact: &Contact) {
     }
 }
 
-fn write_level(text: &mut String, level: Option<i32>) {
-    if let Some(level) = level {
-        put(text, format_args!("{:03}", level.max(0)));
+/// `level`: hundreds of feet.
+fn write_level(text: &mut String, level: Option<i32>, format: Format) {
+    let Some(level) = level.map(|level| level.max(0)) else { return };
+    // the three levels are counted the same way
+    let scale = format.scale.of(FieldKind::Level);
+    let [before, after] = if format.has_unit { scale.letters() } else { ["", ""] };
+    match scale {
+        Scale::ThousandsOfFeet => put(text, format_args!("{before}{:02}{after}", (level + 5) / 10)),
+        _ => put(text, format_args!("{before}{level:03}{after}")),
+    }
+}
+
+fn write_speed(text: &mut String, speed_kt: f64, format: Format, kind: FieldKind) {
+    let scale = format.scale.of(kind);
+    let [before, after] = if format.has_unit { scale.letters() } else { ["", ""] };
+    match scale {
+        Scale::TensOfKnots => put(text, format_args!("{before}{:02.0}{after}", speed_kt / 10.0)),
+        _ => put(text, format_args!("{before}{speed_kt:.0}{after}")),
     }
 }
 
@@ -1336,6 +1421,39 @@ mod tests {
         assert!(!rule.holds(&herky, 300.0));
         herky.track.climb_fpm = Some(-800.0);
         assert!(rule.holds(&herky, 300.0));
+    }
+
+    #[test]
+    fn levels_and_speeds_are_counted_as_asked() {
+        let mut flight = planned("ENFLD11", "KC", "KTS", None, contact(Assumed, Some(176), 0.0, 43));
+        (flight.work.cleared_level, flight.work.speed) = (Some(40), Some(250));
+        let write = |scales: [Scale; 2], has_unit: bool| {
+            let field = |shows, scale| Field { format: Format { scale, has_unit }, ..Field::new(shows) };
+            let mut profile = LabelProfile::night();
+            let [level, speed] = scales;
+            profile.style_mut(LabelKind::Assumed).normal =
+                vec![vec![field(FieldKind::Level, level), field(FieldKind::ClearedLevel, level)], vec![field(FieldKind::GroundSpeed, speed), field(FieldKind::AssignedSpeed, speed)]];
+            written(&profile, &flight, Normal, false)
+        };
+        assert_eq!(write([Scale::Usual; 2], false), ["176 040", "43 250"]);
+        assert_eq!(write([Scale::ThousandsOfFeet, Scale::Knots], false), ["18 04", "430 250"]);
+        assert_eq!(write([Scale::HundredsOfFeet, Scale::TensOfKnots], true), ["F176 F040", "N43 N25"]);
+        assert_eq!(write([Scale::ThousandsOfFeet, Scale::Knots], true), ["18K 04K", "N430 N250"]);
+        // what a field showed before leaves nothing to the next one
+        assert_eq!((Scale::Knots.of(FieldKind::Level), Scale::Knots.of(FieldKind::Callsign)), (Scale::HundredsOfFeet, Scale::Usual));
+    }
+
+    #[test]
+    fn an_assumed_echo_has_no_exit_level_to_give() {
+        assert_eq!(night(&contact(Assumed, None, 0.0, 30), Extended), ["P4041", "--- 30", "cfl", "ahdg asp"]);
+    }
+
+    #[test]
+    fn a_contradicted_word_is_shown_with_both_sources() {
+        let mut friend = declared(Identity::Hostile, contact(NotConcerned, Some(180), 0.0, 43));
+        assert_eq!(night(&friend, Normal), ["H4041", "180 43"]);
+        friend.track.is_friend = true;
+        assert_eq!(night(&friend, Normal), ["H4041", "180 43", "SA 09:41 M4"]);
     }
 
     #[test]

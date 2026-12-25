@@ -136,14 +136,22 @@ impl History {
 }
 
 /// What the pictures brought before the interface: the picture's number, that of the orders given, that of the conflicts acknowledged.
-type PictureKey = (u64, usize, usize);
+type PictureKey = (u64, u64, usize);
+
+/// What nobody acknowledged yet, in a few words: for the views that do not show the boxes.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Urgent {
+    pub text: String,
+    /// Whom it is about, the first one.
+    pub subject: Subject,
+}
 
 #[derive(Default)]
 pub struct Alerts {
     history: History,
     key: Option<PictureKey>,
-    /// Of each track that ever had one: an aircraft in distress leaves its code, and its name with it.
-    callsigns: HashMap<u32, String>,
+    /// Of each track that ever had one, and since when: a track may lose its code, and its name with it.
+    callsigns: HashMap<u32, (String, f64)>,
     /// The first alerts of the list, in words already: it is drawn many times.
     shown: Vec<usize>,
     rows: Vec<Vec<Cell>>,
@@ -156,16 +164,19 @@ impl Alerts {
 
     /// Reads the traffic again if the picture or the work changed. Call it at each frame, whatever is shown.
     pub fn follow(&mut self, session: &Session) {
-        let key = (session.moment.number, session.board.all().len(), session.acknowledged.len());
+        let key = (session.moment.number, session.change_number, session.acknowledged.len());
         if self.key == Some(key) {
             return;
         }
         self.key = Some(key);
+        let now_s = session.time_s();
+        // back in time, a name that comes later is not known yet
+        self.callsigns.retain(|_, (_, since_s)| *since_s <= now_s);
         for contact in &session.contacts {
             if let Some(plan) = &contact.plan
-                && self.callsigns.get(&contact.track.number) != Some(&plan.callsign)
+                && self.callsigns.get(&contact.track.number).is_none_or(|(callsign, _)| *callsign != plan.callsign)
             {
-                self.callsigns.insert(contact.track.number, plan.callsign.clone());
+                self.callsigns.insert(contact.track.number, (plan.callsign.clone(), now_s));
             }
         }
         self.history.follow(session.time_s(), find(&session.contacts, &session.conflicts));
@@ -184,6 +195,21 @@ impl Alerts {
 
     pub fn current_count(&self) -> usize {
         self.history.alerts.iter().filter(|alert| alert.is_on).count()
+    }
+
+    /// The soonest conflict, else the first emergency code, and how many there are with it.
+    pub fn urgent(&self, session: &Session) -> Option<Urgent> {
+        let conflicts = session.conflicts.iter().filter(|conflict| !session.acknowledged.contains(&conflict.between)).count();
+        let is_waiting = |alert: &&Alert| alert.is_on && !alert.is_acknowledged && matches!(alert.seen.key, Key::Emergency { .. });
+        let emergencies = self.history.alerts.iter().filter(is_waiting).count();
+        let (first, subject) = match (session.alert(), self.history.alerts.iter().find(is_waiting)) {
+            (Some(conflict), _) => (conflict_title(conflict), conflict.between[0].clone()),
+            (None, Some(Alert { seen: Seen { key: Key::Emergency { code, .. }, aircraft, .. }, .. })) => (emergency_text(*code)?.to_string(), aircraft.first()?.0.clone()),
+            _ => return None,
+        };
+        let others = conflicts + emergencies - 1;
+        let text = if others > 0 { tr!("{alert}, and {count} more", alert = first, count = others) } else { first };
+        Some(Urgent { text, subject })
     }
 
     /// The first line that names this aircraft.
@@ -216,7 +242,7 @@ impl Alerts {
 
     /// The last callsign that the radars gave to this track, or a controller.
     pub fn former_callsign(&self, track: u32) -> Option<&str> {
-        self.callsigns.get(&track).map(String::as_str)
+        self.callsigns.get(&track).map(|(callsign, _)| callsign.as_str())
     }
 }
 
@@ -261,10 +287,14 @@ pub struct Answer {
     pub asks_history: bool,
 }
 
+fn conflict_title(conflict: &Conflict) -> String {
+    if conflict.is_now { tr!("Conflict now").to_string() } else { tr!("Conflict in {time}", time = crate::work::duration_text(conflict.in_s)) }
+}
+
 /// The first conflict nobody acknowledged. `corner`: the top right one of the box.
 pub fn conflict_box(ctx: &egui::Context, scope: Rect, corner: Pos2, session: &Session, theme: &Theme) -> Option<Answer> {
     let conflict = session.alert()?;
-    let title = if conflict.is_now { tr!("Conflict now").to_string() } else { tr!("Conflict in {time}", time = crate::work::duration_text(conflict.in_s)) };
+    let title = conflict_title(conflict);
     let name = |subject: &Subject| super::find_contact(&session.contacts, subject).map(Contact::name).unwrap_or_default();
     let aircraft = conflict.between.each_ref().map(|subject| (subject.clone(), name(subject)));
     let distance = i18n::format_decimal(conflict.closest_nm, 1);

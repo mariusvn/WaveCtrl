@@ -15,6 +15,7 @@ use ui::theme;
 
 const LABEL_SIZES: [f32; 9] = [10.0, 11.0, 12.0, 12.5, 13.0, 14.0, 15.0, 16.0, 18.0];
 const MENU_WIDTH: f32 = 190.0;
+const FILE_MENU_WIDTH: f32 = 240.0;
 
 /// The name of a profile being typed in its row.
 pub struct Renamed {
@@ -36,9 +37,19 @@ fn built_in_name(index: usize) -> &'static str {
 
 fn profiles(app: &mut App, ui: &mut Ui) {
     let (strip, is_open) = pieces::section(ui, tr!("Profile"), "", &mut app.labels.folded[Section::Profile as usize]);
-    if pieces::strip_button(ui, strip, icon!("add"), tr!("Copy this profile")).clicked() {
+    if pieces::strip_button(ui, strip, 1, icon!("add"), tr!("Copy this profile")).clicked() {
         super::copy_profile(app);
     }
+    let more = pieces::strip_button(ui, strip, 0, icon!("more"), tr!("Give a profile, or take one"));
+    draw::popup(&more).show(|ui| {
+        draw::menu_title(ui, FILE_MENU_WIDTH, tr!("Profile"));
+        if draw::menu_row(ui, FILE_MENU_WIDTH, tr!("Write This Profile in a File…"), "", false) {
+            super::export_profile(app);
+        }
+        if draw::menu_row(ui, FILE_MENU_WIDTH, tr!("Add a Profile From a File…"), "", false) {
+            super::import_profile(app);
+        }
+    });
     if !is_open {
         return;
     }
@@ -126,7 +137,7 @@ fn rename(app: &mut App, ui: &mut Ui) {
 
 fn kinds(app: &mut App, ui: &mut Ui) {
     let (strip, is_open) = pieces::section(ui, tr!("Labels"), "", &mut app.labels.folded[Section::Labels as usize]);
-    let more = pieces::strip_button(ui, strip, icon!("more"), tr!("More about this label"));
+    let more = pieces::strip_button(ui, strip, 0, icon!("more"), tr!("More about this label"));
     draw::popup(&more).show(|ui| more_menu(app, ui));
     if !is_open {
         return;

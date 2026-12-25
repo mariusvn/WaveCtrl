@@ -6,7 +6,6 @@ use radar::Replay;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
-use world::Side;
 
 /// A conflict shorter than this may be missed: it is a drawing of a few points.
 const STEP_S: f64 = 5.0;
@@ -38,13 +37,13 @@ impl Summary {
         let pause = if former.is_some() { PAUSE_AFTER_ORDER } else { Duration::ZERO };
         let world = session.player.world.clone();
         let (board, plans, chart, ctx) = (session.board.clone(), session.plans.clone(), session.chart.clone(), ctx.clone());
-        let (replayed, duration_s) = (world.clone(), session.duration_s);
+        let (replayed, duration_s, side) = (world.clone(), session.duration_s, session.player.side);
         std::thread::spawn(move || {
             std::thread::sleep(pause);
             if wanted.strong_count() == 0 {
                 return;
             }
-            let mut replay = Replay::new(replayed, Side::Blue);
+            let mut replay = Replay::new(replayed, side);
             let steps = (0..=(duration_s / STEP_S) as u32).map(|step| step as f64 * STEP_S);
             let mut found = Found::default();
             for time_s in steps {

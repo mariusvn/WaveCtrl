@@ -22,7 +22,7 @@ const LEAST_LEG_M: f64 = 1500.0;
 
 /// While the button is held.
 pub struct Vectoring {
-    subject: Subject,
+    pub subject: Subject,
     pointer: Pos2,
     /// To the degree instead of five.
     is_fine: bool,
@@ -132,6 +132,8 @@ fn point_under<'a>(chart: &'a Chart, view: &View, has_points: bool, pointer: Pos
 fn asked(app: &App) -> Option<Asked> {
     let vectoring = app.work.vectoring.as_ref()?;
     let track = &app.session.as_ref()?.contact(&vectoring.subject)?.track;
+    // from the symbol that the mouse holds
+    let track = &Track { position: super::shown_position(app, track), ..track.clone() };
     if app.view.to_screen(track.position).distance(vectoring.pointer) < CANCEL_REACH {
         return None;
     }
@@ -144,7 +146,7 @@ fn asked(app: &App) -> Option<Asked> {
 /// A drag begins on the symbol of `subject`. When it is not a flight one may turn, nothing begins: the map moves.
 pub fn begin(app: &mut App, subject: Subject, pointer: Pos2) {
     let contact = app.session.as_ref().and_then(|session| session.contact(&subject));
-    let can_turn = contact.is_some_and(|contact| contact.plan.is_some() && contact.work.state == ControlState::Assumed && contact.track.has_velocity);
+    let can_turn = contact.is_some_and(|contact| contact.work.state == ControlState::Assumed && contact.track.has_velocity);
     if can_turn {
         app.work.menu = None;
         app.work.vectoring = Some(Vectoring { subject, pointer, is_fine: false });

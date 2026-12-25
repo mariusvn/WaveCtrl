@@ -1,11 +1,49 @@
-//! The docked panels: which module draws each one.
+//! The docked panels: which module draws each one, and which have nothing to say.
 
 use crate::app::App;
 use crate::control::{controllers, coordination, flight, radars, radio};
 use crate::mode::Panel;
 use crate::{approach, coverage, debrief};
 use egui::Ui;
-use ui::panels::{PanelHost, PanelId, Panels};
+use ui::panels::{Dock, PanelHost, PanelId, Panels};
+
+/// Whether this panel can say anything of what is open. A DCS recording has no radio, no neighbour and no flight plan: a panel that would
+/// only repeat it leaves its room to the others.
+pub fn has_something(app: &App, panel: Panel) -> bool {
+    use Panel::*;
+    let Some(session) = &app.session else { return true };
+    match panel {
+        Radio => !session.exercise.channels.is_empty(),
+        Controllers => !session.exercise.controllers.is_empty() || !session.exercise.messages.is_empty(),
+        // only a flight plan is discussed with a neighbour
+        Coordination => !session.plans.is_empty() && !app.chart.sectors.is_empty(),
+        ChosenPoint | RadarDetails | LineOfSight => !session.picture().radars.is_empty(),
+        SayNow | Sequence | ApproachSettings | BrokenOff | Spacing => !app.chart.airfields.is_empty(),
+        // until DCS is asked
+        Check => false,
+        _ => true,
+    }
+}
+
+/// Casing draws the columns and the bottom band at once, and every open panel. Here only those of the docks one asks for, and that have
+/// something to say: the others count as closed meanwhile.
+pub fn docks_where(app: &mut App, ui: &mut Ui, arrangement: &str, is_drawn: impl Fn(Dock) -> bool) {
+    let has_something: Vec<bool> = Panel::ALL.into_iter().map(|panel| has_something(app, panel)).collect();
+    let panels = app.panels();
+    let set_aside: Vec<PanelId> = (0..Panel::ALL.len()).filter(|&panel| panels.state(panel).open && !(has_something[panel] && is_drawn(panels.state(panel).dock))).collect();
+    for &panel in &set_aside {
+        panels.state_mut(panel).open = false;
+    }
+    ui::panels::docks(app, ui, arrangement);
+    let panels = app.panels();
+    for panel in set_aside {
+        panels.state_mut(panel).open = true;
+    }
+}
+
+pub fn docks(app: &mut App, ui: &mut Ui, arrangement: &str) {
+    docks_where(app, ui, arrangement, |_| true);
+}
 
 impl PanelHost for App {
     fn panels(&mut self) -> &mut Panels {

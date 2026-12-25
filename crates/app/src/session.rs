@@ -1,6 +1,6 @@
 //! What is being worked on: a recording played as if it were live, with its exercise, and what the controller does with it.
 
-use crate::player::{Moment, Player};
+use crate::player::{Mission, Moment, Player};
 use crate::practice;
 use crate::saved_session::{self, SavedSession};
 use i18n::tr;
@@ -34,6 +34,8 @@ pub struct Files {
 pub struct Opened {
     pub path: PathBuf,
     pub key: String,
+    /// What the numbers of the tracks depend on (`saved_session::numbering_of`).
+    pub numbering: String,
     pub world: Arc<World>,
     /// Its traffic is where the chart is.
     pub is_on_chart: bool,
@@ -47,6 +49,10 @@ pub struct Opened {
     pub saved: Option<SavedSession>,
     /// Why what was done could not be taken back.
     pub problem: Option<String>,
+    /// That of the controller.
+    pub side: Side,
+    /// Where the rest comes from, when it is a mission that goes on: `connect` fills it.
+    pub mission: Option<Mission>,
 }
 
 pub struct Session {
@@ -54,6 +60,7 @@ pub struct Session {
     pub title: String,
     pub path: PathBuf,
     pub key: String,
+    numbering: String,
     pub player: Player,
     pub relief: Option<scope::Relief>,
     pub damaged_lines: usize,
@@ -67,6 +74,12 @@ pub struct Session {
     pub board: Board,
     /// Those of the user alone, in the order they were given, former sessions included.
     given: Vec<Command>,
+    /// What each gesture of the user gave, the last one at the end: one is taken back whole.
+    steps: Vec<Vec<Command>>,
+    /// Those taken back, to be given again; a new order empties it.
+    undone: Vec<Vec<Command>>,
+    /// Taken back and maybe in the file already: `saved_session` takes them out of it.
+    taken_back: Vec<Command>,
     /// Another number after each thing done that must be kept.
     pub change_number: u64,
     /// Something of it is kept already.
@@ -124,10 +137,10 @@ impl Files {
 
 /// `practice::path` opens what the program holds.
 pub fn open(path: &Path, chart: &Chart) -> Result<Opened, String> {
-    build(if practice::is_practice(path) { practice::files()? } else { Files::read(path)? }, chart)
+    build(if practice::is_practice(path) { practice::files()? } else { Files::read(path)? }, chart, Side::Blue)
 }
 
-fn build(files: Files, chart: &Chart) -> Result<Opened, String> {
+pub fn build(files: Files, chart: &Chart, side: Side) -> Result<Opened, String> {
     let could_not_read = |extension: &str, error: String| format!("{}: {error}", beside(&files.path, extension).display());
     let terrain = match &files.terrain {
         Some(bytes) => Terrain::parse(bytes).map_err(|e| could_not_read("terrain", e))?,
@@ -142,31 +155,35 @@ fn build(files: Files, chart: &Chart) -> Result<Opened, String> {
     let is_on_chart = placement.is_some();
     // nothing of a chart of elsewhere holds here
     let mut placed = placement.map_or_else(Chart::default, |placement| Chart { placement: placement.clone(), ..placement.placed(chart) });
-    if let Some(bullseye) = recording.bullseye(Side::Blue) {
-        (placed.bullseye, placed.bullseye_name) = (Some(bullseye), recording.bullseye_name(Side::Blue).to_string());
+    if let Some(bullseye) = recording.bullseye(side) {
+        (placed.bullseye, placed.bullseye_name) = (Some(bullseye), recording.bullseye_name(side).to_string());
     }
     placed.variation_deg = exercise.variation_deg.unwrap_or(placed.variation_deg);
     if exercise.position.is_empty() {
         exercise.position = placed.sectors.first().map_or(NO_POSITION, |sector| sector.code.as_str()).to_string();
     }
-    let mut stations = radar::stations(&recording, &placed.airfield_radars, Side::Blue);
+    let mut stations = radar::stations(&recording, &placed.airfield_radars, side);
     // a controller calls their own AWACS as its flight plan does
     for station in &mut stations {
         if let Some(plan) = exercise.plans.iter().find(|plan| plan.spoken == station.name) {
             station.name = plan.callsign.clone();
         }
     }
+    let world = World { recording, terrain, stations };
     Ok(Opened {
         path: files.path,
         key: files.key,
-        relief: relief_of(&terrain),
-        world: Arc::new(World { recording, terrain, stations }),
+        numbering: saved_session::numbering_of(&world),
+        relief: relief_of(&world.terrain),
+        world: Arc::new(world),
         is_on_chart,
         chart: Arc::new(placed),
         exercise,
         damaged_lines: files.recording.damage_count,
         saved: None,
         problem: None,
+        side,
+        mission: None,
     })
 }
 
@@ -228,17 +245,23 @@ impl Session {
         let title = [&opened.exercise.title, &recording.title].into_iter().find(|title| !title.is_empty()).cloned().unwrap_or(file_stem);
         let (start_unix_s, duration_s) = (recording.start_unix_s, recording.duration_s);
         let opening_message = opened.message(start_unix_s);
-        let player = Player::new(opened.world.clone(), Side::Blue, start_s, repaint);
+        // given away: a world that others hold would be copied to grow
+        let player = match opened.mission {
+            Some(mission) => Player::of_mission(opened.world, opened.side, mission, repaint),
+            None => Player::new(opened.world, opened.side, start_s, repaint),
+        };
         let mut board = Board::new(opened.exercise.commands.clone());
         let is_kept = opened.saved.is_some();
         let mut given = opened.saved.map(|saved| saved.commands).unwrap_or_default();
         // an exercise that was saved beside the recording holds some of them already
-        given.retain(|command| command.time_s.is_finite() && !opened.exercise.commands.contains(command));
+        given.retain(|command| command.time_s.is_finite());
+        let given = saved_session::missing_from(&given, &opened.exercise.commands);
         given.iter().cloned().for_each(|command| board.give(command));
         let mut session = Session {
             title,
             path: opened.path,
             key: opened.key,
+            numbering: opened.numbering,
             moment: player.moment(),
             player,
             relief: opened.relief,
@@ -248,6 +271,9 @@ impl Session {
             explains: false,
             plans: opened.exercise.plans.iter().cloned().map(Arc::new).collect(),
             board,
+            steps: given.iter().map(|command| vec![command.clone()]).collect(),
+            undone: Vec::new(),
+            taken_back: Vec::new(),
             given,
             change_number: 0,
             is_kept,
@@ -268,8 +294,15 @@ impl Session {
     pub fn update(&mut self) {
         if self.player.moment_number() != self.moment.number {
             self.moment = self.player.moment();
+            self.player.reveal();
+            self.duration_s = self.moment.duration_s;
             self.follow();
         }
+    }
+
+    /// A mission that goes on: Debrief stays closed.
+    pub fn is_live(&self) -> bool {
+        self.moment.live.is_some()
     }
 
     /// What no radar sees is the truth: it is asked for while Debrief shows it, and at no other time. Call it at each frame.
@@ -302,11 +335,82 @@ impl Session {
         &self.moment.picture
     }
 
+    /// One order, as most gestures give.
+    #[cfg(test)]
     pub fn give(&mut self, subject: &Subject, order: Order) {
-        let command = Command { time_s: self.time_s(), subject: subject.clone(), order };
-        self.board.give(command.clone());
-        self.given.push(command);
+        self.give_together(subject, vec![order]);
+    }
+
+    /// Orders of one gesture: they are taken back together.
+    pub fn give_together(&mut self, subject: &Subject, orders: Vec<Order>) {
+        let time_s = self.time_s();
+        self.undone.clear();
+        self.add_step(orders.into_iter().map(|order| Command { time_s, subject: subject.clone(), order }).collect());
+    }
+
+    fn add_step(&mut self, step: Vec<Command>) {
+        for command in &step {
+            // the same one, taken back a moment ago: it is in force again
+            if let Some(index) = self.taken_back.iter().position(|taken_back| taken_back == command) {
+                self.taken_back.remove(index);
+            }
+            self.board.give(command.clone());
+            self.given.push(command.clone());
+        }
+        self.steps.push(step);
         self.change_number += 1;
+        self.follow();
+    }
+
+    /// The last gesture of the user, which `undo` takes back.
+    pub fn last_step(&self) -> Option<&[Command]> {
+        self.steps.last().map(Vec::as_slice)
+    }
+
+    /// The last one taken back, which `redo` gives again.
+    pub fn next_step(&self) -> Option<&[Command]> {
+        self.undone.last().map(Vec::as_slice)
+    }
+
+    pub fn undo(&mut self) {
+        let Some(step) = self.steps.pop() else { return };
+        for command in step.iter().rev() {
+            self.board.take_back(command);
+            if let Some(index) = self.given.iter().rposition(|given| given == command) {
+                self.given.remove(index);
+            }
+            self.taken_back.push(command.clone());
+        }
+        self.undone.push(step);
+        self.change_number += 1;
+        self.follow();
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(step) = self.undone.pop() {
+            self.add_step(step);
+        }
+    }
+
+    /// What was done in `former`, the same recording, while this one was being read.
+    pub fn take_over(&mut self, former: &Session) {
+        let Some(saved) = former.to_save().filter(|_| former.key == self.key) else { return };
+        let saved = saved.for_numbering(&self.numbering);
+        let [_, taken_back] = saved.changes_since(&self.given);
+        let [given, _] = saved.changes_since(self.board.all());
+        for command in taken_back {
+            self.board.take_back(&command);
+            if let Some(index) = self.given.iter().rposition(|given| *given == command) {
+                self.given.remove(index);
+            }
+            if let Some(index) = self.steps.iter().rposition(|step| step.as_slice() == std::slice::from_ref(&command)) {
+                self.steps.remove(index);
+            }
+            self.taken_back.push(command);
+        }
+        for command in given {
+            self.add_step(vec![command]);
+        }
         self.follow();
     }
 
@@ -318,6 +422,9 @@ impl Session {
     /// Back to the commands of the exercise alone. Then call `Keeper::forget`.
     pub fn forget_orders(&mut self) {
         self.given.clear();
+        self.steps.clear();
+        self.undone.clear();
+        self.taken_back.clear();
         self.board = Board::new(self.exercise.commands.clone());
         self.acknowledged.clear();
         self.is_kept = false;
@@ -329,7 +436,17 @@ impl Session {
     /// former one before the first order.
     pub fn to_save(&self) -> Option<SavedSession> {
         let is_followed = self.time_s() >= WORTH_KEEPING_S && !practice::is_practice(&self.path);
-        (self.has_orders() || self.is_kept || is_followed).then(|| SavedSession { title: self.title.clone(), time_s: self.time_s(), commands: self.given.clone() })
+        // an order taken back must leave the file, even when it was the only one
+        let is_worth_it = self.has_orders() || !self.taken_back.is_empty() || self.is_kept || is_followed;
+        // a mission is no file: nobody will open it again
+        (is_worth_it && !crate::connect::is_mission(&self.path)).then(|| SavedSession {
+            title: self.title.clone(),
+            time_s: self.time_s(),
+            commands: self.given.clone(),
+            taken_back: self.taken_back.clone(),
+            numbering: self.numbering.clone(),
+            of_other_numberings: Vec::new(),
+        })
     }
 
     /// The exercise as it is now, with every order given.

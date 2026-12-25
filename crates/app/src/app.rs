@@ -6,11 +6,11 @@ use crate::mode::{Mode, Panel};
 use crate::saved_session::{self, Keeper};
 use crate::session::{self, Session};
 use crate::work::{Tool, WorkState};
-use crate::{Args, approach, bars, control, coverage, debrief, labels, practice, preferences, title_bar, views, welcome};
+use crate::{Args, approach, bars, connect, control, coverage, debrief, labels, practice, preferences, title_bar, views, welcome};
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Key, Rect, RichText, Ui};
 use i18n::tr;
-use picture::{Chart, Identity, Order, Subject};
+use picture::{Chart, ControlState, Identity, Order, Subject};
 use scope::label::LabelProfile;
 use scope::map::{Layers, MapShapes};
 use scope::traffic::Traffic;
@@ -31,6 +31,8 @@ struct Ready {
     session: Session,
     /// At a moment that was chosen: it waits there. Otherwise it plays at once.
     is_paused: bool,
+    /// What was done before is not taken back.
+    is_anew: bool,
 }
 
 pub struct App {
@@ -39,7 +41,7 @@ pub struct App {
     /// Where the recording has it.
     pub chart: Arc<Chart>,
     /// As its file gives it: each recording places it anew.
-    published_chart: Arc<Chart>,
+    pub published_chart: Arc<Chart>,
     pub map_shapes: MapShapes,
 
     /// The scope of Control and Debrief.
@@ -87,6 +89,7 @@ pub struct App {
     pub language_at_next_start: i18n::Language,
     pub recent_recordings: Vec<PathBuf>,
     pub welcome: welcome::State,
+    pub connect: connect::State,
     /// Writes what the user does on a recording, to give it back the next time.
     keeper: Keeper,
     /// Last message of the status bar, and whether it is an error.
@@ -152,6 +155,7 @@ impl App {
             language_at_next_start: i18n::language(),
             recent_recordings: Vec::new(),
             welcome: Default::default(),
+            connect: Default::default(),
             keeper: Keeper::new(saved_session::folder(automated)),
             status: None,
             frame_ms: 0.0,
@@ -162,12 +166,14 @@ impl App {
         if let Some(storage) = cc.storage.filter(|_| !automated) {
             app.restore(storage);
         }
-        app.view.up_deg = app.preferences.north_deg(app.chart.variation_deg);
+        app.view.up_deg = app.preferences.north_deg(&app.chart);
         app.apply_preferences(&cc.egui_ctx);
         if !app.keymap.errors.is_empty() {
             app.status = Some((tr!("keymap.txt: {errors}", errors = app.keymap.errors.join("; ")), true));
         }
-        if let Some(path) = &args.recording {
+        if let Some(address) = &args.connect {
+            connect::join(&mut app, address);
+        } else if let Some(path) = &args.recording {
             app.open_file(&cc.egui_ctx, path);
         } else if app.preferences.reopens_last && let Some(last) = app.recent_recordings.first().filter(|last| last.exists() || practice::is_practice(last)).cloned() {
             app.open_file(&cc.egui_ctx, &last);
@@ -192,6 +198,7 @@ impl App {
         self.layers = ron::from_str::<Layers>(&read("layers")).unwrap_or_default().within_limits();
         self.views = views::State::from_setting(&read("saved_views"));
         self.welcome.restore(storage);
+        self.connect.restore(storage);
         labels::restore(self, storage);
     }
 
@@ -232,6 +239,8 @@ impl App {
             self.keeper.keep(session);
         }
         self.welcome.close();
+        // it is opened again from another folder, by the recent recordings
+        let path = &if practice::is_practice(path) { path.to_path_buf() } else { std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()) };
         let reader = takes_back.then(|| self.keeper.reader());
         let (sender, receiver) = channel();
         let (path, chart, ctx) = (path.to_path_buf(), self.published_chart.clone(), ctx.clone());
@@ -246,7 +255,7 @@ impl App {
                 let start_s = asked_s.or(opened.resumes_at_s());
                 let repaint = ctx.clone();
                 // here: the first picture may be an hour of radar later
-                Ready { session: Session::new(opened, start_s.unwrap_or(0.0), move || repaint.request_repaint()), is_paused: start_s.is_some() }
+                Ready { session: Session::new(opened, start_s.unwrap_or(0.0), move || repaint.request_repaint()), is_paused: start_s.is_some(), is_anew: !takes_back }
             });
             // the window may have been closed meanwhile
             let _ = sender.send(ready);
@@ -259,7 +268,7 @@ impl App {
         let Some(result) = self.opening.as_ref().and_then(|receiver| receiver.try_recv().ok()) else { return };
         self.opening = None;
         match result {
-            Ok(Ready { mut session, is_paused }) => {
+            Ok(Ready { mut session, is_paused, is_anew }) => {
                 self.recent_recordings.retain(|recent| *recent != session.path);
                 self.recent_recordings.insert(0, session.path.clone());
                 self.recent_recordings.truncate(8);
@@ -268,9 +277,13 @@ impl App {
                     session.player.play(true);
                 }
                 // orders given while the other one was being opened
-                if let Some(former) = self.session.as_ref().filter(|former| former.key != session.key) {
+                if let Some(former) = &self.session {
                     self.keeper.keep(former);
+                    if !is_anew {
+                        session.take_over(former);
+                    }
                 }
+                self.keeper.begin(&session, is_anew);
                 self.hold(Some(session));
             }
             Err(e) => {
@@ -282,11 +295,26 @@ impl App {
         }
     }
 
+    /// A mission that was joined, in place of what was open. It is no file: it is not among the recent ones.
+    pub fn receive_mission(&mut self, mut session: Session) {
+        if let Some(former) = &self.session {
+            self.keeper.keep(former);
+        }
+        // a recording that was being opened would take its place
+        self.opening = None;
+        self.welcome.close();
+        self.status = session.take_opening_message();
+        self.hold(Some(session));
+    }
+
     /// Puts a recording in place of the one that was open, of which nothing stays; or none.
     fn hold(&mut self, session: Option<Session>) {
+        let former_north_deg = self.preferences.north_deg(&self.chart);
         self.chart = session.as_ref().map_or_else(|| self.published_chart.clone(), |session| session.chart.clone());
+        // each map has a north of its own: the scope keeps the rotation it was given
+        self.view.turn(self.preferences.north_deg(&self.chart) - former_north_deg);
         self.map_shapes = MapShapes::new(&self.chart);
-        if let Some(session) = &session {
+        if let Some(session) = session.as_ref().filter(|session| !session.is_live()) {
             self.welcome.remember(session, &self.chart);
         }
         self.map_shapes.rings_centre = session.as_ref().and_then(Session::suggested_centre).unwrap_or_default();
@@ -317,6 +345,9 @@ impl App {
     pub fn is_available(&self, action: Action) -> bool {
         use Action::*;
         let selected = || self.session.as_ref().zip(self.selected.as_ref()).and_then(|(session, subject)| session.contact(subject));
+        if action.declared_identity().is_some() {
+            return selected().is_some();
+        }
         let has_scope = matches!(self.mode, Mode::Control | Mode::Coverage | Mode::Debrief);
         match action {
             CloseRecording | PlayPause | Faster | Slower | JumpBack | JumpForward | CommandLine | SaveExercise => self.session.is_some(),
@@ -324,9 +355,13 @@ impl App {
             ZoomIn | ZoomOut | NorthUp | RotateLeft | RotateRight => has_scope,
             HidePanels => self.mode != Mode::Labels,
             ForgetOrders => self.session.as_ref().is_some_and(Session::has_orders),
-            Assume => selected().is_some_and(|contact| contact.plan.is_some()),
-            Transfer => self.next_sector_of_selected().is_some(),
-            DeclareHostile | DeclareUnknown => selected().is_some_and(|contact| contact.plan.is_none()),
+            Assume => selected().is_some_and(|contact| contact.work.state != ControlState::Assumed),
+            Release => selected().is_some_and(|contact| contact.work.state != ControlState::NotConcerned),
+            Transfer => selected().is_some_and(|contact| !crate::work::sectors_to_transfer_to(self, contact).is_empty()),
+            // the label editor has its own
+            Undo | Redo if self.mode == Mode::Labels => true,
+            Undo => self.session.as_ref().is_some_and(|session| session.last_step().is_some()),
+            Redo => self.session.as_ref().is_some_and(|session| session.next_step().is_some()),
             // the box that says what one acknowledges is in Control
             AcknowledgeConflict if self.mode != Mode::Control => false,
             AcknowledgeConflict => self.session.as_ref().is_some_and(|session| session.alert().is_some()) || self.control.alerts.has_emergency(),
@@ -337,6 +372,9 @@ impl App {
 
     fn run(&mut self, ctx: &egui::Context, action: Action) {
         use Action::*;
+        if let Some(identity) = action.declared_identity() {
+            return self.order(Order::declare(identity));
+        }
         match action {
             OpenRecording => {
                 let dialog = rfd::FileDialog::new().add_filter(tr!("Tacview recordings"), &["acmi", "zip", "txt"]);
@@ -352,6 +390,7 @@ impl App {
                 self.welcome.open();
             }
             Practise => self.practise(ctx),
+            Connect => connect::open(self),
             ShowWelcome => self.welcome.open(),
             SaveExercise => {
                 if let Some(status) = self.session.as_ref().and_then(saved_session::save_exercise_as) {
@@ -373,7 +412,7 @@ impl App {
             }
             CentreOnPosition => *self.view_on_show_mut().1 = false,
             NorthUp => {
-                let north_deg = self.preferences.north_deg(self.chart.variation_deg).rem_euclid(360.0);
+                let north_deg = self.preferences.north_deg(&self.chart).rem_euclid(360.0);
                 self.view_on_show_mut().0.up_deg = north_deg;
             }
             RotateLeft => self.view_on_show_mut().0.turn(-10.0),
@@ -399,17 +438,18 @@ impl App {
             ToggleRings => self.layers.rings = !self.layers.rings,
             ToggleSectors => self.layers.sectors = !self.layers.sectors,
             TogglePoints => self.layers.points = !self.layers.points,
+            ToggleRadars => self.layers.radars = Some(!self.layers.shows_radars(self.profile.symbols)),
             ToggleHistory => self.layers.history = !self.layers.history,
             ToggleVectors => self.layers.vectors = !self.layers.vectors,
             ReplaceLabels => self.traffic.put_labels_back(),
             Assume => self.order(Order::Assume),
-            Transfer => {
-                if let Some(sector) = self.next_sector_of_selected() {
-                    self.order(Order::Transfer(sector));
-                }
-            }
-            DeclareHostile => self.order(Order::declare(Identity::Hostile)),
-            DeclareUnknown => self.order(Order::declare(Identity::Unknown)),
+            Transfer => match self.next_sector_of_selected() {
+                Some(sector) => self.order(Order::Transfer(sector)),
+                None => crate::work::ask_sector(self),
+            },
+            Release => self.order(Order::Release),
+            Undo | Redo if self.mode == Mode::Labels => labels::undo_or_redo(self, action == Redo),
+            Undo | Redo => crate::work::undo_or_redo(self, action == Redo),
             AcknowledgeConflict => match &mut self.session {
                 Some(session) if session.alert().is_some() => session.acknowledge(),
                 _ => self.control.alerts.acknowledge(),
@@ -426,6 +466,7 @@ impl App {
             Preferences => self.preferences_open = true,
             Shortcuts => self.shortcuts_open = true,
             About => self.about_open = true,
+            DeclarePending | DeclareUnknown | DeclareAssumedFriend | DeclareFriend | DeclareNeutral | DeclareSuspect | DeclareHostile => {}
         }
     }
 
@@ -465,9 +506,30 @@ impl App {
         }
     }
 
+    /// The order that would be taken back, or given again, in words.
+    fn undo_lines(&mut self, ui: &mut Ui) {
+        for action in [Action::Undo, Action::Redo] {
+            let step = crate::work::step_text(self, action == Action::Redo).filter(|_| self.mode != Mode::Labels);
+            let label = match step {
+                Some(order) if action == Action::Undo => tr!("Undo: {order}", order = order),
+                Some(order) => tr!("Redo: {order}", order = order),
+                None => action.label().to_string(),
+            };
+            if ui::bars::menu_line(ui, action.icon(), &label, self.keymap.text(ui.ctx(), action), self.is_available(action), false).clicked() {
+                self.pending.push(action);
+            }
+        }
+        ui.separator();
+    }
+
     /// Whether what it switches is on.
     pub fn is_on(&self, action: Action) -> bool {
         use Action::*;
+        if let Some(identity) = action.declared_identity() {
+            // the present one is marked
+            let contact = self.session.as_ref().zip(self.selected.as_ref()).and_then(|(session, subject)| session.contact(subject));
+            return contact.is_some_and(|contact| contact.work.declaration.as_ref().map_or(Identity::Pending, |declaration| declaration.identity) == identity);
+        }
         match action {
             ShowControl => self.mode == Mode::Control,
             ShowLabels => self.mode == Mode::Labels,
@@ -482,6 +544,7 @@ impl App {
             ToggleRings => self.layers.rings,
             ToggleSectors => self.layers.sectors,
             TogglePoints => self.layers.points,
+            ToggleRadars => self.layers.shows_radars(self.profile.symbols),
             ToggleHistory => self.layers.history,
             ToggleVectors => self.layers.vectors,
             HidePanels => self.panels_hidden,
@@ -515,7 +578,11 @@ impl App {
                 // it stays open while one tries
                 MenuButton::new(tr!("Radar")).config(MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| bars::layers(self, ui)).0,
                 ui.menu_button(tr!("Traffic"), |ui| {
-                    self.menu_groups(ui, &[&[Assume, Transfer], &[DeclareHostile, DeclareUnknown], &[AcknowledgeConflict], &[ToggleHistory, ToggleVectors, ReplaceLabels]]);
+                    self.undo_lines(ui);
+                    self.menu_groups(ui, &[&[Assume, Transfer, Release]]);
+                    ui.menu_button((ui::bars::menu_icon(None), tr!("Identity")), |ui| self.menu_groups(ui, &[&Action::DECLARE]));
+                    ui.separator();
+                    self.menu_groups(ui, &[&[AcknowledgeConflict], &[ToggleHistory, ToggleVectors, ReplaceLabels]]);
                 })
                 .response,
                 ui.menu_button(tr!("Tools"), |ui| self.menu_groups(ui, &[&[ToolSelect, ToolMeasure, ToolSeparation, ToolCircle], &[CommandLine]])).response,
@@ -533,7 +600,9 @@ impl App {
         let mode = self.mode;
         for panel in Panel::ALL.into_iter().filter(|&panel| mode.has_panel(panel)) {
             let is_shown = !self.panels_hidden && self.panels().state(panel as usize).open;
-            if ui::bars::menu_line(ui, None, panel.title(), String::new(), true, is_shown).clicked() {
+            // one that has nothing to say of this recording is put aside
+            let is_useful = crate::panels::has_something(self, panel);
+            if ui::bars::menu_line(ui, None, panel.title(), String::new(), is_useful, is_shown && is_useful).clicked() {
                 if is_shown {
                     self.panels().toggle(panel as usize);
                 } else {
@@ -551,7 +620,7 @@ impl App {
 
     fn file_menu(&mut self, ui: &mut Ui) {
         use Action::*;
-        self.menu_groups(ui, &[&[OpenRecording, Practise]]);
+        self.menu_groups(ui, &[&[OpenRecording, Connect, Practise]]);
         ui.add_enabled_ui(!self.recent_recordings.is_empty(), |ui| {
             ui.menu_button((ui::bars::menu_icon(None), tr!("Open Recent")), |ui| {
                 for recent in self.recent_recordings.clone() {
@@ -614,8 +683,9 @@ impl eframe::App for App {
             session.explain(self.mode == Mode::Debrief);
             self.keeper.follow(session);
         }
-        if let Some(problem) = self.keeper.problem() {
-            self.status = Some((problem, true));
+        crate::work::follow_names(self);
+        if let Some(message) = self.keeper.message() {
+            self.status = Some(message);
         }
         let has_modal = ctx.memory(|memory| memory.top_modal_layer().is_some());
         let typing = ctx.egui_wants_keyboard_input() || self.work.search.is_open || has_modal;
@@ -639,10 +709,12 @@ impl eframe::App for App {
             Mode::Labels => labels::show(self, ui),
             Mode::Coverage => coverage::show(self, ui),
             Mode::Approach => approach::show(self, ui),
+            Mode::Debrief if self.session.as_ref().is_some_and(Session::is_live) => connect::closed_debrief(self, ui),
             Mode::Debrief => debrief::show(self, ui),
         });
         ui::panels::drop_overlay(self, &ctx);
         welcome::show(self, &ctx, closes_something);
+        connect::show(self, &ctx);
         if let Some(path) = ctx.input(|input| input.raw.dropped_files.iter().find_map(|file| file.path.clone())) {
             self.open_file(&ctx, &path);
         }
@@ -666,7 +738,7 @@ impl eframe::App for App {
         self.takes_tab = self.had_focus && !is_in_command_line || has_modal || self.welcome.is_open() || self.work.identify.is_some();
         // what no radar sees comes after Debrief asked for it
         let is_explained = self.mode != Mode::Debrief || self.session.as_ref().is_none_or(|session| session.moment.is_explained);
-        let script_done = self.script.as_ref().is_none_or(Script::done) && self.opening.is_none() && is_explained;
+        let script_done = self.script.as_ref().is_none_or(Script::done) && self.opening.is_none() && !connect::is_joining(self) && is_explained;
         if let Some(screenshot) = &mut self.screenshot {
             // a few frames first: icons load, panels and labels settle
             screenshot.end_frame(&ctx, script_done && ctx.cumulative_frame_nr() > 12);
@@ -676,7 +748,7 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::action::read_digits_by_place(&mut raw.events);
         // it plays on the recording of the command line, not while it is being opened
-        let is_opening = self.opening.is_some();
+        let is_opening = self.opening.is_some() || connect::is_joining(self);
         if let Some(script) = self.script.as_mut().filter(|_| !is_opening) {
             script.feed(raw);
             ctx.request_repaint();
@@ -697,6 +769,7 @@ impl eframe::App for App {
         storage.set_string("layers", ron::to_string(&self.layers).unwrap_or_default());
         storage.set_string("saved_views", self.views.to_setting());
         self.welcome.store(storage);
+        self.connect.store(storage);
         labels::store(self, storage);
     }
 

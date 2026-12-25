@@ -61,8 +61,17 @@ pub fn table(ui: &mut Ui, columns: &[Column], rows: &[Vec<Cell>], selected: Opti
     table_with_ticks(ui, columns, rows, selected).map(|(row, _)| row)
 }
 
+/// The right button opens a menu on a row: `menu` fills it.
+pub fn table_with_menus(ui: &mut Ui, columns: &[Column], rows: &[Vec<Cell>], selected: Option<usize>, mut menu: impl FnMut(&mut Ui, usize)) -> Option<usize> {
+    any_table(ui, columns, rows, selected, |row, response| drop(response.context_menu(|ui| menu(ui, row)))).map(|(row, _)| row)
+}
+
 /// Returns the row that was clicked, and whether on its box.
 pub fn table_with_ticks(ui: &mut Ui, columns: &[Column], rows: &[Vec<Cell>], selected: Option<usize>) -> Option<(usize, bool)> {
+    any_table(ui, columns, rows, selected, |_, _| {})
+}
+
+fn any_table(ui: &mut Ui, columns: &[Column], rows: &[Vec<Cell>], selected: Option<usize>, mut on_row: impl FnMut(usize, &egui::Response)) -> Option<(usize, bool)> {
     let width = ui.available_width();
     let shares: f32 = columns.iter().map(|column| column.share).sum();
     let mut lefts = Vec::with_capacity(columns.len() + 1);
@@ -94,6 +103,10 @@ pub fn table_with_ticks(ui: &mut Ui, columns: &[Column], rows: &[Vec<Cell>], sel
         for (i, cell) in cells.iter().enumerate().take(columns.len()) {
             let font = if cell.is_strong { theme::semibold(12.0) } else { FontId::proportional(12.0) };
             let mut place = cell_rect(row, i);
+            // a long name goes over the empty cell beside it
+            if !columns[i].is_right && cells.get(i + 1).is_some_and(|next| next.text.is_empty()) && i + 1 < columns.len() {
+                place.max.x = cell_rect(row, i + 1).right();
+            }
             if let Some((color, is_on)) = cell.tick {
                 tick(ui, Rect::from_center_size(egui::pos2(place.left() + 6.5, place.center().y), Vec2::splat(13.0)), color, is_on);
                 place.min.x += TICK_WIDTH;
@@ -102,6 +115,7 @@ pub fn table_with_ticks(ui: &mut Ui, columns: &[Column], rows: &[Vec<Cell>], sel
         }
         let name = cells.first().map(|cell| cell.text.clone()).unwrap_or_default();
         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected == Some(index), &name));
+        on_row(index, &response);
         if response.clicked() {
             let on_box = response.interact_pointer_pos().is_some_and(|at| at.x < row.left() + MARGIN + TICK_WIDTH);
             clicked = Some((index, on_box && cells.first().is_some_and(|cell| cell.tick.is_some())));

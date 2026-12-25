@@ -42,4 +42,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("{name} is saved under the key {key}", "{name} est enregistrée sous la touche {key}"),
     ("{name} is replaced by the present view", "{name} est remplacée par la vue actuelle"),
+    ("Tracks move", "Les pistes bougent"),
+    ("Smoothly", "En continu"),
+    ("At each turn of the antenna", "À chaque tour d'antenne"),
+    ("Each track waits where it was last seen", "Chaque piste attend là où elle a été vue"),
 ];

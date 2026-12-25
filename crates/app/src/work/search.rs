@@ -163,7 +163,11 @@ fn traffic(app: &App, finder: &mut Finder) {
                 on_radar.insert(&plan.callsign);
                 finder.add(Kind::Flight, &[&name, &plan.spoken, &code], || format!("{name}, {}", plan.spoken), target);
             }
-            None => finder.add(Kind::Echo, &[&name, &code], || name.clone(), target),
+            None => {
+                // declared hostile meanwhile, it is still found by the name one read
+                let [pending, hostile] = ['P', 'H'].map(|letter| format!("{letter}{}", contact.track.number));
+                finder.add(Kind::Echo, &[&name, &code, &pending, &hostile], || name.clone(), target);
+            }
         }
     }
     for plan in session.plans.iter().filter(|plan| !on_radar.contains(plan.callsign.as_str())) {

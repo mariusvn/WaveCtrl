@@ -1,7 +1,7 @@
 //! The overhead approach: how a flight in the pattern makes room for the others, and what to say to its pilot. The phrases are English
 //! for the same reason as those of the talkdown.
 
-use super::talkdown::{FEET_PER_NM, Inbound, Path, Phrase, final_seconds};
+use super::talkdown::{FEET_PER_NM, Inbound, Path, Phrase, final_seconds, is_led};
 use picture::pattern::{Leg, Place, Shape};
 use picture::{BreakSide, Subject};
 
@@ -32,14 +32,20 @@ pub enum Manoeuvre {
 /// What a flight by the overhead has to do, and the index of the flight it does it for.
 pub fn manoeuvre(path: &Path, sequence: &[Inbound], index: usize) -> Option<(Manoeuvre, usize)> {
     let inbound = &sequence[index];
+    if is_led(sequence, index) {
+        return None;
+    }
     let place = inbound.place.filter(|place| !inbound.is_lost() && place.to_go_s < NEAR_S)?;
     let is_committed = |other: &Inbound| other.fix.is_some() || other.leg_in_pattern().is_some();
-    let ahead = index.checked_sub(1).filter(|&ahead| is_committed(&sequence[ahead]));
-    // it goes behind the one that comes straight in after it, if it cannot land well before
-    let behind = Some(index + 1).filter(|&behind| sequence.get(behind).is_some_and(|other| other.fix.is_some()));
+    let ahead = flight_ahead(sequence, index).filter(|&ahead| is_committed(&sequence[ahead]));
+    // it goes behind the one that comes straight in after it, if its last aircraft cannot land well before
+    let is_ours = |other: &usize| sequence.get(*other).is_some_and(|other| other.is_same_flight(inbound));
+    let last = (index..sequence.len()).take_while(is_ours).last().unwrap_or(index);
+    let behind = Some(last + 1).filter(|&behind| sequence.get(behind).is_some_and(|other| other.fix.is_some()));
     let gap_nm = |other: usize| (sequence[other].order_nm - inbound.order_nm).abs();
+    let gap_after_last_nm = |other: usize| (sequence[other].order_nm - sequence[last].order_nm).max(0.0);
     let lacking_ahead = ahead.map(|other| (SPACING_NM - gap_nm(other), other));
-    let lacking_behind = behind.filter(|&other| gap_nm(other) < SPACING_NM - TOLERANCE_NM).map(|other| (SPACING_NM + gap_nm(other), other));
+    let lacking_behind = behind.filter(|&other| gap_after_last_nm(other) < SPACING_NM - TOLERANCE_NM).map(|other| (SPACING_NM + gap_nm(other), other));
     let (lacking_nm, other) = lacking_behind.or(lacking_ahead).filter(|(lacking_nm, _)| *lacking_nm > TOLERANCE_NM)?;
     let lacking_s = final_seconds(lacking_nm);
     let manoeuvre = match place.leg {
@@ -56,6 +62,11 @@ pub fn manoeuvre(path: &Path, sequence: &[Inbound], index: usize) -> Option<(Man
         Leg::Base | Leg::Final | Leg::Landed => return None,
     };
     Some((manoeuvre, other))
+}
+
+/// The last aircraft before those of this flight.
+fn flight_ahead(sequence: &[Inbound], index: usize) -> Option<usize> {
+    (0..index).rev().find(|&ahead| !sequence[ahead].is_same_flight(&sequence[index]))
 }
 
 /// When something is said.
@@ -84,6 +95,7 @@ impl Call {
 #[derive(Clone, PartialEq, Debug)]
 struct Said {
     call: Call,
+    side: BreakSide,
     /// Without its distance, which changes at each picture.
     manoeuvre: Option<std::mem::Discriminant<Manoeuvre>>,
     ahead: Option<Subject>,
@@ -112,7 +124,10 @@ impl OverheadTalk {
             Leg::Inbound => "radar contact lost, say position and altitude".to_string(),
             Leg::Initial => "radar contact lost, report the break".to_string(),
             Leg::Break | Leg::Downwind => "radar contact lost, report base".to_string(),
-            Leg::Base | Leg::Final | Leg::Landed => format!("radar contact lost, if runway not in sight, execute missed approach, climb to {:.0} feet", path.missed_approach_ft),
+            Leg::Base | Leg::Final | Leg::Landed => {
+                let words = path.words("radar contact lost, if runway not in sight, execute missed approach", "identification lost, continue visually or go around");
+                format!("{words}, climb to {:.0} feet", path.missed_approach_ft)
+            }
         };
         *self = OverheadTalk { phrase: Some(Phrase::new(spoken, &body)), is_lost: true, ..OverheadTalk::default() };
         true
@@ -124,9 +139,9 @@ impl OverheadTalk {
         let Some(place) = inbound.place else { return false };
         let Some(call) = Call::at(&place, inbound.speed_kt) else { return false };
         let asked = manoeuvre(path, sequence, index);
-        let ahead = asked.map(|(_, other)| other).or(index.checked_sub(1)).and_then(|other| sequence.get(other)).filter(|other| other.fix.is_some() || other.leg_in_pattern().is_some());
+        let ahead = asked.map(|(_, other)| other).or(flight_ahead(sequence, index)).and_then(|other| sequence.get(other)).filter(|other| other.fix.is_some() || other.leg_in_pattern().is_some());
         let manoeuvre = asked.map(|(manoeuvre, _)| manoeuvre);
-        let now = Said { call, manoeuvre: manoeuvre.as_ref().map(std::mem::discriminant), ahead: ahead.map(|ahead| ahead.subject.clone()) };
+        let now = Said { call, side: place.side, manoeuvre: manoeuvre.as_ref().map(std::mem::discriminant), ahead: ahead.map(|ahead| ahead.subject.clone()) };
         let is_new = match &self.said {
             None => true,
             Some(before) if before.call != now.call => true,
@@ -135,12 +150,19 @@ impl OverheadTalk {
         if !is_new {
             return false;
         }
+        // told once already, and the other way: only the base turn cannot be changed any more
+        let has_new_side = self.said.as_ref().is_some_and(|said| said.side != place.side) && matches!(call, Call::Initial | Call::Break);
         let was_extending = self.said.as_ref().is_some_and(|said| said.call == Call::Downwind && said.manoeuvre.is_some());
         let mut parts = Vec::new();
         if std::mem::take(&mut self.is_lost) {
             parts.push("radar contact".to_string());
         }
-        parts.extend(words(path, call, place.side, manoeuvre, was_extending, following(index, ahead)));
+        if has_new_side {
+            parts.push(break_words(place.side).to_string());
+        }
+        // a flight counts for one, however many they are
+        let flights_before = (0..index).filter(|&other| !is_led(sequence, other) && !sequence[other].is_same_flight(inbound)).count();
+        parts.extend(words(path, call, place.side, manoeuvre, was_extending, following(flights_before, ahead)));
         self.said = Some(now);
         self.said_s = time_s;
         let phrase = Phrase::new(&inbound.spoken, &parts.join(", "));
@@ -152,15 +174,18 @@ impl OverheadTalk {
     }
 }
 
+fn break_words(side: BreakSide) -> &'static str {
+    if side == BreakSide::Left { "left break" } else { "right break" }
+}
+
 fn words(path: &Path, call: Call, side: BreakSide, manoeuvre: Option<Manoeuvre>, was_extending: bool, following: Option<String>) -> Vec<String> {
-    let break_words = if side == BreakSide::Left { "left break" } else { "right break" };
     let runway = format!("runway {}", path.airfield.runway.name);
     let report_base = "report base, gear down";
     let texts = |texts: &[&str]| texts.iter().map(|text| text.to_string()).collect::<Vec<_>>();
     match (call, manoeuvre) {
         (_, Some(Manoeuvre::GoAround)) => texts(&["go around", "report initial"]),
         (Call::Approved, asked) => {
-            let mut parts = vec![path.airfield.name.clone(), runway, "overhead approved".to_string(), break_words.to_string()];
+            let mut parts = vec![path.airfield.name.clone(), runway, "overhead approved".to_string(), break_words(side).to_string()];
             parts.push(if asked.is_some() { "hold at the initial".to_string() } else { "report initial".to_string() });
             parts
         }
@@ -200,16 +225,14 @@ fn words(path: &Path, call: Call, side: BreakSide, manoeuvre: Option<Manoeuvre>,
         (Call::Base, _) => {
             // the clearance to land is the tower's
             let mut parts = texts(&["check gear down", "continue"]);
-            if let Some(wind) = path.wind {
-                parts.push(format!("wind {:03} at {:.0} knots", super::talkdown::whole_heading(wind.from_deg), wind.speed_kt));
-            }
+            parts.extend(path.wind_words());
             parts
         }
     }
 }
 
 /// "number two, follow the A-10 on two mile final".
-fn following(index: usize, ahead: Option<&Inbound>) -> Option<String> {
+fn following(flights_before: usize, ahead: Option<&Inbound>) -> Option<String> {
     const NUMBERS: [&str; 10] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
     let ahead = ahead?;
     let place = match (ahead.leg_in_pattern(), &ahead.fix) {
@@ -224,7 +247,7 @@ fn following(index: usize, ahead: Option<&Inbound>) -> Option<String> {
         _ => "on short final".to_string(),
     };
     // the flight it goes behind may be the next one in the sequence
-    let number = NUMBERS.get(index.max(1)).copied().unwrap_or("last");
+    let number = NUMBERS.get(flights_before.max(1)).copied().unwrap_or("last");
     let kind = short_type(&ahead.aircraft_type);
     Some(if kind.is_empty() { format!("number {number}, follow traffic {place}") } else { format!("number {number}, follow the {kind} {place}") })
 }
@@ -237,13 +260,13 @@ fn short_type(aircraft_type: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::super::talkdown::{Fix, Progress};
+    use super::super::talkdown::{Companion, Fix, Progress};
     use super::*;
     use picture::chart::{Airfield, Runway};
 
     fn kobuleti() -> Airfield {
         let runway = Runway { name: "07".into(), true_heading_deg: 69.0, length_ft: 7870.0, glide_path_deg: 3.0, decision_altitude_ft: 245.0 };
-        Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [0.0, 0.0], elevation_ft: 45.0, runway, pattern: Default::default() }
+        Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [0.0, 0.0], elevation_ft: 45.0, runway, other_runways: Vec::new(), pattern: Default::default() }
     }
 
     fn inbound(name: &str, aircraft_type: &str, order_nm: f64, leg: Option<(Leg, f64)>) -> Inbound {
@@ -262,6 +285,7 @@ mod tests {
             fix: place.is_none().then_some(fix),
             place,
             seen: fix,
+            companion: None,
         }
     }
 
@@ -314,6 +338,40 @@ mod tests {
         assert_eq!(talk.phrase().unwrap().text, "Colt 21, turn base, number two, follow the A-10 on one mile final, report base, gear down.");
         assert!(talk.follow(&path, &[colt(5.0, Leg::Initial, 2.0), hawg(6.0)], 0, 40.0));
         assert_eq!(talk.phrase().unwrap().text, "Colt 21, continue straight through, report departure end.");
+    }
+
+    /// The leader makes room for both, and nobody is told to keep away from their own wingman.
+    #[test]
+    fn a_flight_of_two_is_one_flight() {
+        let airfield = kobuleti();
+        let path = Path::new(&airfield, 0.0);
+        let second = |order_nm: f64| {
+            let companion = Companion { leader: Subject::Callsign("COLT21".into()), callsign: "COLT21".into(), number: 2 };
+            Inbound { companion: Some(companion), ..inbound("P4051", "F/A-18C", order_nm, Some((Leg::Downwind, 1.0))) }
+        };
+        let colt = |order_nm: f64| inbound("COLT21", "F/A-18C", order_nm, Some((Leg::Downwind, 1.0)));
+        let hawg = |order_nm: f64| inbound("HAWG41", "A-10C", order_nm, None);
+        let alone = [colt(3.0), second(3.4)];
+        assert_eq!([manoeuvre(&path, &alone, 0), manoeuvre(&path, &alone, 1)], [None, None]);
+        // enough room behind the leader, not behind the other one
+        let before_hawg = [colt(3.0), second(3.4), hawg(5.1)];
+        assert!(matches!(manoeuvre(&path, &before_hawg, 0), Some((Manoeuvre::ExtendDownwind { .. }, 2))));
+        let after_colt = [colt(3.0), second(3.4), inbound("UZI31", "M-2000C", 4.4, Some((Leg::Downwind, 1.2)))];
+        let mut talk = OverheadTalk::default();
+        assert!(talk.follow(&path, &after_colt, 2, 0.0));
+        assert!(talk.phrase().unwrap().text.contains("number two, follow the F/A-18 on downwind"), "{:?}", talk.phrase());
+    }
+
+    #[test]
+    fn a_change_of_side_is_said() {
+        let airfield = kobuleti();
+        let path = Path::new(&airfield, 0.0);
+        let mut colt = inbound("COLT21", "F/A-18C", 8.0, Some((Leg::Initial, 5.0)));
+        let mut talk = OverheadTalk::default();
+        talk.follow(&path, std::slice::from_ref(&colt), 0, 0.0);
+        colt.place.as_mut().unwrap().side = BreakSide::Right;
+        assert!(talk.follow(&path, std::slice::from_ref(&colt), 0, 20.0));
+        assert_eq!(talk.phrase().unwrap().text, "Colt 21, right break, report the break.");
     }
 
     #[test]

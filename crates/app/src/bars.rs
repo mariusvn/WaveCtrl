@@ -65,6 +65,8 @@ pub fn information(app: &mut App, ui: &mut Ui) {
     let bar = ui.max_rect();
     draw::underline(ui, bar);
     let tabs_left = tabs(app, ui, bar);
+    // Control has the boxes of the alerts: elsewhere they are said here
+    let tabs_left = if app.mode == Mode::Control { tabs_left } else { alert_sign(app, ui, bar, tabs_left) };
     // Debrief has its own, larger one
     let has_playback = app.session.is_some() && !(app.mode == Mode::Debrief && !app.panels_hidden && app.arrangements[Mode::Debrief as usize].state(Panel::Timeline as usize).open);
     const PLAYBACK_MARGIN: f32 = 14.0;
@@ -77,10 +79,13 @@ pub fn information(app: &mut App, ui: &mut Ui) {
     ui.painter().vline(bar.left() + clock_width - 0.5, bar.top()..=bar.bottom() - 1.0, Stroke::new(1.0_f32, theme::BORDER));
     let mut cells = Cells { bar, left: bar.left() + clock_width, right_limit: tabs_left - 14.0 - playback_width };
 
-    let position = crate::control::sector_name(&app.chart, app.own_sector());
-    let position = [ui.painter().layout_no_wrap(position.to_string(), draw::body(), draw::VALUE)];
-    cells.add(ui, "position", tr!("Position"), None, &position);
+    // a recording of elsewhere has none
+    if let Some(sector) = app.chart.sector(app.own_sector()) {
+        let position = [ui.painter().layout_no_wrap(sector.name.clone(), draw::body(), draw::VALUE)];
+        cells.add(ui, "position", tr!("Position"), None, &position);
+    }
     weather(app, ui, &mut cells);
+    radar_picture(app, ui, &mut cells);
     if app.session.is_some() {
         let model = [ui.painter().layout_no_wrap(tr!("Our model").to_string(), draw::body(), draw::VALUE)];
         if let Some(response) = cells.add(ui, "detection", tr!("Detection"), Some(own_icon!("radar")), &model) {
@@ -92,6 +97,48 @@ pub fn information(app: &mut App, ui: &mut Ui) {
     }
     if has_playback {
         playback::show(app, ui, Rect::from_x_y_ranges(cells.left + PLAYBACK_MARGIN..=tabs_left - PLAYBACK_MARGIN, bar.y_range()));
+    }
+}
+
+/// The most urgent alert, on red, left of the tabs. A click goes to it in Control. Returns what is left of the bar.
+fn alert_sign(app: &mut App, ui: &mut Ui, bar: Rect, right: f32) -> f32 {
+    // the same whatever the seconds say, so that nothing beside it moves
+    const WIDTH: f32 = 220.0;
+    let Some(urgent) = app.session.as_ref().and_then(|session| app.control.alerts.urgent(session)) else { return right };
+    let sign = Rect::from_min_max(egui::pos2(right - 14.0 - WIDTH, bar.center().y - 12.5), egui::pos2(right - 14.0, bar.center().y + 11.5));
+    let response = ui.interact(sign, ui.id().with("alert-sign"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let border = if response.hovered() { app.theme.conflict_text } else { app.theme.conflict };
+    ui.painter().rect(sign, 3.0, app.theme.conflict_label, Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
+    draw::put(ui, sign.center(), Align2::CENTER_CENTER, draw::cut(ui, &urgent.text, theme::semibold(12.0), app.theme.conflict_text, WIDTH - 16.0));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &urgent.text));
+    if response.on_hover_text(tr!("{alert}. Click to see it in Control", alert = &urgent.text)).clicked() {
+        app.mode = Mode::Control;
+        let position = app.session.as_ref().and_then(|session| session.contact(&urgent.subject)).map(|contact| contact.track.position);
+        app.selected = Some(urgent.subject);
+        // the map does not move for what is on it
+        if let Some(position) = position.filter(|&position| !app.view.is_visible(app.view.to_screen(position), -40.0)) {
+            crate::work::centre_on(app, position);
+        }
+        ui.ctx().request_repaint();
+    }
+    sign.left()
+}
+
+/// What the radars give now, where no weather came with the recording to fill the bar.
+fn radar_picture(app: &App, ui: &mut Ui, cells: &mut Cells) {
+    let Some(session) = app.session.as_ref().filter(|session| session.exercise.weather.is_empty()) else { return };
+    let radars = &session.picture().radars;
+    let working = radars.iter().filter(|radar| radar.state == picture::RadarState::Working).count();
+    let followed = session.contacts.iter().filter(|contact| contact.track.coasting_s.is_none()).count();
+    let assumed = session.contacts.iter().filter(|contact| contact.work.state == picture::ControlState::Assumed).count();
+    let counts = [
+        ("radars", tr!("Radars working"), tr!("{working} of {all}", working = working, all = radars.len()), working < radars.len()),
+        ("followed", tr!("On the radar"), crate::control::aircraft_text(followed), false),
+        ("assumed", tr!("Assumed"), assumed.to_string(), false),
+    ];
+    for (id, title, value, is_caution) in counts {
+        let value = draw::figures(ui, &value, draw::body(), if is_caution { theme::WARN } else { draw::VALUE });
+        cells.add(ui, id, title, None, &[value]);
     }
 }
 
@@ -224,13 +271,17 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     cells.add_fixed(ui, &tr!("Range {range} NM", range = "000"), &tr!("Range {range} NM", range = range));
     if let Some(session) = &app.session {
         let file = session.path.file_name().unwrap_or_default().to_string_lossy();
-        let (icon, text) = if session.moment.is_playing {
+        let live = crate::connect::live_text(session);
+        let (icon, text) = if let Some((text, _)) = &live {
+            (own_icon!("plug"), text.clone())
+        } else if session.moment.is_playing {
             (own_icon!("play"), tr!("{file}, playing {speed}×", file = file, speed = session.moment.speed))
         } else {
             (own_icon!("pause"), tr!("{file}, paused", file = file))
         };
-        if cells.add(ui, 190.0, Some(icon), &text, Some(tr!("Play or Pause"))).clicked() {
-            app.pending.push(Action::PlayPause);
+        let (width, tooltip, action) = if live.is_some() { (280.0, tr!("Server and link"), Action::Connect) } else { (190.0, tr!("Play or Pause"), Action::PlayPause) };
+        if cells.add(ui, width, Some(icon), &text, Some(tooltip)).clicked() {
+            app.pending.push(action);
         }
         let controllers = session.exercise.controllers.len();
         if controllers > 0 {
@@ -247,6 +298,7 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     let frame_time = tr!("{time} ms a frame", time = i18n::format_decimal(app.frame_ms as f64, 1));
     let frame_rect = draw::put(ui, egui::pos2(bar.right() - 10.0, bar.center().y), Align2::RIGHT_CENTER, draw::figures(ui, &frame_time, draw::small(), theme::STATUS_TEXT));
     let message_right = no_terrain(app, ui, cells.left + 10.0, frame_rect.left() - 20.0, bar.center().y);
+    let message_right = shows_truth(app, ui, cells.left + 10.0, message_right, bar.center().y);
     let damaged_lines = app.session.as_ref().map_or(0, |session| session.damaged_lines);
     let (message, color) = match &app.status {
         Some((message, true)) => (message.clone(), theme::ERROR),
@@ -282,6 +334,18 @@ fn no_terrain(app: &App, ui: &mut Ui, left: f32, right: f32, middle: f32) -> f32
         ui.set_max_width(300.0);
         ui.label(tr!("The radars see as over a flat sea. The mountains come from a file beside the recording: {file}", file = session.terrain_name()));
     });
+    rect.left() - 20.0
+}
+
+/// Debrief is the only view that shows what no radar gave: it is said as long as it does. As `no_terrain`.
+fn shows_truth(app: &App, ui: &mut Ui, left: f32, right: f32, middle: f32) -> f32 {
+    if app.session.is_none() || app.mode != Mode::Debrief || !crate::debrief::shows_unseen(app) || right - left < 40.0 {
+        return right;
+    }
+    let text = tr!("Debrief: what no radar saw is shown");
+    let rect = draw::put(ui, egui::pos2(right, middle), Align2::RIGHT_CENTER, draw::cut(ui, text, draw::small(), theme::WARN, right - left));
+    let response = ui.interact(rect, ui.id().with("shows-truth"), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     rect.left() - 20.0
 }
 
@@ -343,6 +407,7 @@ pub fn layers(app: &mut App, ui: &mut Ui) {
     layer_row(app, ui, Action::ToggleRings, |brightness| &mut brightness.rings);
     layer_row(app, ui, Action::ToggleSectors, |brightness| &mut brightness.sectors);
     layer_row(app, ui, Action::TogglePoints, |brightness| &mut brightness.points);
+    layer_row(app, ui, Action::ToggleRadars, |brightness| &mut brightness.radars);
     layer_row(app, ui, Action::ToggleHistory, |brightness| &mut brightness.history);
     under_name(ui, |ui| preferences::history_dots(ui, &mut app.layers));
     layer_row(app, ui, Action::ToggleVectors, |brightness| &mut brightness.vectors);

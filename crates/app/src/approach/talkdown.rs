@@ -2,6 +2,8 @@
 //! behind and how fast. All of it comes from the tracks of the radars, never from the recording.
 //!
 //! The phrases are English whatever the language of the interface, since they are said to pilots: they never go through `tr!`.
+//! American words: FAA Order JO 7110.65CC, 5-10 and 5-12. ICAO words: PANS-ATM (Doc 4444), 12.4.2.5, read in the UK CAA's AMC1 SERA.14001,
+//! appendix 1, 2.2.5, which repeats them.
 
 use picture::chart::{Airfield, Chart, Sector};
 use picture::geometry::{self, METRES_PER_FOOT, METRES_PER_NM};
@@ -45,6 +47,14 @@ pub struct Wind {
     pub speed_kt: f64,
 }
 
+/// Whose words are said on the radio.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Phraseology {
+    #[default]
+    American,
+    Icao,
+}
+
 /// The way down to a runway, with what the controller set.
 #[derive(Clone, Copy, Debug)]
 pub struct Path<'a> {
@@ -57,6 +67,7 @@ pub struct Path<'a> {
     pub course_limit_deg: f64,
     pub missed_approach_ft: f64,
     pub wind: Option<Wind>,
+    pub phraseology: Phraseology,
 }
 
 /// An aircraft seen from the final.
@@ -106,7 +117,20 @@ impl<'a> Path<'a> {
             course_limit_deg: 2.5,
             missed_approach_ft: 3000.0,
             wind: None,
+            phraseology: Phraseology::American,
         }
+    }
+
+    /// The words of the phraseology in use.
+    pub fn words<T>(&self, american: T, icao: T) -> T {
+        if self.phraseology == Phraseology::Icao { icao } else { american }
+    }
+
+    /// "wind 060 at 8 knots".
+    pub fn wind_words(&self) -> Option<String> {
+        let wind = self.wind?;
+        let (direction, speed_kt) = (whole_heading(wind.from_deg), wind.speed_kt);
+        Some(self.words(format!("wind {direction:03} at {speed_kt:.0} knots"), format!("wind {direction:03} degrees {speed_kt:.0} knots")))
     }
 
     fn slope(&self) -> f64 {
@@ -238,7 +262,50 @@ impl<'a> Path<'a> {
             fix: is_on_final.then(|| self.fix(track)),
             place,
             seen: self.fix(track),
+            companion: None,
         })
+    }
+
+    /// The other aircraft of the flights that break one after the other, which their plans announce. Each flight stays whole: they come
+    /// behind their leader, and the leader is the one that is talked to.
+    fn companions(&self, sequence: &[Inbound], contacts: &[Contact], before: &[Inbound]) -> Vec<Inbound> {
+        let mut companions: Vec<Inbound> = Vec::new();
+        for leader in sequence.iter().filter(|inbound| inbound.leg_in_pattern().is_some()) {
+            let leader_contact = contacts.iter().find(|contact| leader.is_of(contact));
+            let Some((contact, leader_place)) = leader_contact.zip(leader.place) else { continue };
+            let others = contact.plan.as_ref().map_or(0, |plan| usize::from(plan.aircraft_count.saturating_sub(1)));
+            if others == 0 {
+                continue;
+            }
+            let known = |echo: &Contact| before.iter().find(|inbound| inbound.is_of(echo));
+            let place_of = |echo: &Contact| pattern::place_of_companion(self.airfield, contact, &leader_place, echo, known(echo).and_then(|inbound| inbound.place));
+            let mut behind: Vec<(&Contact, Place)> = contacts.iter().filter_map(|echo| Some((echo, place_of(echo)?))).collect();
+            behind.sort_by(|one, other| one.1.to_go_s.total_cmp(&other.1.to_go_s));
+            for (echo, place) in behind.into_iter().take(others) {
+                let subject = echo.subject();
+                let is_of_leader = |companion: &&Companion| companion.leader == leader.subject;
+                let former = known(echo).and_then(|inbound| inbound.companion.as_ref()).filter(is_of_leader).map(|companion| companion.number);
+                let is_free = |number: &u8| !companions.iter().filter_map(|inbound| inbound.companion.as_ref()).filter(is_of_leader).any(|companion| companion.number == *number);
+                let number = former.filter(is_free).or_else(|| (2..=u8::MAX).find(is_free)).unwrap_or(2);
+                let rank = ["second", "third", "fourth"].get(usize::from(number) - 2).copied().unwrap_or("last");
+                companions.push(Inbound {
+                    subject,
+                    name: echo.name(),
+                    spoken: format!("{} {rank} aircraft", leader.spoken),
+                    aircraft_type: leader.aircraft_type.clone(),
+                    to_go_nm: place.to_go_nm,
+                    order_nm: final_miles(place.to_go_s).max(leader.order_nm),
+                    speed_kt: echo.track.speed_kt(),
+                    progress: Progress::Overhead(place.leg),
+                    behind_nm: None,
+                    fix: None,
+                    place: Some(place),
+                    seen: self.fix(&echo.track),
+                    companion: Some(Companion { leader: leader.subject.clone(), callsign: leader.name.clone(), number }),
+                });
+            }
+        }
+        companions
     }
 
     /// Close to the airfield, the back of a circuit also flies away from it.
@@ -269,6 +336,7 @@ impl<'a> Path<'a> {
             fix: None,
             place: None,
             seen: self.fix(&contact.track),
+            companion: None,
         })
     }
 
@@ -325,7 +393,8 @@ impl Deviation {
         self.amount == Amount::BeyondLimit
     }
 
-    fn words(&self, on: &str, sides: [&str; 2]) -> String {
+    /// `returning`: said after the words when it corrects itself.
+    fn words(&self, on: &str, sides: [&str; 2], returning: &str) -> String {
         let side = sides[usize::from(self.is_positive)];
         let words = match self.amount {
             Amount::None => return on.to_string(),
@@ -333,15 +402,18 @@ impl Deviation {
             Amount::Plain => side.to_string(),
             Amount::Large | Amount::BeyondLimit => format!("well {side}"),
         };
-        if self.is_correcting { format!("{words} and correcting") } else { words }
+        if self.is_correcting { format!("{words}{returning}") } else { words }
     }
 
-    fn glide_words(&self) -> String {
-        self.words("on glide path", ["below glide path", "above glide path"])
+    fn glide_words(&self, path: &Path) -> String {
+        self.words("on glide path", ["below glide path", "above glide path"], path.words(" and correcting", ", coming back to the glide path"))
     }
 
-    fn course_words(&self) -> String {
-        self.words("on course", ["left of course", "right of course"])
+    fn course_words(&self, path: &Path) -> String {
+        match path.phraseology {
+            Phraseology::American => self.words("on course", ["left of course", "right of course"], " and correcting"),
+            Phraseology::Icao => self.words("on track", ["left of track", "right of track"], ", closing"),
+        }
     }
 }
 
@@ -419,7 +491,7 @@ impl Talkdown {
             return false;
         }
         let heading = whole_heading(path.course_deg());
-        let body = format!("radar contact lost, if runway not in sight, execute missed approach, climb to {:.0} feet, heading {heading:03}", path.missed_approach_ft);
+        let body = format!("{}, climb to {:.0} feet, heading {heading:03}", path.words("radar contact lost, if runway not in sight, execute missed approach", "identification lost, continue visually or go around"), path.missed_approach_ft);
         // whatever was known of it is forgotten
         *self = Talkdown { phrase: Some(Phrase::new(spoken, &body)), is_lost: true, ..Talkdown::default() };
         true
@@ -452,7 +524,7 @@ impl Talkdown {
         let begins_descent = stage == Stage::Descending && before.is_some_and(|before| before.stage == Stage::Approaching);
         let mut parts = self.parts(path, fix, stage, vertical, lateral, miles_said, begins_descent);
         if std::mem::take(&mut self.is_lost) {
-            parts.insert(0, "radar contact".to_string());
+            parts.insert(0, path.words("radar contact", "identified").to_string());
         }
         self.has_begun_descent |= stage != Stage::Approaching;
         self.report = Some(Report { stage, vertical, lateral, mile, time_s });
@@ -496,25 +568,36 @@ impl Talkdown {
                 _ if lateral.is_beyond() => ["too far left", "too far right"][usize::from(lateral.is_positive)],
                 _ => "too high",
             };
-            [format!("{reason} for a safe approach"), "if runway not in sight, execute missed approach".to_string()]
+            // the reason comes last in the words of ICAO
+            path.words([format!("{reason} for safe approach"), "if runway not in sight, execute missed approach".to_string()], ["continue visually or go around".to_string(), reason.to_string()])
         };
         match stage {
-            Stage::Threshold => parts.push("over landing threshold".to_string()),
+            Stage::Threshold => {
+                parts.push(path.words("over landing threshold", "over threshold").to_string());
+                parts.push(lateral.course_words(path));
+            }
             Stage::Decision => {
-                parts.push("at decision height".to_string());
+                parts.push(path.words("at decision altitude", "check decision altitude").to_string());
                 if lateral.is_beyond() || vertical.is_some_and(|vertical| vertical.is_beyond()) {
                     parts.extend(too_far());
                 } else {
-                    parts.extend(vertical.map(|vertical| vertical.glide_words()));
-                    parts.push(lateral.course_words());
+                    parts.extend(vertical.map(|vertical| vertical.glide_words(path)));
+                    parts.push(lateral.course_words(path));
                 }
             }
             Stage::BrokenOff => {
-                parts.extend(too_far());
-                parts.push(format!("climb to {:.0} feet", path.missed_approach_ft));
                 let heading = whole_heading(path.course_deg());
                 self.heading = Some(heading);
-                parts.push(format!("heading {heading:03}"));
+                let away = [format!("climb to {:.0} feet", path.missed_approach_ft), format!("heading {heading:03}")];
+                if path.phraseology == Phraseology::Icao {
+                    let [_, reason] = too_far();
+                    parts.push("go around immediately".to_string());
+                    parts.extend(away);
+                    parts.push(reason);
+                } else {
+                    parts.extend(too_far());
+                    parts.extend(away);
+                }
             }
             Stage::Approaching | Stage::Descending => {
                 match miles_said {
@@ -523,12 +606,12 @@ impl Talkdown {
                     None => {}
                 }
                 if begins_descent {
-                    parts.push("begin descent".to_string());
+                    parts.push(path.words("begin descent", "commence descent now").to_string());
                 }
                 match vertical {
                     _ if stage == Stage::Approaching => parts.push("approaching glide path".to_string()),
                     Some(vertical) => {
-                        parts.push(vertical.glide_words());
+                        parts.push(vertical.glide_words(path));
                         if vertical.amount >= Amount::Large && !vertical.is_correcting {
                             parts.push("adjust rate of descent".to_string());
                         }
@@ -537,7 +620,7 @@ impl Talkdown {
                     None if miles_said.is_some() => parts.push(format!("altitude should be {:.0} feet", (path.glide_altitude_ft(fix.to_go_nm) / 100.0).round() * 100.0)),
                     None => {}
                 }
-                parts.push(lateral.course_words());
+                parts.push(lateral.course_words(path));
                 // what works is left alone
                 if !lateral.is_correcting {
                     parts.push(self.heading_words(path, fix, lateral));
@@ -552,12 +635,14 @@ impl Talkdown {
         let wanted_deg = path.heading_for(path.course_deg(), fix.speed_kt) + if lateral.is_positive { -correction_deg } else { correction_deg };
         let flown_deg = self.heading.map_or_else(|| path.heading_for(fix.course_deg, fix.speed_kt), f64::from);
         let turn = turn_deg(flown_deg, wanted_deg);
+        let is_known = self.heading.is_some();
         // nobody turns by one degree: the heading already given is still good
         let heading = self.heading.filter(|_| turn.abs() < 1.5).unwrap_or_else(|| whole_heading(wanted_deg));
         self.heading = Some(heading);
         match turn {
             turn if turn >= 1.5 => format!("turn right heading {heading:03}"),
             turn if turn <= -1.5 => format!("turn left heading {heading:03}"),
+            _ if is_known && path.phraseology == Phraseology::Icao => "heading is good".to_string(),
             _ => format!("heading {heading:03}"),
         }
     }
@@ -570,17 +655,17 @@ pub fn other_phrase(index: usize, spoken: &str, path: &Path, is_by_overhead: boo
     let runway = &path.airfield.runway.name;
     let body = match index % OTHER_PHRASES {
         0 if is_by_overhead => format!("runway {runway}, pattern altitude {:.0} feet", path.airfield.pattern.height_ft),
-        0 => format!("this will be a precision approach to runway {runway}, do not acknowledge further transmissions"),
-        1 => "wheels should be down".to_string(),
+        0 => format!("this will be a {} runway {runway}, do not acknowledge further transmissions", path.words("P-A-R approach to", "precision radar approach")),
+        1 => path.words("wheels should be down", "check gear down and locked").to_string(),
         // the clearance to land in the pattern is the tower's
-        _ if is_by_overhead => match path.wind {
-            Some(wind) => format!("wind {:03} at {:.0} knots, continue", whole_heading(wind.from_deg), wind.speed_kt),
-            None => "continue".to_string(),
-        },
-        _ => match path.wind {
-            Some(wind) => format!("wind {:03} at {:.0} knots, runway {runway}, cleared to land", whole_heading(wind.from_deg), wind.speed_kt),
-            None => format!("runway {runway}, cleared to land"),
-        },
+        _ => {
+            let clearance = if is_by_overhead { "continue".to_string() } else { format!("runway {runway}, cleared to land") };
+            match path.wind_words() {
+                Some(wind) if path.phraseology == Phraseology::Icao => format!("{clearance}, {wind}"),
+                Some(wind) => format!("{wind}, {clearance}"),
+                None => clearance,
+            }
+        }
     };
     Phrase::new(spoken, &body)
 }
@@ -604,6 +689,16 @@ pub enum Progress {
     Lost,
 }
 
+/// One more aircraft of a flight. It answers nothing and has no name: only the plan of its leader says that it is there.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Companion {
+    pub leader: Subject,
+    /// Of the leader.
+    pub callsign: String,
+    /// 2 for the one behind the leader.
+    pub number: u8,
+}
+
 /// A flight that comes to the runway.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Inbound {
@@ -625,11 +720,26 @@ pub struct Inbound {
     pub place: Option<Place>,
     /// Against the final, wherever it is.
     pub seen: Fix,
+    /// None for a flight, or for its leader.
+    pub companion: Option<Companion>,
 }
 
 impl Inbound {
     pub fn is_lost(&self) -> bool {
         self.progress == Progress::Lost
+    }
+
+    /// The callsign of the flight it belongs to.
+    pub fn flight_name(&self) -> &str {
+        self.companion.as_ref().map_or(&self.name, |companion| &companion.callsign)
+    }
+
+    fn flight(&self) -> &Subject {
+        self.companion.as_ref().map_or(&self.subject, |companion| &companion.leader)
+    }
+
+    pub fn is_same_flight(&self, other: &Inbound) -> bool {
+        self.flight() == other.flight()
     }
 
     /// Without making the subject of the contact, which would be done for each flight at each frame.
@@ -647,15 +757,38 @@ impl Inbound {
     }
 }
 
+/// Whether it follows a leader who is there: what is said to the leader is said to both.
+pub fn is_led(sequence: &[Inbound], index: usize) -> bool {
+    let companion = sequence.get(index).and_then(|inbound| inbound.companion.as_ref());
+    companion.is_some_and(|companion| sequence.iter().any(|inbound| inbound.subject == companion.leader && !inbound.is_lost()))
+}
+
 /// The first to land first. `before`: that of the picture before, to know where each one comes from.
 pub fn sequence(path: &Path, contacts: &[Contact], before: &[Inbound]) -> Vec<Inbound> {
     let known = |contact: &Contact| before.iter().find(|inbound| inbound.is_of(contact));
     let mut sequence: Vec<Inbound> = contacts.iter().filter_map(|contact| path.inbound(contact, known(contact))).collect();
+    let mut companions = path.companions(&sequence, contacts, before);
+    sequence.retain(|inbound| companions.iter().all(|companion| companion.subject != inbound.subject));
+    let has_gone = |leader: &Subject, sequence: &[Inbound]| sequence.iter().all(|inbound| inbound.subject != *leader || inbound.is_lost());
+    for i in 0..sequence.len() {
+        // its leader has landed, or was lost on the way: it is still the other one
+        let former = before.iter().find(|inbound| inbound.subject == sequence[i].subject);
+        if let Some(former) = former.filter(|former| former.companion.as_ref().is_some_and(|companion| has_gone(&companion.leader, &sequence))) {
+            (sequence[i].companion, sequence[i].spoken, sequence[i].aircraft_type) = (former.companion.clone(), former.spoken.clone(), former.aircraft_type.clone());
+        }
+    }
     sequence.sort_by(|one, other| one.order_nm.total_cmp(&other.order_nm));
+    // a flight is not cut in two by whoever comes between its aircraft
+    companions.sort_by(|one, other| other.order_nm.total_cmp(&one.order_nm));
+    for companion in companions {
+        if let Some(leader) = sequence.iter().position(|inbound| inbound.subject == *companion.flight()) {
+            sequence.insert(leader + 1, companion);
+        }
+    }
     for i in 1..sequence.len() {
         // nobody knows how far behind a flight that is not seen
         if !sequence[i].is_lost() && !sequence[i - 1].is_lost() {
-            sequence[i].behind_nm = Some(sequence[i].order_nm - sequence[i - 1].order_nm);
+            sequence[i].behind_nm = Some((sequence[i].order_nm - sequence[i - 1].order_nm).max(0.0));
         }
     }
     sequence
@@ -729,7 +862,7 @@ mod tests {
 
     fn kobuleti() -> Airfield {
         let runway = Runway { name: "07".into(), true_heading_deg: 69.0, length_ft: 7870.0, glide_path_deg: 3.0, decision_altitude_ft: 245.0 };
-        Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [-8.3, -18.6].map(|nm| nm * METRES_PER_NM), elevation_ft: 45.0, runway, pattern: Default::default() }
+        Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [-8.3, -18.6].map(|nm| nm * METRES_PER_NM), elevation_ft: 45.0, runway, other_runways: Vec::new(), pattern: Default::default() }
     }
 
     fn velocity(heading_deg: f64, speed_kt: f64) -> Flat {
@@ -817,10 +950,34 @@ mod tests {
             assert_eq!(said.iter().filter(|(_, text)| text.contains(&format!(", {miles} miles from touchdown"))).count(), 1, "{miles}: {said:#?}");
         }
         let place = |words: &str| said.iter().position(|(_, text)| text.contains(words)).unwrap_or_else(|| panic!("{words}: {said:#?}"));
-        assert!(place("1 mile from touchdown") < place("at decision height") && place("at decision height") + 1 == place("over landing threshold"));
+        assert!(place("1 mile from touchdown") < place("at decision altitude") && place("at decision altitude") + 1 == place("over landing threshold"));
         assert!(place("on glide path, on course") < place("5 miles"));
         assert!(!said.iter().any(|(_, text)| text.contains("missed approach")), "{said:#?}");
         assert!(said.windows(2).all(|pair| pair[0].1 != pair[1].1) && said.len() <= 20, "{said:#?}");
+    }
+
+    /// One flight brought down twice, in the words of each document.
+    #[test]
+    fn icao_words_are_those_of_doc_4444() {
+        let airfield = kobuleti();
+        let path = Path { phraseology: Phraseology::Icao, wind: Some(Wind { from_deg: 60.0, speed_kt: 8.0 }), ..Path::new(&airfield, 0.0) };
+        // without wind in the headings: they are not what is tested
+        let calm = Path { wind: None, ..path };
+        let mut talkdown = Talkdown::default();
+        let mut say = |fix: Fix, time_s: f64| {
+            talkdown.follow(&calm, &fix, "Hawg 41", time_s);
+            talkdown.phrase().unwrap().short.clone()
+        };
+        assert_eq!(say(fix(&calm, 6.0, 0.0, 0.0), 0.0), "6 miles from touchdown, on glide path, on track, heading 069");
+        assert_eq!(say(fix(&calm, 4.9, 0.0, 0.0), 20.0), "5 miles from touchdown, on glide path, on track, heading is good");
+        assert_eq!(say(fix(&calm, 0.6, 0.0, 0.0), 100.0), "Check decision altitude, on glide path, on track");
+        assert_eq!(say(fix(&calm, 0.1, 0.0, 0.0), 110.0), "Over threshold, on track");
+        let mut talkdown = Talkdown::default();
+        talkdown.follow(&calm, &fix(&calm, 3.0, 0.0, 0.0), "Hawg 41", 0.0);
+        talkdown.follow(&calm, &fix(&calm, 2.0, 0.0, -150.0), "Hawg 41", 20.0);
+        assert_eq!(talkdown.phrase().unwrap().short, "Go around immediately, climb to 3000 feet, heading 069, too low");
+        assert_eq!(other_phrase(0, "Hawg 41", &path, false).short, "This will be a precision radar approach runway 07, do not acknowledge further transmissions");
+        assert_eq!(other_phrase(2, "Hawg 41", &path, false).short, "Runway 07, cleared to land, wind 060 degrees 8 knots");
     }
 
     #[test]
@@ -830,7 +987,7 @@ mod tests {
         let mut talkdown = Talkdown::default();
         talkdown.follow(&path, &fix(&path, 3.0, 0.0, 0.0), "Hawg 41", 0.0);
         assert!(talkdown.follow(&path, &fix(&path, 2.0, 0.0, -150.0), "Hawg 41", 20.0));
-        assert_eq!(talkdown.phrase().unwrap().text, "Hawg 41, too low for a safe approach, if runway not in sight, execute missed approach, climb to 3000 feet, heading 069.");
+        assert_eq!(talkdown.phrase().unwrap().text, "Hawg 41, too low for safe approach, if runway not in sight, execute missed approach, climb to 3000 feet, heading 069.");
         // it climbs away: nothing more is said of the glide path
         assert!(!talkdown.follow(&path, &fix(&path, 1.5, 0.0, 600.0), "Hawg 41", 35.0));
         // too high is not a danger: the pilot is only told
@@ -927,6 +1084,32 @@ mod tests {
     }
 
     #[test]
+    fn two_aircraft_of_one_flight_stay_together() {
+        let airfield = kobuleti();
+        let path = Path::new(&airfield, 0.0);
+        let shape = pattern::Shape::new(&airfield, picture::BreakSide::Left);
+        let at = |past_nm: f64, aside_nm: f64| shape.point(past_nm, aside_nm).map(|metres| metres / METRES_PER_NM);
+        // the leader is downwind, the other one half a mile behind
+        let mut leader = contact("COLT21", "Kobuleti", at(0.0, 1.1), 249.0, 200.0, 1545.0);
+        leader.work.approach = Some(picture::Approach::Break(picture::BreakSide::Left));
+        let mut echo = contact("", "Kobuleti", at(0.5, 1.1), 249.0, 200.0, 1545.0);
+        (echo.plan, echo.track.number) = (None, 4051);
+        let flight = |aircraft_count: u8| {
+            let mut leader = leader.clone();
+            leader.plan = leader.plan.map(|plan| Arc::new(FlightPlan { aircraft_count, ..FlightPlan::clone(&plan) }));
+            vec![leader, echo.clone()]
+        };
+        let both = sequence(&path, &flight(2), &[]);
+        let second = both[1].companion.as_ref().unwrap();
+        assert_eq!((both.len(), second.number, both[1].flight_name(), both[1].name.as_str()), (2, 2, "COLT21", "P4051"));
+        // a plan for one aircraft makes nothing of the echo
+        assert!(sequence(&path, &flight(1), &[]).iter().all(|inbound| inbound.companion.is_none()));
+        // once the leader has landed, it is still the second aircraft
+        let alone = sequence(&path, &flight(2)[1..], &both);
+        assert!(alone.len() == 1 && alone[0].flight_name() == "COLT21" && alone[0].spoken == both[1].spoken);
+    }
+
+    #[test]
     fn the_runway_is_that_of_the_traffic() {
         let senaki = Airfield { name: "Senaki".into(), code: "SNK".into(), position: [0.0, 0.0], ..kobuleti() };
         let chart = Chart { airfields: vec![senaki, kobuleti()], ..Chart::default() };
@@ -955,6 +1138,7 @@ mod tests {
             fix: Some(fix(&path, to_go_nm, 0.0, 0.0)),
             place: None,
             seen: fix(&path, to_go_nm, 0.0, 0.0),
+            companion: None,
         };
         let leader = inbound(4.2, 165.0);
         assert_eq!(spacing_advice(&leader, &inbound(9.1, 210.0), 5.0).unwrap().speed_kt, Some(160));

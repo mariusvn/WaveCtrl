@@ -28,9 +28,15 @@ pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: imp
     scope::map::draw(&mut canvas, &app.view, &app.theme, &app.chart, &app.map_shapes, &app.layers, app.own_sector());
     let mut quiet_areas = Vec::new();
     scope::map::quiet_areas(&mut quiet_areas, &app.view, &app.chart, &app.map_shapes, &app.layers, app.own_sector());
+    if app.layers.shows_radars(app.profile.symbols)
+        && let Some(session) = &app.session
+    {
+        scope::map::draw_radars(&mut canvas, &mut quiet_areas, &app.view, &app.theme, &app.chart, &session.picture().radars, &app.layers);
+    }
     under(app, &mut canvas);
     // taken out while it reads the rest of the app
     let mut traffic = std::mem::take(&mut app.traffic);
+    traffic.moves_at_turns = app.preferences.moves_at_turns;
     if let Some(session) = &app.session {
         // after a jump nothing is where it was: labels take their best places at once
         let time_s = session.time_s();

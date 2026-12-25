@@ -4,6 +4,7 @@ use i18n::Entries;
 
 mod actions;
 mod approach;
+mod connect;
 mod control;
 mod coverage;
 mod debrief;
@@ -17,6 +18,7 @@ mod work;
 pub const CATALOGS: &[Entries] = &[
     actions::ENTRIES,
     approach::ENTRIES,
+    connect::ENTRIES,
     control::ENTRIES,
     coverage::ENTRIES,
     debrief::ENTRIES,

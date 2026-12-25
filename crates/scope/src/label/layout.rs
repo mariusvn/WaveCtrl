@@ -245,6 +245,12 @@ impl Layout {
         self.calm_frames = 0;
     }
 
+    /// The label of `to` goes on where that of `from` was: they are the same aircraft. The one of `from` starts afresh.
+    pub fn hand_over(&mut self, from: usize, to: usize) {
+        self.places[to] = std::mem::take(&mut self.places[from]);
+        self.calm_frames = 0;
+    }
+
     /// Every label forgets where it was and takes the best place it finds.
     pub fn put_back(&mut self) {
         for place in &mut self.places {

@@ -5,6 +5,7 @@ use crate::app::App;
 use crate::control::draw;
 use egui::{Align2, Key, Sense, Stroke, Ui, vec2};
 use i18n::tr;
+use picture::Chart;
 use scope::Theme;
 use scope::map::Layers;
 use scope::theme::{ColourVision, ThemeName};
@@ -28,11 +29,13 @@ pub struct Preferences {
     /// "North up" puts magnetic north up, instead of true north.
     pub is_north_magnetic: bool,
     pub reopens_last: bool,
+    /// Tracks stay where their last plot put them until the next turn of an antenna, instead of moving with their speed.
+    pub moves_at_turns: bool,
 }
 
 impl Default for Preferences {
     fn default() -> Preferences {
-        Preferences { interface_size: 100, colour_vision: ColourVision::Usual, is_north_magnetic: false, reopens_last: false }
+        Preferences { interface_size: 100, colour_vision: ColourVision::Usual, is_north_magnetic: false, reopens_last: false, moves_at_turns: false }
     }
 }
 
@@ -55,9 +58,9 @@ impl Preferences {
         self.interface_size = INTERFACE_SIZES.into_iter().rev().find(|&size| size < self.interface_size).unwrap_or(self.interface_size);
     }
 
-    /// The direction that "north up" puts up, degrees from true north. The variation is positive to the east.
-    pub fn north_deg(&self, variation_deg: f64) -> f64 {
-        if self.is_north_magnetic { variation_deg } else { 0.0 }
+    /// The direction that "north up" puts up, in degrees from the north of the flat map: that of DCS is not the true one everywhere.
+    pub fn north_deg(&self, chart: &Chart) -> f64 {
+        if self.is_north_magnetic { chart.variation_deg } else { chart.placement.turn_deg([0.0, 0.0]) }
     }
 
     /// The colours of the scope, for this user and these layers.
@@ -155,10 +158,16 @@ fn choices(app: &mut App, ui: &mut Ui) {
     choice(ui, tr!("Speed Vectors"), |ui| vector_length(ui, &mut app.layers));
     choice(ui, tr!("History"), |ui| history_dots(ui, &mut app.layers));
     choice(ui, tr!("North Up"), |ui| {
-        let former_deg = app.preferences.north_deg(app.chart.variation_deg);
+        let former_deg = app.preferences.north_deg(&app.chart);
         if dialog::segmented_switch(ui, &mut app.preferences.is_north_magnetic, [tr!("True north"), tr!("Magnetic north")]) {
             // the map keeps the rotation it was given
-            app.view.turn(app.preferences.north_deg(app.chart.variation_deg) - former_deg);
+            app.view.turn(app.preferences.north_deg(&app.chart) - former_deg);
+        }
+    });
+    choice(ui, tr!("Tracks move"), |ui| {
+        dialog::segmented_switch(ui, &mut app.preferences.moves_at_turns, [tr!("Smoothly"), tr!("At each turn of the antenna")]);
+        if app.preferences.moves_at_turns {
+            dialog::hint(ui, tr!("Each track waits where it was last seen"));
         }
     });
     choice(ui, tr!("Colour vision"), |ui| {
@@ -212,9 +221,10 @@ mod tests {
 
     #[test]
     fn preferences_come_back_and_a_damaged_file_gives_the_usual_ones() {
-        let chosen = Preferences { interface_size: 125, colour_vision: ColourVision::RedGreen, is_north_magnetic: true, reopens_last: true };
+        let chosen = Preferences { interface_size: 125, colour_vision: ColourVision::RedGreen, is_north_magnetic: true, reopens_last: true, moves_at_turns: true };
         assert_eq!(Preferences::from_setting(&chosen.to_setting()), chosen);
-        assert_eq!(chosen.north_deg(6.5), 6.5);
+        let chart = Chart { variation_deg: 6.5, ..Chart::default() };
+        assert_eq!((chosen.north_deg(&chart), Preferences::default().north_deg(&chart)), (6.5, 0.0));
         assert_eq!(Preferences::from_setting("(interface"), Preferences::default());
     }
 

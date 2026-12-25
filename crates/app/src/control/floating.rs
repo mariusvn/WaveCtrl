@@ -43,6 +43,8 @@ pub struct Floating {
     inbound: Placement,
     final_approach: Placement,
     alerts: Placement,
+    /// The program closed the list of the sector because nobody can be in it: it comes back with the next recording.
+    is_inbound_put_away: bool,
     /// The list of the measures shows itself when there are several.
     measures: Placement,
     /// How far ahead the list of the sector looks.
@@ -55,7 +57,7 @@ pub struct Floating {
 
 impl Default for Floating {
     fn default() -> Floating {
-        Floating { inbound: Placement::at(Vec2::splat(8.0)), final_approach: Placement::at(Vec2::new(8.0, -8.0)), alerts: Placement { is_open: false, ..Placement::at(Vec2::new(0.0, 8.0)) }, measures: Placement::at(Vec2::splat(-8.0)), horizon_min: 15, chosen_airfield: None, shown_airfield: 0, seen: Seen::default() }
+        Floating { inbound: Placement::at(Vec2::splat(8.0)), final_approach: Placement::at(Vec2::new(8.0, -8.0)), alerts: Placement { is_open: false, ..Placement::at(Vec2::new(0.0, 8.0)) }, measures: Placement::at(Vec2::splat(-8.0)), is_inbound_put_away: false, horizon_min: 15, chosen_airfield: None, shown_airfield: 0, seen: Seen::default() }
     }
 }
 
@@ -83,6 +85,16 @@ impl Floating {
         placement.is_collapsed = false;
     }
 
+    /// `may_come`: whether a flight of this recording can be announced to the sector. The choice of the user holds between recordings where
+    /// one can.
+    pub fn let_inbound(&mut self, may_come: bool) {
+        if may_come && self.is_inbound_put_away {
+            (self.inbound.is_open, self.is_inbound_put_away) = (true, false);
+        } else if !may_come && self.inbound.is_open {
+            (self.inbound.is_open, self.is_inbound_put_away) = (false, true);
+        }
+    }
+
     /// Another recording: the windows stay where they are, without what they showed.
     pub fn forget(&mut self) {
         self.seen = Seen::default();
@@ -92,7 +104,7 @@ impl Floating {
 
     /// Reads the traffic again if the picture or the work changed since the last frame.
     fn follow(&mut self, session: &Session, chart: &Chart, own_sector: &str, theme: &Theme) {
-        let key = Some((session.moment.number, session.board.all().len(), self.horizon_min, theme.name));
+        let key = Some((session.moment.number, session.change_number, self.horizon_min, theme.name));
         if self.seen.key == key {
             return;
         }
@@ -112,7 +124,7 @@ impl Floating {
 /// What the windows show of one picture, in words already: it is drawn many times.
 #[derive(Default)]
 struct Seen {
-    key: Option<(u64, usize, u32, scope::theme::ThemeName)>,
+    key: Option<(u64, u64, u32, scope::theme::ThemeName)>,
     inbound: Vec<Inbound>,
     inbound_rows: Vec<Vec<Cell>>,
     /// For each airfield of the chart.
@@ -656,7 +668,7 @@ mod tests {
     #[test]
     fn only_who_lands_is_on_the_final() {
         let runway = Runway { name: "07".into(), true_heading_deg: 70.0, length_ft: 0.0, glide_path_deg: 3.0, decision_altitude_ft: 245.0 };
-        let airfield = Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [0.0, 0.0], elevation_ft: 45.0, runway, pattern: Default::default() };
+        let airfield = Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [0.0, 0.0], elevation_ft: 45.0, runway, other_runways: Vec::new(), pattern: Default::default() };
         let contact = |number, bearing_deg, course_deg, altitude_ft| {
             let track = Track { number, position: offset([0.0, 0.0], bearing_deg, 8.0 * METRES_PER_NM), velocity_mps: offset([0.0, 0.0], course_deg, 80.0), has_velocity: true, altitude_ft, ..Track::default() };
             Contact { track, ..Contact::default() }
@@ -673,6 +685,21 @@ mod tests {
         let found = on_final(&airfield, &contacts);
         assert!(found.len() == 1 && found[0].subject == Subject::Track(1) && (found[0].distance_nm - 8.0).abs() < 1e-6);
         assert!((glide_altitude_ft(&airfield, 8.0, 3.0) - 2592.0).abs() < 2.0);
+    }
+
+    #[test]
+    fn the_list_of_the_sector_goes_where_it_is_useless_and_comes_back() {
+        let mut floating = Floating::default();
+        let is_open = |floating: &Floating| floating.is_open(FloatingWindow::SectorInbound);
+        floating.let_inbound(false);
+        assert!(!is_open(&floating));
+        floating.let_inbound(true);
+        assert!(is_open(&floating));
+        // closed by the user, it stays closed
+        floating.toggle(FloatingWindow::SectorInbound);
+        floating.let_inbound(false);
+        floating.let_inbound(true);
+        assert!(!is_open(&floating));
     }
 
     #[test]

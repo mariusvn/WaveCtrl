@@ -1,12 +1,14 @@
 //! What menus, buttons, shortcuts and the command palette can do.
 
 use egui::{Event, ImageSource, Key, KeyboardShortcut};
+use picture::Identity;
 use ui::icons::icon;
 use ui::keymap::parse_shortcut;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     OpenRecording,
+    Connect,
     Practise,
     CloseRecording,
     SaveExercise,
@@ -39,13 +41,22 @@ pub enum Action {
     ToggleRings,
     ToggleSectors,
     TogglePoints,
+    ToggleRadars,
     ToggleHistory,
     ToggleVectors,
     ReplaceLabels,
+    Undo,
+    Redo,
     Assume,
     Transfer,
-    DeclareHostile,
+    Release,
+    DeclarePending,
     DeclareUnknown,
+    DeclareAssumedFriend,
+    DeclareFriend,
+    DeclareNeutral,
+    DeclareSuspect,
+    DeclareHostile,
     AcknowledgeConflict,
     PlayPause,
     Faster,
@@ -64,9 +75,18 @@ pub enum Action {
 use Action::*;
 
 impl Action {
+    /// One for each identity, in the order of `Identity::ALL`. They have no key: `keymap.txt` gives them one.
+    pub const DECLARE: [Action; 7] = [DeclarePending, DeclareUnknown, DeclareAssumedFriend, DeclareFriend, DeclareNeutral, DeclareSuspect, DeclareHostile];
+
+    /// What it declares, if that is what it does.
+    pub fn declared_identity(self) -> Option<Identity> {
+        Action::DECLARE.iter().position(|&action| action == self).map(|index| Identity::ALL[index])
+    }
+
     pub fn icon(self) -> Option<ImageSource<'static>> {
         Some(match self {
             OpenRecording => icon!("open"),
+            Connect => crate::control::draw::own_icon!("plug"),
             SaveProfile => icon!("save"),
             ZoomIn => icon!("zoom-in"),
             ZoomOut => icon!("zoom-out"),
@@ -74,6 +94,8 @@ impl Action {
             NorthUp => icon!("north"),
             SaveView => icon!("pin"),
             HidePanels => icon!("fullscreen"),
+            Undo => icon!("undo"),
+            Redo => icon!("redo"),
             ToolSelect => icon!("select"),
             ToolMeasure => icon!("measure"),
             ToggleRelief => icon!("peak"),
@@ -88,6 +110,7 @@ impl Action {
 impl ui::keymap::Action for Action {
     const ALL: &'static [Action] = &[
         OpenRecording,
+        Connect,
         Practise,
         CloseRecording,
         SaveExercise,
@@ -120,13 +143,22 @@ impl ui::keymap::Action for Action {
         ToggleRings,
         ToggleSectors,
         TogglePoints,
+        ToggleRadars,
         ToggleHistory,
         ToggleVectors,
         ReplaceLabels,
+        Undo,
+        Redo,
         Assume,
         Transfer,
-        DeclareHostile,
+        Release,
+        DeclarePending,
         DeclareUnknown,
+        DeclareAssumedFriend,
+        DeclareFriend,
+        DeclareNeutral,
+        DeclareSuspect,
+        DeclareHostile,
         AcknowledgeConflict,
         PlayPause,
         Faster,
@@ -145,6 +177,7 @@ impl ui::keymap::Action for Action {
     fn label(self) -> &'static str {
         i18n::translate(match self {
             OpenRecording => "Open Recording…",
+            Connect => "Connect to a Server…",
             Practise => "Practise Without DCS",
             CloseRecording => "Close Recording",
             SaveExercise => "Save the Exercise As…",
@@ -177,13 +210,22 @@ impl ui::keymap::Action for Action {
             ToggleRings => "Range Rings",
             ToggleSectors => "Sectors",
             TogglePoints => "Points and Airways",
+            ToggleRadars => "Radars",
             ToggleHistory => "History",
             ToggleVectors => "Speed Vectors",
             ReplaceLabels => "Put Labels Back",
+            Undo => "Undo",
+            Redo => "Redo",
             Assume => "Assume",
             Transfer => "Transfer",
-            DeclareHostile => "Declare Hostile",
+            Release => "Release",
+            DeclarePending => "Declare Pending",
             DeclareUnknown => "Declare Unknown",
+            DeclareAssumedFriend => "Declare Assumed Friend",
+            DeclareFriend => "Declare Friend",
+            DeclareNeutral => "Declare Neutral",
+            DeclareSuspect => "Declare Suspect",
+            DeclareHostile => "Declare Hostile",
             AcknowledgeConflict => "Acknowledge the Conflict",
             PlayPause => "Play or Pause",
             Faster => "Faster",
@@ -203,6 +245,9 @@ impl ui::keymap::Action for Action {
     fn default_shortcuts() -> Vec<(KeyboardShortcut, Action)> {
         [
             ("Ctrl+O", OpenRecording),
+            ("Ctrl+Z", Undo),
+            ("Ctrl+Y", Redo),
+            ("Ctrl+Shift+Z", Redo),
             ("Ctrl+S", SaveProfile),
             ("Ctrl+Q", Exit),
             ("Plus", ZoomIn),
@@ -242,16 +287,17 @@ impl ui::keymap::Action for Action {
     }
 }
 
-/// The digits of the top row by their place, for the saved views: a French keyboard gives their signs without Shift, and one of them is
-/// a key that egui knows by another name. Text that is typed is not changed.
+/// The digits of the top row by their place, for the saved views: a French keyboard gives their signs without Shift, and some of them are
+/// keys that egui knows by another name. Text that is typed is not changed.
 pub fn read_digits_by_place(events: &mut [Event]) {
     for event in events {
-        // a minus and a plus stay what they are: they zoom
+        // there the 6 has the minus: it is the 6. Elsewhere the minus has a key of its own, and so has the numeric pad: they zoom
+        let is_french_six = matches!(event, Event::Key { key: Key::Minus, physical_key: Some(Key::Num6), .. });
         if let Event::Key { key, physical_key: Some(place), modifiers, .. } = event
             && !modifiers.shift
             && !modifiers.alt
             && (Key::Num0..=Key::Num9).contains(place)
-            && matches!(key, Key::Quote | Key::Exclamationmark | Key::Questionmark | Key::Colon | Key::Semicolon | Key::Slash | Key::Backtick | Key::OpenBracket | Key::CloseBracket)
+            && (is_french_six || matches!(key, Key::Quote | Key::Exclamationmark | Key::Questionmark | Key::Colon | Key::Semicolon | Key::Slash | Key::Backtick | Key::OpenBracket | Key::CloseBracket))
         {
             *key = *place;
         }
@@ -277,6 +323,12 @@ mod tests {
     }
 
     #[test]
+    fn each_identity_has_its_action() {
+        assert_eq!((DeclareHostile.declared_identity(), DeclarePending.declared_identity(), Assume.declared_identity()), (Some(Identity::Hostile), Some(Identity::Pending), None));
+        assert!(Action::default_shortcuts().iter().all(|(_, action)| action.declared_identity().is_none()));
+    }
+
+    #[test]
     fn a_french_keyboard_has_digits_too() {
         let key_after = |key, place, modifiers| {
             let mut events = [Event::Key { key, physical_key: Some(place), pressed: true, repeat: false, modifiers }];
@@ -287,8 +339,10 @@ mod tests {
         use egui::Modifiers;
         assert_eq!(key_after(Key::Quote, Key::Num4, Modifiers::NONE), Key::Num4);
         assert_eq!(key_after(Key::Quote, Key::Num4, Modifiers::COMMAND), Key::Num4);
-        // the 6 has the minus
-        assert_eq!(key_after(Key::Minus, Key::Num6, Modifiers::NONE), Key::Minus);
+        // the 6 has the minus; a minus elsewhere is one, and so is that of the numeric pad
+        assert_eq!([Modifiers::NONE, Modifiers::COMMAND].map(|modifiers| key_after(Key::Minus, Key::Num6, modifiers)), [Key::Num6; 2]);
+        assert_eq!(key_after(Key::Minus, Key::Minus, Modifiers::COMMAND), Key::Minus);
+        assert_eq!(key_after(Key::Plus, Key::Num1, Modifiers::NONE), Key::Plus);
         // the numeric keypad without its digits, and an exclamation mark that was meant
         assert_eq!(key_after(Key::ArrowRight, Key::Num6, Modifiers::NONE), Key::ArrowRight);
         assert_eq!(key_after(Key::Exclamationmark, Key::Num1, Modifiers::SHIFT), Key::Exclamationmark);

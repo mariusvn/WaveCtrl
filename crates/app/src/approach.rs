@@ -16,7 +16,7 @@ use overhead::OverheadTalk;
 use picture::pattern::{self, Leg, Shape};
 use picture::{Contact, Subject};
 use scope::Canvas;
-use talkdown::{Inbound, Path, Talkdown, Wind};
+use talkdown::{Inbound, Path, Phraseology, Talkdown, Wind};
 use ui::panels::Dock;
 
 /// After a longer step the recording was jumped in: what was followed until then says nothing any more.
@@ -47,11 +47,12 @@ struct Settings {
     spacing_nm: f64,
     follows: Follows,
     range_nm: f64,
+    phraseology: Phraseology,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { airfield: None, glide_path_deg: None, decision_altitude_ft: None, glide_limit_deg: 0.5, course_limit_deg: 2.5, spacing_nm: 5.0, follows: Follows::Selected, range_nm: radar::FIRST_RANGE_NM }
+        Settings { airfield: None, glide_path_deg: None, decision_altitude_ft: None, glide_limit_deg: 0.5, course_limit_deg: 2.5, spacing_nm: 5.0, follows: Follows::Selected, range_nm: radar::FIRST_RANGE_NM, phraseology: Phraseology::American }
     }
 }
 
@@ -103,12 +104,27 @@ pub struct State {
 }
 
 impl State {
+    /// Another recording: what was typed for its runways, said and followed goes; how one works stays.
+    pub fn forget(&mut self) {
+        let former = std::mem::take(self).settings;
+        let Settings { glide_limit_deg, course_limit_deg, spacing_nm, follows, range_nm, phraseology, .. } = former;
+        self.settings = Settings { glide_limit_deg, course_limit_deg, spacing_nm, follows, range_nm, phraseology, ..Settings::default() };
+    }
+
+    /// Everything that is attached to a flight, for when its name changes (`work::names`).
+    pub fn subjects_mut(&mut self) -> impl Iterator<Item = &mut Subject> {
+        self.sequence.iter_mut().map(|inbound| &mut inbound.subject).chain(self.trails.iter_mut().map(|trail| &mut trail.subject)).chain(&mut self.talked_down)
+    }
+
     fn followed(&self) -> Option<&Inbound> {
         self.sequence.get(self.followed?)
     }
 
     /// Miles of final wanted between that flight of the sequence and the one before it.
     fn wanted_nm(&self, index: usize) -> f64 {
+        if talkdown::is_led(&self.sequence, index) {
+            return 0.0;
+        }
         let is_by_overhead = |index: Option<usize>| index.and_then(|index| self.sequence.get(index)).is_some_and(|inbound| inbound.place.is_some());
         if is_by_overhead(Some(index)) || is_by_overhead(index.checked_sub(1)) { self.settings.spacing_nm.min(overhead::SPACING_NM) } else { self.settings.spacing_nm }
     }
@@ -125,6 +141,7 @@ impl State {
             course_limit_deg: self.settings.course_limit_deg,
             missed_approach_ft: talkdown::missed_approach_ft(&app.chart, airfield),
             wind: weather.map(|weather| Wind { from_deg: weather.wind_from_deg as f64, speed_kt: weather.wind_kt as f64 }),
+            phraseology: self.settings.phraseology,
             ..published
         })
     }
@@ -166,7 +183,12 @@ impl State {
         // the pilot that was being talked to is not left when the radars lose him
         let lost = || self.sequence.iter().position(|inbound| inbound.is_lost() && self.talked_down.as_ref() == Some(&inbound.subject));
         let first = || self.sequence.iter().position(|inbound| inbound.fix.is_some() || inbound.leg_in_pattern().is_some());
-        self.followed = chosen.or_else(lost).or_else(first);
+        // one talks to the leader of a flight
+        let leader_of = |index: usize| match &self.sequence[index].companion {
+            Some(companion) if talkdown::is_led(&self.sequence, index) => self.sequence.iter().position(|inbound| inbound.subject == companion.leader).unwrap_or(index),
+            _ => index,
+        };
+        self.followed = chosen.or_else(lost).or_else(first).map(leader_of);
         self.talk(&path);
     }
 
@@ -258,14 +280,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     update(app);
     crate::bars::tool_palette(app, ui);
     if !app.panels_hidden {
-        docks_where(app, ui, |dock| dock != Dock::Bottom);
+        // the columns go down to the status bar, and the band stops above the command line
+        crate::panels::docks_where(app, ui, "Approach", |dock| dock != Dock::Bottom);
     }
     crate::work::command_line(app, ui);
     if !app.panels_hidden {
-        docks_where(app, ui, |dock| dock == Dock::Bottom);
+        crate::panels::docks_where(app, ui, "Approach", |dock| dock == Dock::Bottom);
     }
     let rect = ui.available_rect_before_wrap();
     let response = ui.allocate_rect(rect, Sense::click());
+    if app.chart.airfields.is_empty() {
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, radar::GROUND);
+        painter.text(rect.center(), egui::Align2::CENTER_CENTER, tr!("This map has no airfield: there is no approach to guide"), radar::text(13.0), radar::AXIS_TEXT);
+        return;
+    }
     // the pattern and the final are not the same picture: that of the flight that is talked to
     if app.approach.followed().is_some_and(|inbound| inbound.place.is_some()) {
         circuit::show(app, ui, &response);
@@ -297,6 +326,16 @@ pub fn draw_pattern(app: &App, canvas: &mut Canvas) {
     }
 }
 
+/// "COLT21, second aircraft": that one has no name of its own.
+fn name_text(inbound: &Inbound) -> String {
+    let Some(companion) = &inbound.companion else { return inbound.name.clone() };
+    match companion.number {
+        2 => tr!("{callsign}, second aircraft", callsign = companion.callsign),
+        3 => tr!("{callsign}, third aircraft", callsign = companion.callsign),
+        number => tr!("{callsign}, aircraft {number}", callsign = companion.callsign, number = number),
+    }
+}
+
 /// In the interface; the words said to pilots are in `overhead`.
 fn leg_text(leg: Leg) -> &'static str {
     match leg {
@@ -306,21 +345,6 @@ fn leg_text(leg: Leg) -> &'static str {
         Leg::Downwind => tr!("Downwind"),
         Leg::Base => tr!("Base"),
         Leg::Final | Leg::Landed => tr!("On final"),
-    }
-}
-
-/// Casing draws the columns and the bottom band at once. Here the columns go down to the status bar and the band stops above the
-/// command line: each part is drawn while the panels of the other one count as closed.
-fn docks_where(app: &mut App, ui: &mut Ui, is_drawn: impl Fn(Dock) -> bool) {
-    let panels = app.panels();
-    let set_aside: Vec<usize> = (0..Panel::ALL.len()).filter(|&panel| panels.state(panel).open && !is_drawn(panels.state(panel).dock)).collect();
-    for &panel in &set_aside {
-        panels.state_mut(panel).open = false;
-    }
-    ui::panels::docks(app, ui, "Approach");
-    let panels = app.panels();
-    for panel in set_aside {
-        panels.state_mut(panel).open = true;
     }
 }
 
@@ -349,7 +373,7 @@ pub fn panel_note(app: &App, panel: Panel) -> String {
         return String::new();
     }
     match panel {
-        Panel::SayNow => state.followed().map(|inbound| inbound.name.clone()).unwrap_or_default(),
+        Panel::SayNow => state.followed().map(name_text).unwrap_or_default(),
         Panel::Sequence => runway_name(app, state.airfield),
         Panel::Spacing => tr!("{runway}, {distance} NM between aircraft", runway = runway_name(app, state.airfield), distance = short_decimal(state.settings.spacing_nm)),
         _ => String::new(),

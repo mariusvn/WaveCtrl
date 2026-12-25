@@ -14,7 +14,11 @@ mod sites;
 mod tracker;
 
 pub use detection::{Answer, Antenna, DetectionMode, Detector, Look, OurModel};
-pub use model::{Echo, RadarModel, Reason, echo_of, radar_model};
+pub use model::{Echo, RadarModel, Reason, TABLES, echo_of, radar_model};
 pub use replay::{Hidden, Replay};
 pub use sight::{Cover, ProfilePoint, Ridge, Sight, coverage, echo_heights_m, lowest_visible, sight_profile};
 pub use sites::{antenna_at, stations};
+
+/// Add one when a change of the code may give a track another number, for the same recording, terrain, radars and `TABLES`: orders kept
+/// about numbered tracks would then name other aircraft.
+pub const DETECTION_VERSION: u32 = 1;

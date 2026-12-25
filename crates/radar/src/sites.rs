@@ -23,14 +23,17 @@ pub fn stations(recording: &Recording, airfield_radars: &[AirfieldRadar], side: 
     let mut carried: Vec<(&RadarModel, &Object)> = carriers.filter_map(|object| Some((radar_model(&object.kind)?, object))).collect();
     // stable: they stay in the order of the recording otherwise
     carried.sort_by_key(|(model, _)| model.is_airborne);
-    let carried = carried.into_iter().map(|(model, object)| Station {
+    declared.chain(carried.into_iter().map(|(model, object)| station_on(object, model, side))).collect()
+}
+
+pub(crate) fn station_on(carrier: &Object, model: &RadarModel, side: Side) -> Station {
+    Station {
         // the callsign of one's own radar aircraft is known; a radar without a name is called by its kind
-        name: if object.pilot.is_empty() { model.shown_as.clone() } else { object.pilot.clone() },
-        kind: object.kind.clone(),
-        mount: Mount::Object { id: object.id, mast_m: model.mast_m },
+        name: if carrier.pilot.is_empty() { model.shown_as.clone() } else { carrier.pilot.clone() },
+        kind: carrier.kind.clone(),
+        mount: Mount::Object { id: carrier.id, mast_m: model.mast_m },
         side,
-    });
-    declared.chain(carried).collect()
+    }
 }
 
 /// The antenna of a station at a moment; none when it is not there yet, or not any more.
