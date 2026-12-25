@@ -1,7 +1,7 @@
 //! Aircraft on the scope: history, speed vectors, conflicts, leaders, symbols and labels, in that order.
 
 use crate::canvas::Canvas;
-use crate::label::layout::{Layout, Priority, Request, Shape, grown, part_inside, usual_offset};
+use crate::label::layout::{Ground, Layout, Priority, Request, Shape, grown, part_inside, usual_offset};
 use crate::label::{ClickActions, Composed, FieldKind, Ink, LabelContext, LabelKind, LabelProfile, LabelSize, Look, compose_lines, is_about};
 use crate::{Theme, View, map};
 use egui::{Color32, Pos2, Rect, Stroke, Vec2, vec2};
@@ -37,6 +37,8 @@ pub struct Scene<'a> {
     pub speaking: Option<&'a Subject>,
     /// Panels that float over the scope: labels stay clear of them.
     pub obstacles: &'a [Rect],
+    /// `map::quiet_areas`: a label that chooses a place leaves them free when it can.
+    pub quiet_areas: &'a [Rect],
     pub variation_deg: f64,
     pub bullseye: Option<Flat>,
     pub chart: &'a Chart,
@@ -376,10 +378,11 @@ impl Traffic {
                 is_held: self.hovered == Some(index),
             });
         }
+        let ground = Ground { bounds: scene.view.rect, obstacles: scene.obstacles, quiet_areas: scene.quiet_areas };
         if std::mem::take(&mut self.must_settle) {
-            self.layout.settle(&self.requests, scene.obstacles, scene.view.rect);
+            self.layout.settle(&self.requests, &ground);
         } else {
-            self.layout.arrange(&self.requests, scene.obstacles, scene.view.rect, scene.delta_s);
+            self.layout.arrange(&self.requests, &ground, scene.delta_s);
         }
         if let Some(contact) = self.hovered.and_then(|hovered| self.flights[hovered].contact).map(|index| &scene.contacts[index]) {
             let style = scene.profile.style(LabelKind::of(contact));
@@ -496,6 +499,7 @@ mod tests {
         chart: Chart,
         conflicts: Vec<Conflict>,
         hovered: Option<Subject>,
+        quiet_areas: Vec<Rect>,
         contacts: Vec<Contact>,
     }
 
@@ -515,6 +519,7 @@ mod tests {
                 hovered: self.hovered.as_ref(),
                 speaking: None,
                 obstacles: &[],
+                quiet_areas: &self.quiet_areas,
                 variation_deg: 0.0,
                 bullseye: None,
                 chart: &self.chart,
@@ -577,7 +582,9 @@ mod tests {
     /// Plays `minutes` one second at a time and returns the points moved by a label in a minute, on average, and the longest move.
     fn play(count: usize, size: Vec2, minutes: f64) -> (f32, f32) {
         let view = View { rect: Rect::from_min_size(Pos2::ZERO, size), ..View::default() };
-        let mut radar = Radar { contacts: crowd(count, &view), view, ..Radar::default() };
+        // the names of a map, everywhere
+        let name = |i: usize| Rect::from_min_size(Pos2::new((i % 6) as f32 / 6.0 * size.x + 30.0, (i / 6) as f32 / 6.0 * size.y + 40.0), vec2(55.0, 14.0));
+        let mut radar = Radar { contacts: crowd(count, &view), quiet_areas: (0..36).map(name).collect(), view, ..Radar::default() };
         let mut traffic = Traffic::default();
         traffic.settle();
         radar.draw(&mut traffic, 1.0);

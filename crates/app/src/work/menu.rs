@@ -151,9 +151,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     };
     let name = contact.name();
     let height = ROW_HEIGHT * (rows.len() as f32).min(VISIBLE_ROWS) + ROW_HEIGHT + 2.0;
-    // beside the click, never outside the window
+    // beside the label, or it could not be read; never outside the window
     let window = ctx.content_rect();
-    let left = if menu.at.x + 8.0 + WIDTH > window.right() { menu.at.x - 8.0 - WIDTH } else { menu.at.x + 8.0 };
+    let label = app.traffic.label_rect(&menu.subject).filter(|label| label.expand(4.0).contains(menu.at)).unwrap_or(Rect::from_min_size(menu.at, Vec2::ZERO));
+    let left = if label.left() - 6.0 - WIDTH > window.left() + 40.0 { label.left() - 6.0 - WIDTH } else { label.right() + 6.0 };
     let top = (menu.at.y - height / 2.0).clamp(window.top() + 80.0, (window.bottom() - 60.0 - height).max(window.top() + 80.0));
     let mut chosen = None;
     let area = egui::Area::new(egui::Id::new("clearance-menu")).order(egui::Order::Foreground).fixed_pos(egui::pos2(left, top)).show(ctx, |ui| {

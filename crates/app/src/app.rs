@@ -36,6 +36,8 @@ pub struct App {
     /// `view` is placed on the position at the first frame, once the size of the scope is known.
     pub is_view_placed: bool,
     pub traffic: Traffic,
+    /// Of the picture that was last drawn.
+    pub drawn_time_s: f64,
     pub theme: Theme,
     /// Label profile in use.
     pub profile: LabelProfile,
@@ -97,6 +99,7 @@ impl App {
             view: View::default(),
             is_view_placed: false,
             traffic: Traffic::default(),
+            drawn_time_s: 0.0,
             theme: Theme::night(),
             profile: LabelProfile::night(),
             layers: Layers::default(),

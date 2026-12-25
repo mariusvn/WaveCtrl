@@ -44,6 +44,16 @@ pub struct Request {
     pub is_held: bool,
 }
 
+/// Where labels may go, in window points.
+#[derive(Clone, Copy, Debug)]
+pub struct Ground<'a> {
+    pub bounds: Rect,
+    /// Never covered.
+    pub obstacles: &'a [Rect],
+    /// Better left free. Only a label that looks for a place anyway takes them into account: none leaves because of them.
+    pub quiet_areas: &'a [Rect],
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Shape {
     #[default]
@@ -138,12 +148,17 @@ const ROOM_TO_COME_BACK: f32 = 8.0;
 // costs, in points of leader
 const COST_OF_MOVING: f32 = 10.0;
 const COST_PER_POINT_MOVED: f32 = 0.5;
-const COST_OF_SYMBOL: f32 = 150.0;
+/// More than all the rest of an ordinary place together: a limit of this cost means "without covering an aircraft".
+const COST_OF_SYMBOL: f32 = 190.0;
 const COST_OF_LINE: f32 = 30.0;
 const COST_PER_POINT_OF_LINE: f32 = 0.3;
 const COST_OF_PUSHING: f32 = 30.0;
 const COST_OF_LEADER_ACROSS_LABEL: f32 = 50.0;
 const COST_OUTSIDE: f32 = 40.0;
+/// Names of the map: covering one is worth less than any fault with the traffic, and several hardly more.
+const COST_OF_QUIET_AREA: f32 = 25.0;
+const COST_OF_ONE_MORE_QUIET_AREA: f32 = 5.0;
+const HIGHEST_COST_OF_QUIET_AREAS: f32 = 40.0;
 /// A label that costs less stays without looking for better.
 const BEARABLE_COST: f32 = 16.0;
 /// What a better place must save.
@@ -177,6 +192,8 @@ struct Surroundings {
     is_settled: Vec<bool>,
     lines: Grid,
     segments: Vec<Segment>,
+    quiet: Grid,
+    quiet_areas: Vec<Rect>,
 }
 
 /// Places of all labels. Its results depend on nothing but its calls.
@@ -193,6 +210,9 @@ pub struct Layout {
     /// Frames since something changed.
     calm_frames: usize,
     is_gliding: bool,
+    is_settling: bool,
+    /// While it searches for a label that starts afresh: how far it goes costs nothing.
+    is_moving_free: bool,
 }
 
 impl Layout {
@@ -243,27 +263,29 @@ impl Layout {
         self.order.iter().rev().map(move |&index| &self.previous[index])
     }
 
-    /// Finds a place for every label of `requests` in `bounds`. `delta_s` is real time.
-    pub fn arrange(&mut self, requests: &[Request], obstacles: &[Rect], bounds: Rect, delta_s: f32) {
-        let is_unchanged = self.previous == requests && self.around.obstacles == obstacles && self.around.bounds == Some(bounds);
+    /// Finds a place for every label of `requests`. `delta_s` is real time.
+    pub fn arrange(&mut self, requests: &[Request], ground: &Ground, delta_s: f32) {
+        let is_unchanged = self.previous == requests && self.around.obstacles == ground.obstacles && self.around.bounds == Some(ground.bounds);
         self.calm_frames = if is_unchanged { self.calm_frames.saturating_add(1) } else { 0 };
         // nobody has anything left to look for
         if self.calm_frames <= TURNS {
-            self.place_all(requests, obstacles, bounds, delta_s, false);
+            self.place_all(requests, ground, delta_s);
             self.previous.clear();
             self.previous.extend_from_slice(requests);
         }
         self.glide(requests, delta_s);
     }
 
-    /// As `arrange`, and at once as if time had passed: for a picture, or a jump to another moment.
-    pub fn settle(&mut self, requests: &[Request], obstacles: &[Rect], bounds: Rect) {
+    /// As `arrange`, and at once as if time had passed: for a picture, or a jump to another moment. Labels also leave the quiet areas.
+    pub fn settle(&mut self, requests: &[Request], ground: &Ground) {
+        self.is_settling = true;
         // labels push one another: three passes are usual with 500 of them
         for _ in 0..8 {
-            if !self.place_all(requests, obstacles, bounds, REST_AFTER_MOVE_S, true) {
+            if !self.place_all(requests, ground, REST_AFTER_MOVE_S) {
                 break;
             }
         }
+        self.is_settling = false;
         self.previous.clear();
         self.previous.extend_from_slice(requests);
         self.calm_frames = TURNS;
@@ -286,7 +308,7 @@ impl Layout {
     }
 
     /// Returns whether a label moved or changed its shape.
-    fn place_all(&mut self, requests: &[Request], obstacles: &[Rect], bounds: Rect, delta_s: f32, is_settling: bool) -> bool {
+    fn place_all(&mut self, requests: &[Request], ground: &Ground, delta_s: f32) -> bool {
         self.frame = self.frame.wrapping_add(1);
         for request in requests {
             let place = &mut self.places[request.place];
@@ -305,12 +327,12 @@ impl Layout {
             let request = &requests[index];
             (!(places[request.place].moved_by_hand || request.is_held), request.priority, request.place)
         });
-        self.around.look(requests, places, obstacles, bounds);
+        self.around.look(requests, places, ground);
         let mut has_changed = false;
         for turn in 0..self.order.len() {
             let index = self.order[turn];
             let request = &requests[index];
-            let is_its_turn = is_settling || (request.place + self.frame).is_multiple_of(TURNS);
+            let is_its_turn = self.is_settling || (request.place + self.frame).is_multiple_of(TURNS);
             let before = self.places[request.place];
             self.place_one(index, request, is_its_turn);
             let place = &self.places[request.place];
@@ -355,12 +377,16 @@ impl Layout {
                     self.places[request.place].take_shape(Shape::Whole, request.size, offset);
                     return;
                 }
-                let cost = covered + cost_of_place(place.offset, place.size).unwrap_or(LONGEST_LEADER);
+                let quiet = if self.is_settling { self.around.cost_of_quiet_areas(place.settled_rect(request.symbol)) } else { 0.0 };
+                let cost = covered + quiet + cost_of_place(place.offset, place.size).unwrap_or(LONGEST_LEADER);
                 let may_move = place.since_move_s >= REST_AFTER_MOVE_S || covered >= COST_OF_SYMBOL;
                 if cost <= BEARABLE_COST || !may_move {
                     return;
                 }
-                if let Some(offset) = self.search(index, request, place.size, GAP, cost - WORTH_MOVING) {
+                self.is_moving_free = quiet > 0.0;
+                let better = self.search(index, request, place.size, GAP, cost - WORTH_MOVING);
+                self.is_moving_free = false;
+                if let Some(offset) = better {
                     self.places[request.place].move_to(offset);
                 } else if covered >= COST_OF_SYMBOL
                     && place.shape == Shape::Whole
@@ -452,11 +478,12 @@ impl Layout {
     fn gather_candidates(&mut self, index: usize, request: &Request, size: Vec2) {
         let place = self.places[request.place];
         let current = place.is_placed.then(|| grown(place.offset, place.size, size, false));
+        let is_moving_free = self.is_moving_free;
         self.candidates.clear();
         let candidates = &mut self.candidates;
         let mut propose = |offset: Vec2| {
             let moving = match current {
-                Some(current) if (offset - current).length_sq() > 0.25 => COST_OF_MOVING + COST_PER_POINT_MOVED * (offset - current).length(),
+                Some(current) if !is_moving_free && (offset - current).length_sq() > 0.25 => COST_OF_MOVING + COST_PER_POINT_MOVED * (offset - current).length(),
                 _ => 0.0,
             };
             if let Some(cost) = cost_of_place(offset, size) {
@@ -516,10 +543,17 @@ fn cost_of_place(offset: Vec2, size: Vec2) -> Option<f32> {
 }
 
 impl Surroundings {
-    fn look(&mut self, requests: &[Request], places: &[Place], obstacles: &[Rect], bounds: Rect) {
+    fn look(&mut self, requests: &[Request], places: &[Place], ground: &Ground) {
+        let bounds = ground.bounds;
         self.bounds = Some(bounds);
         self.obstacles.clear();
-        self.obstacles.extend_from_slice(obstacles);
+        self.obstacles.extend_from_slice(ground.obstacles);
+        self.quiet_areas.clear();
+        self.quiet_areas.extend_from_slice(ground.quiet_areas);
+        self.quiet.clear(bounds);
+        for (index, area) in ground.quiet_areas.iter().enumerate() {
+            self.quiet.insert(*area, index);
+        }
         self.symbol_of.clear();
         self.symbol_of.extend(requests.iter().map(|request| request.symbol));
         self.priority_of.clear();
@@ -623,6 +657,9 @@ impl Surroundings {
             }
             cost < limit
         });
+        if !is_there && cost < limit {
+            cost += self.cost_of_quiet_areas(rect);
+        }
         let leader_end = rect.clamp(symbol);
         if cost < limit && symbol.distance(leader_end) > USUAL_LEADER {
             self.labels.each(Rect::from_two_pos(symbol, leader_end), |other| {
@@ -634,6 +671,18 @@ impl Surroundings {
             });
         }
         (cost < limit).then_some(cost)
+    }
+
+    fn cost_of_quiet_areas(&mut self, rect: Rect) -> f32 {
+        let mut covered = 0;
+        self.quiet.each(rect, |area| {
+            covered += usize::from(overlaps(self.quiet_areas[area], rect));
+            true
+        });
+        match covered {
+            0 => 0.0,
+            _ => (COST_OF_QUIET_AREA + COST_OF_ONE_MORE_QUIET_AREA * (covered - 1) as f32).min(HIGHEST_COST_OF_QUIET_AREAS),
+        }
     }
 
     /// Rectangles that make `rect` a bad place for the label `index`.
@@ -696,6 +745,7 @@ mod tests {
     use super::*;
 
     const BOUNDS: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1244.0, y: 834.0 } };
+    const FREE: Ground = Ground { bounds: BOUNDS, obstacles: &[], quiet_areas: &[] };
     const FRAME_S: f32 = 1.0 / 60.0;
 
     fn request(layout: &mut Layout, symbol: [f32; 2], priority: Priority) -> Request {
@@ -711,7 +761,7 @@ mod tests {
         let mut layout = Layout::default();
         let mut requests = [request(&mut layout, [600.0, 400.0], Priority::Other)];
         for _ in 0..50 {
-            layout.arrange(&requests, &[], BOUNDS, FRAME_S);
+            layout.arrange(&requests, &FREE, FRAME_S);
             assert_eq!(layout.place(0).offset, usual_offset(requests[0].size));
             requests[0].symbol.x += 3.0;
         }
@@ -722,7 +772,7 @@ mod tests {
         let mut layout = Layout::default();
         let mut requests = [request(&mut layout, [600.0, 400.0], Priority::Other), request(&mut layout, [900.0, 400.0], Priority::Assumed)];
         for _ in 0..300 {
-            layout.arrange(&requests, &[], BOUNDS, FRAME_S);
+            layout.arrange(&requests, &FREE, FRAME_S);
             assert_eq!(layout.place(1).offset, usual_offset(requests[1].size));
             assert!(!overlaps(rect(&layout, &requests[0]).expand(-TOLERANCE), rect(&layout, &requests[1])));
             requests[1].symbol.x -= 1.5;
@@ -734,28 +784,53 @@ mod tests {
     fn an_obstacle_or_a_label_moved_by_hand_is_avoided() {
         let mut layout = Layout::default();
         let requests = [request(&mut layout, [600.0, 400.0], Priority::Conflict), request(&mut layout, [640.0, 500.0], Priority::Other)];
-        layout.settle(&requests, &[], BOUNDS);
+        layout.settle(&requests, &FREE);
         layout.drag(1, rect(&layout, &requests[0]).min - rect(&layout, &requests[1]).min);
-        layout.settle(&requests, &[], BOUNDS);
+        layout.settle(&requests, &FREE);
         let by_hand = rect(&layout, &requests[1]);
         assert!(layout.place(1).moved_by_hand && !overlaps(rect(&layout, &requests[0]), by_hand));
         let panel = rect(&layout, &requests[0]).translate(vec2(5.0, 5.0));
-        layout.settle(&requests, &[panel], BOUNDS);
+        layout.settle(&requests, &Ground { obstacles: &[panel], ..FREE });
         assert!(!overlaps(rect(&layout, &requests[0]), panel) && rect(&layout, &requests[1]) == by_hand);
+    }
+
+    #[test]
+    fn names_of_the_map_are_left_free_but_nobody_leaves_because_of_them() {
+        let mut layout = Layout::default();
+        let mut requests = vec![request(&mut layout, [600.0, 400.0], Priority::Other)];
+        layout.arrange(&requests, &FREE, FRAME_S);
+        let first = rect(&layout, &requests[0]);
+        let name = [Rect::from_min_size(first.min + vec2(20.0, 10.0), vec2(40.0, 12.0))];
+        let ground = Ground { quiet_areas: &name, ..FREE };
+        for _ in 0..200 {
+            layout.arrange(&requests, &ground, FRAME_S);
+        }
+        assert_eq!(rect(&layout, &requests[0]), first);
+        // a fresh look finds a place as near
+        layout.settle(&requests, &ground);
+        let free = rect(&layout, &requests[0]);
+        assert!(!overlaps(free, name[0]) && layout.place(0).offset == vec2(SIDE_GAP, RISE));
+        // when traffic takes that one, a name is covered rather than an aircraft
+        requests.push(request(&mut layout, [free.center().x, free.center().y], Priority::Conflict));
+        let everywhere: Vec<Rect> = (0..60).map(|i| Rect::from_min_size(Pos2::new(400.0 + (i % 6) as f32 * 70.0, 250.0 + (i / 6) as f32 * 30.0), vec2(60.0, 14.0))).collect();
+        layout.settle(&requests, &Ground { quiet_areas: &everywhere, ..FREE });
+        let [one, other] = [rect(&layout, &requests[0]), rect(&layout, &requests[1])];
+        assert!(!overlaps(one, other) && !one.contains(requests[1].symbol) && !other.contains(requests[0].symbol));
+        assert_eq!(layout.place(0).shape, Shape::Whole);
     }
 
     #[test]
     fn without_room_the_least_important_shrink_and_come_back_later() {
         let mut layout = Layout::default();
         let mut requests: Vec<Request> = (0..40).map(|i| request(&mut layout, [600.0 + (i % 8) as f32 * 14.0, 400.0 + (i / 8) as f32 * 14.0], if i < 4 { Priority::Assumed } else { Priority::Other })).collect();
-        layout.settle(&requests, &[], BOUNDS);
+        layout.settle(&requests, &FREE);
         let shapes = |layout: &Layout| -> Vec<Shape> { (0..40).map(|place| layout.place(place).shape).collect() };
         assert!(shapes(&layout)[..4].iter().all(|shape| *shape == Shape::Whole) && shapes(&layout).contains(&Shape::Hidden));
         // they part
         for (i, request) in requests.iter_mut().enumerate() {
             request.symbol = Pos2::new(80.0 + (i % 8) as f32 * 145.0, 120.0 + (i / 8) as f32 * 150.0);
         }
-        layout.settle(&requests, &[], BOUNDS);
+        layout.settle(&requests, &FREE);
         assert!(shapes(&layout).iter().all(|shape| *shape == Shape::Whole));
     }
 
@@ -763,14 +838,15 @@ mod tests {
     fn it_glides_then_nothing_moves_any_more() {
         let mut layout = Layout::default();
         let requests = [request(&mut layout, [600.0, 400.0], Priority::Other)];
-        layout.settle(&requests, &[], BOUNDS);
+        layout.settle(&requests, &FREE);
         assert!(!layout.is_moving());
         let panel = [rect(&layout, &requests[0])];
-        layout.arrange(&requests, &panel, BOUNDS, FRAME_S);
+        let ground = Ground { obstacles: &panel, ..FREE };
+        layout.arrange(&requests, &ground, FRAME_S);
         let place = layout.place(0);
         assert!(layout.is_moving() && place.drawn_offset != place.offset);
         for _ in 0..12 {
-            layout.arrange(&requests, &panel, BOUNDS, FRAME_S);
+            layout.arrange(&requests, &ground, FRAME_S);
         }
         assert!(!layout.is_moving() && layout.place(0).drawn_offset == layout.place(0).offset);
     }

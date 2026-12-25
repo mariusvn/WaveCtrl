@@ -23,15 +23,22 @@ pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: imp
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
     place(app, rect);
     let click = follow_mouse(app, ui, &response);
+    app.obstacles.extend(crate::work::measure_rects(app));
     let mut canvas = Canvas::new();
     scope::map::draw(&mut canvas, &app.view, &app.theme, &app.chart, &app.map_shapes, &app.layers, app.own_sector());
+    let mut quiet_areas = Vec::new();
+    scope::map::quiet_areas(&mut quiet_areas, &app.view, &app.chart, &app.map_shapes, &app.layers, app.own_sector());
     under(app, &mut canvas);
     // taken out while it reads the rest of the app
     let mut traffic = std::mem::take(&mut app.traffic);
-    if app.is_automated() {
-        traffic.settle();
-    }
     if let Some(session) = &app.session {
+        // after a jump nothing is where it was: labels take their best places at once
+        let time_s = session.time_s();
+        let fastest_step_s = 2.0 * session.moment.speed as f64;
+        if app.is_automated() || !(0.0..=fastest_step_s).contains(&(time_s - app.drawn_time_s)) {
+            traffic.settle();
+        }
+        app.drawn_time_s = time_s;
         traffic.draw(
             &mut canvas,
             &Scene {
@@ -46,6 +53,7 @@ pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: imp
                 hovered: app.hovered.as_ref(),
                 speaking: app.control.speaking(session),
                 obstacles: &app.obstacles,
+                quiet_areas: &quiet_areas,
                 variation_deg: app.chart.variation_deg,
                 bullseye: app.chart.bullseye,
                 chart: &app.chart,

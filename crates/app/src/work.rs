@@ -7,11 +7,12 @@ pub mod speech;
 use crate::action::Action;
 use crate::app::App;
 use crate::scope_area::Click;
-use egui::{Align2, Pos2, Ui};
+use egui::{Align2, Pos2, Rect, Ui};
 use i18n::tr;
 use picture::geometry::{self, METRES_PER_NM};
 use picture::{ControlState, Flat, Order, Subject};
 use scope::Canvas;
+use scope::canvas::text_width;
 use scope::label::{ClickAction, FieldKind};
 pub use command_line::command_line;
 pub use menu::{Menu, MenuKind};
@@ -102,29 +103,61 @@ pub fn duration_text(seconds: f64) -> String {
     }
 }
 
+/// Where the text of a measure begins, and its lines.
+struct MeasureText {
+    ends: [Pos2; 2],
+    at: Pos2,
+    lines: Vec<String>,
+}
+
+impl MeasureText {
+    fn rect(&self, size: f32) -> Rect {
+        let width = self.lines.iter().map(|line| text_width(line, size)).fold(0.0, f32::max);
+        Rect::from_min_size(self.at - egui::vec2(0.0, size), egui::vec2(width, MEASURE_LINE * self.lines.len() as f32 + 2.0))
+    }
+}
+
+const MEASURE_LINE: f32 = 14.0;
+
+fn measure_texts(app: &App) -> Vec<MeasureText> {
+    let Some(session) = &app.session else { return Vec::new() };
+    let of_measure = |ends: &[End; 2]| {
+        let (from, to) = (position_of(app, &ends[0])?, position_of(app, &ends[1])?);
+        let (from_screen, to_screen) = (app.view.to_screen(from), app.view.to_screen(to));
+        // beside the middle of the line, on the side where it does not cross it
+        let is_descending = (to_screen.y - from_screen.y) * (to_screen.x - from_screen.x) > 0.0;
+        let at = from_screen.lerp(to_screen, 0.5) + egui::vec2(8.0, if is_descending { -6.0 } else { 14.0 });
+        let mut lines = vec![geometry::bearing_and_range_text(from, to, app.chart.variation_deg)];
+        // how long the first flight needs to be there
+        if let (End::Flight(subject), End::Place(_)) = (&ends[0], &ends[1])
+            && let Some(contact) = session.contact(subject).filter(|contact| contact.track.has_velocity && contact.track.speed_kt() > 30.0)
+        {
+            lines.push(duration_text(geometry::distance_nm(from, to) / contact.track.speed_kt() * 3600.0));
+        }
+        Some(MeasureText { ends: [from_screen, to_screen], at, lines })
+    };
+    app.work.measures.iter().filter_map(of_measure).collect()
+}
+
+/// Labels leave them free.
+pub fn measure_rects(app: &App) -> Vec<Rect> {
+    measure_texts(app).iter().map(|text| text.rect(app.theme.label_size - 0.5)).collect()
+}
+
 /// Measures and circles, above the traffic.
 pub fn draw_tools(app: &App, canvas: &mut Canvas) {
     let Some(session) = &app.session else { return };
     let (theme, view) = (&app.theme, &app.view);
     let size = theme.label_size - 0.5;
-    for ends in &app.work.measures {
-        let (Some(from), Some(to)) = (position_of(app, &ends[0]), position_of(app, &ends[1])) else { continue };
-        let (from_screen, to_screen) = (view.to_screen(from), view.to_screen(to));
-        canvas.line(from_screen, to_screen, 1.2, theme.caution);
-        for (end, place) in ends.iter().zip([from_screen, to_screen]) {
+    for (measure, ends) in measure_texts(app).iter().zip(&app.work.measures) {
+        canvas.line(measure.ends[0], measure.ends[1], 1.2, theme.caution);
+        for (end, place) in ends.iter().zip(measure.ends) {
             if matches!(end, End::Place(_)) {
                 canvas.disc(place, 2.0, theme.caution);
             }
         }
-        // beside the middle of the line, on the side where it does not cross it
-        let middle = from_screen.lerp(to_screen, 0.5) + egui::vec2(8.0, if (to_screen.y - from_screen.y) * (to_screen.x - from_screen.x) > 0.0 { -6.0 } else { 14.0 });
-        canvas.text(middle, &geometry::bearing_and_range_text(from, to, app.chart.variation_deg), size, false, theme.caution);
-        // how long the first flight needs to be there
-        if let End::Flight(subject) = &ends[0]
-            && let Some(contact) = session.contact(subject).filter(|contact| contact.track.has_velocity && contact.track.speed_kt() > 30.0)
-        {
-            let seconds = geometry::distance_nm(from, to) / contact.track.speed_kt() * 3600.0;
-            canvas.text(middle + egui::vec2(0.0, 14.0), &duration_text(seconds), size, false, theme.caution);
+        for (i, line) in measure.lines.iter().enumerate() {
+            canvas.text(measure.at + egui::vec2(0.0, i as f32 * MEASURE_LINE), line, size, false, theme.caution);
         }
     }
     for subject in &app.work.circles {
@@ -161,6 +194,12 @@ fn closest_point(one: &picture::Track, other: &picture::Track) -> ([f64; 2], [Fl
 
 /// What the mouse asked on the scope, and the menu that is open. Call it after the scope is drawn.
 pub fn follow(app: &mut App, ui: &mut Ui, response: &egui::Response, click: Option<Click>) {
+    // a measure to a flight that the radars lost ends with it
+    if app.session.is_some() {
+        let mut measures = std::mem::take(&mut app.work.measures);
+        measures.retain(|ends| ends.iter().all(|end| position_of(app, end).is_some()));
+        app.work.measures = measures;
+    }
     match app.work.tool {
         Tool::Select => {}
         Tool::Measure => measure(app, ui, response),

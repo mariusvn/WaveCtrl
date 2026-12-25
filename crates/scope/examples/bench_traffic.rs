@@ -29,6 +29,9 @@ fn main() {
         let mut view = View { rect: Rect::from_min_size(Pos2::ZERO, vec2(2560.0, 1440.0)), ..View::default() };
         let mut contacts = crowd(&view);
         view.metres_per_point /= zoom;
+        // as many names as a busy map has, everywhere on the screen
+        let name = |i: usize| Rect::from_min_size(Pos2::new((i % 8) as f32 * 320.0 + 60.0, (i / 8) as f32 * 240.0 + 40.0), vec2(55.0, 14.0));
+        let quiet_areas: Vec<Rect> = (0..48).map(name).collect();
         let mut traffic = Traffic::default();
         let mut canvas = Canvas::new();
         let mut times_us = Vec::with_capacity(FRAMES);
@@ -51,6 +54,7 @@ fn main() {
                 hovered: None,
                 speaking: None,
                 obstacles: &[],
+                quiet_areas: &quiet_areas,
                 variation_deg: 6.0,
                 bullseye: None,
                 chart: &chart,

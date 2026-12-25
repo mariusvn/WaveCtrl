@@ -191,7 +191,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     }
     talk_row(ui, radio);
     if is_anyone_heard && (is_moving || radio.is_talking()) {
-        ui.ctx().request_repaint_after(Duration::from_millis(50));
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
     }
 }
 

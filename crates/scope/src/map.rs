@@ -4,11 +4,12 @@
 use crate::canvas::{Canvas, text_width};
 use crate::theme::Theme;
 use crate::view::View;
-use egui::{Color32, Pos2, Stroke, vec2};
+use egui::{Color32, Pos2, Rect, Stroke, vec2};
 use picture::Flat;
-use picture::chart::{Airfield, Chart};
+use picture::chart::{Airfield, Chart, MinimumArea, Point, Sector};
 use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM, offset};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// What the controller chose to see.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -47,7 +48,7 @@ struct SectorShape {
 
 impl MapShapes {
     pub fn new(chart: &Chart) -> MapShapes {
-        let sector_shape = |sector: &picture::chart::Sector| SectorShape { surface: triangles(&sector.limits), title: sector.name.to_uppercase() };
+        let sector_shape = |sector: &Sector| SectorShape { surface: triangles(&sector.limits), title: sector.name.to_uppercase() };
         MapShapes {
             rings_centre: [0.0, 0.0],
             sea: triangles(&chart.sea),
@@ -88,13 +89,88 @@ pub fn draw(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart, shap
     }
 }
 
+/// Fills `areas` with the rectangles of the texts and runways that `draw` draws with the same arguments, so that labels can leave them free
+/// (`traffic::Scene::quiet_areas`).
+pub fn quiet_areas(areas: &mut Vec<Rect>, view: &View, chart: &Chart, shapes: &MapShapes, layers: &Layers, own_sector: &str) {
+    areas.clear();
+    let mut add = |area: Rect| {
+        if area.intersects(view.rect) {
+            areas.push(area);
+        }
+    };
+    if layers.rings {
+        ring_names(view, shapes.rings_centre).for_each(|name| add(name.rect()));
+    }
+    for airfield in &chart.airfields {
+        // in pieces: the rectangle around a slanting line is mostly empty
+        let (start, end, width) = runway_line(view, airfield);
+        let pieces = (start.distance(end) / 32.0).ceil().clamp(1.0, 100.0) as usize;
+        let step = (end - start) / pieces as f32;
+        for i in 0..pieces {
+            let from = start + step * i as f32;
+            add(Rect::from_two_pos(from, from + step).expand(width / 2.0 + NAME_MARGIN));
+        }
+        airfield_name(view, airfield).into_iter().for_each(|name| add(name.rect()));
+    }
+    if layers.sectors {
+        chart.minimum_areas.iter().filter_map(|area| level_name(view, area)).for_each(|name| add(name.rect()));
+        for (sector, shape) in chart.sectors.iter().zip(&shapes.sectors) {
+            sector_names(view, sector, shape, own_sector).into_iter().flatten().for_each(|name| add(name.rect()));
+        }
+    }
+    if layers.points {
+        for point in &chart.points {
+            // with its triangle
+            let triangle = Rect::from_points(&point_triangle(view.to_screen(point.position)));
+            point_name(view, point).into_iter().for_each(|name| add(name.rect().union(triangle)));
+        }
+    }
+}
+
+/// A text of the map where it stands.
+struct Name<'a> {
+    baseline: Pos2,
+    text: Cow<'a, str>,
+    size: f32,
+    /// Points added after each letter.
+    spacing: f32,
+}
+
+/// Free around a name.
+const NAME_MARGIN: f32 = 2.0;
+
+impl<'a> Name<'a> {
+    fn new(baseline: Pos2, text: impl Into<Cow<'a, str>>, size: f32) -> Name<'a> {
+        Name { baseline, text: text.into(), size, spacing: 0.0 }
+    }
+
+    fn width(&self) -> f32 {
+        text_width(&self.text, self.size) + self.spacing * self.text.chars().count() as f32
+    }
+
+    fn centred(mut self) -> Name<'a> {
+        self.baseline.x -= self.width() / 2.0;
+        self
+    }
+
+    fn draw(&self, canvas: &mut Canvas, color: Color32) {
+        canvas.spaced_text(self.baseline, &self.text, self.size, false, color, self.spacing);
+    }
+
+    /// From the top of the capitals to the bottom of the tails.
+    fn rect(&self) -> Rect {
+        let (top, bottom) = (self.baseline.y - 0.75 * self.size, self.baseline.y + 0.2 * self.size);
+        Rect::from_min_max(Pos2::new(self.baseline.x, top), Pos2::new(self.baseline.x + self.width(), bottom)).expand(NAME_MARGIN)
+    }
+}
+
 /// Below this many points per nautical mile, names would lie on each other.
 const NAMES_FROM: f32 = 2.5;
 
 fn fill(canvas: &mut Canvas, view: &View, surface: &[[Flat; 3]], color: Color32) {
     for triangle in surface {
         let corners = triangle.map(|corner| view.to_screen(corner));
-        if egui::Rect::from_points(&corners).intersects(view.rect) {
+        if Rect::from_points(&corners).intersects(view.rect) {
             canvas.fill_triangle(corners, color);
         }
     }
@@ -108,14 +184,19 @@ fn outline(canvas: &mut Canvas, view: &View, limits: &[Flat], color: Color32, da
 fn sector_limits(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart) {
     for area in &chart.minimum_areas {
         outline(canvas, view, &area.limits, theme.area_line, None);
-        let label = view.to_screen(area.label_position);
-        if view.is_visible(label, 20.0) && view.points_per_nm() > NAMES_FROM {
-            canvas.centred_text(label + vec2(0.0, 4.0), &area.level.to_string(), 13.0, false, theme.area_text);
+        if let Some(name) = level_name(view, area) {
+            name.draw(canvas, theme.area_text);
         }
     }
     for sector in &chart.sectors {
         outline(canvas, view, &sector.limits, theme.sector_line, Some([9.0, 5.0]));
     }
+}
+
+fn level_name(view: &View, area: &MinimumArea) -> Option<Name<'static>> {
+    let place = view.to_screen(area.label_position);
+    let is_drawn = view.is_visible(place, 20.0) && view.points_per_nm() > NAMES_FROM;
+    is_drawn.then(|| Name::new(place + vec2(0.0, 4.0), area.level.to_string(), 13.0).centred())
 }
 
 /// Nautical miles between two rings, so that they stay at least 50 points apart.
@@ -124,21 +205,31 @@ fn ring_spacing_nm(points_per_nm: f32) -> u32 {
     spacings.into_iter().find(|&spacing| spacing as f32 * points_per_nm >= 50.0).unwrap_or(200)
 }
 
-fn rings(canvas: &mut Canvas, view: &View, theme: &Theme, centre: Flat) {
+/// Nautical miles and radius in points of the rings that may be visible.
+fn ring_radii(view: &View, centre: Pos2) -> impl Iterator<Item = (u32, f32)> + use<> {
     let spacing_nm = ring_spacing_nm(view.points_per_nm());
     let spacing = spacing_nm as f32 * view.points_per_nm();
-    let centre = view.to_screen(centre);
     let (away, half_diagonal) = (centre.distance(view.rect.center()), view.rect.size().length() / 2.0);
     let first = ((away - half_diagonal) / spacing).max(1.0) as u32;
     let last = ((away + half_diagonal) / spacing) as u32;
-    for i in first..=last {
-        let radius = i as f32 * spacing;
-        canvas.large_ring(centre, radius, 1.0, theme.rings, view.rect);
-        let label = centre + vec2(4.0, -radius - 4.0);
-        if i % 2 == 0 && view.is_visible(label, 30.0) {
-            canvas.text(label, &(i * spacing_nm).to_string(), 10.5, false, theme.ring_text);
-        }
+    (first..=last).map(move |i| (i * spacing_nm, i as f32 * spacing))
+}
+
+/// The distance, on top of every other ring.
+fn ring_names(view: &View, centre: Flat) -> impl Iterator<Item = Name<'static>> {
+    let spacing_nm = ring_spacing_nm(view.points_per_nm());
+    let centre = view.to_screen(centre);
+    let every_other = ring_radii(view, centre).filter(move |(radius_nm, _)| radius_nm / spacing_nm % 2 == 0);
+    let names = every_other.map(move |(radius_nm, radius)| Name::new(centre + vec2(4.0, -radius - 4.0), radius_nm.to_string(), 10.5));
+    names.filter(move |name| view.is_visible(name.baseline, 30.0))
+}
+
+fn rings(canvas: &mut Canvas, view: &View, theme: &Theme, centre: Flat) {
+    let on_screen = view.to_screen(centre);
+    for (_, radius) in ring_radii(view, on_screen) {
+        canvas.large_ring(on_screen, radius, 1.0, theme.rings, view.rect);
     }
+    ring_names(view, centre).for_each(|name| name.draw(canvas, theme.ring_text));
 }
 
 /// How far the axis of a final is drawn, in nautical miles from the threshold.
@@ -166,14 +257,24 @@ fn draw_airfield(canvas: &mut Canvas, view: &View, theme: &Theme, airfield: &Air
             stroke(there - half_tick, there + half_tick, 0.7);
         }
     }
-    // its true size, or the least that reads as a runway
-    let direction = view.direction_to_screen(offset([0.0, 0.0], heading_deg, 1000.0)).normalized();
+    let (start, end, width) = runway_line(view, airfield);
+    canvas.line(start, end, width, theme.runway);
+    if let Some(name) = airfield_name(view, airfield) {
+        name.draw(canvas, theme.map_text);
+    }
+}
+
+/// Both ends and the width of a runway: its true size, or the least that reads as one.
+fn runway_line(view: &View, airfield: &Airfield) -> (Pos2, Pos2, f32) {
+    let centre = view.to_screen(airfield.position);
+    let direction = view.direction_to_screen(offset([0.0, 0.0], airfield.runway.true_heading_deg, 1000.0)).normalized();
     let half_length = (airfield.runway.length_ft * METRES_PER_FOOT / 2.0 / view.metres_per_point).max(5.5) as f32;
     let width = (RUNWAY_WIDTH_M / view.metres_per_point).max(3.5) as f32;
-    canvas.line(centre - direction * half_length, centre + direction * half_length, width, theme.runway);
-    if points_per_nm > NAMES_FROM {
-        canvas.text(centre + vec2(11.0, 17.0), &airfield.name, 12.0, false, theme.map_text);
-    }
+    (centre - direction * half_length, centre + direction * half_length, width)
+}
+
+fn airfield_name<'a>(view: &View, airfield: &'a Airfield) -> Option<Name<'a>> {
+    (view.points_per_nm() > NAMES_FROM).then(|| Name::new(view.to_screen(airfield.position) + vec2(11.0, 17.0), airfield.name.as_str(), 12.0))
 }
 
 const RUNWAY_WIDTH_M: f64 = 45.0;
@@ -190,33 +291,43 @@ fn airways(canvas: &mut Canvas, view: &View, theme: &Theme, airways: &[[Flat; 2]
 }
 
 fn neighbour_names(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart, shapes: &MapShapes, own_sector: &str) {
-    const SPACING: f32 = 1.5;
-    if view.points_per_nm() < NAMES_FROM {
-        return;
-    }
     for (sector, shape) in chart.sectors.iter().zip(&shapes.sectors) {
-        let place = view.to_screen(sector.name_position);
-        // the chart leaves at its origin the names it does not place
-        if sector.code == own_sector || sector.name_position == [0.0, 0.0] || !view.is_visible(place, 150.0) {
-            continue;
+        for name in sector_names(view, sector, shape, own_sector).into_iter().flatten() {
+            name.draw(canvas, theme.sector_name);
         }
-        let width = text_width(&shape.title, 11.0) + SPACING * shape.title.chars().count() as f32;
-        canvas.spaced_text(place - vec2(width / 2.0, 0.0), &shape.title, 11.0, false, theme.sector_name, SPACING);
-        canvas.centred_text(place + vec2(0.0, 15.0), &sector.frequency, 10.0, false, theme.sector_name);
     }
 }
 
+/// The name of a neighbour and its frequency.
+fn sector_names<'a>(view: &View, sector: &'a Sector, shape: &'a SectorShape, own_sector: &str) -> Option<[Name<'a>; 2]> {
+    let place = view.to_screen(sector.name_position);
+    // the chart leaves at its origin the names it does not place
+    if view.points_per_nm() < NAMES_FROM || sector.code == own_sector || sector.name_position == [0.0, 0.0] || !view.is_visible(place, 150.0) {
+        return None;
+    }
+    let title = Name { spacing: 1.5, ..Name::new(place, shape.title.as_str(), 11.0) };
+    Some([title.centred(), Name::new(place + vec2(0.0, 15.0), sector.frequency.as_str(), 10.0).centred()])
+}
+
+fn point_triangle(centre: Pos2) -> [Pos2; 4] {
+    [vec2(0.0, -6.0), vec2(5.0, 3.0), vec2(-5.0, 3.0), vec2(0.0, -6.0)].map(|corner| centre + corner)
+}
+
+fn point_name<'a>(view: &View, point: &'a Point) -> Option<Name<'a>> {
+    let centre = view.to_screen(point.position);
+    let is_drawn = view.points_per_nm() > NAMES_FROM && view.is_visible(centre, 60.0);
+    is_drawn.then(|| Name::new(centre + vec2(9.0, 3.0), point.name.as_str(), 11.0))
+}
+
 fn points(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart) {
-    let has_names = view.points_per_nm() > NAMES_FROM;
     for point in &chart.points {
         let centre = view.to_screen(point.position);
         if !view.is_visible(centre, 60.0) {
             continue;
         }
-        let corners = [vec2(0.0, -6.0), vec2(5.0, 3.0), vec2(-5.0, 3.0), vec2(0.0, -6.0)].map(|corner| centre + corner);
-        canvas.polyline(&corners, 1.0, theme.map_text);
-        if has_names {
-            canvas.text(centre + vec2(9.0, 3.0), &point.name, 11.0, false, theme.map_text);
+        canvas.polyline(&point_triangle(centre), 1.0, theme.map_text);
+        if let Some(name) = point_name(view, point) {
+            name.draw(canvas, theme.map_text);
         }
     }
     for &beacon in &chart.beacons {
@@ -275,7 +386,7 @@ fn triangles(polygon: &[Flat]) -> Vec<[Flat; 3]> {
 mod tests {
     use super::*;
     use crate::canvas::{Instance, kind};
-    use picture::chart::{Point, Runway, Sector};
+    use picture::chart::Runway;
     use picture::geometry::is_inside;
 
     fn surface(triangles: &[[Flat; 3]]) -> f64 {
@@ -350,8 +461,25 @@ mod tests {
         }
         assert!(canvas.instances.iter().any(|instance| instance.kind == kind::GLYPH));
 
-        let mut bare = Canvas::default();
+        // every letter and the runway are in a quiet area
+        let mut quiet = Vec::new();
+        quiet_areas(&mut quiet, &view, &chart, &shapes, &Layers::default(), "SA");
+        // the middle: a glyph has empty margins around its ink
+        let is_quiet = |instance: &&Instance| quiet.iter().any(|area| area.contains(Pos2::from(instance.a).lerp(Pos2::from(instance.b), 0.5)));
+        let drawn = canvas.instances.iter().filter(|instance| instance.kind == kind::GLYPH || instance.color == theme.runway.to_array());
+        assert_eq!(drawn.clone().filter(is_quiet).count(), drawn.count());
+        let names = |texts: &Layers| {
+            let mut areas = Vec::new();
+            quiet_areas(&mut areas, &view, &chart, &shapes, texts, "SA");
+            areas.len()
+        };
         let layers = Layers { rings: false, sectors: false, points: false, ..Layers::default() };
+        // the runway and its name; then the points on screen; then the neighbour and its frequency
+        assert_eq!(names(&layers), 2);
+        assert_eq!(names(&Layers { points: true, ..layers }), 4);
+        assert_eq!(names(&Layers { sectors: true, ..layers }), 4);
+
+        let mut bare = Canvas::default();
         draw(&mut bare, &view, &theme, &chart, &shapes, &layers, "SA");
         assert!(bare.instances.len() < canvas.instances.len() / 2);
         // far away from everything, nothing but rings is sent
