@@ -43,7 +43,7 @@ What you do on a recording is saved, and the recording opens next time where you
 
 ### Maps and mountains
 
-<!-- theatres -->
+![The Persian Gulf, with invented traffic](progress/persian-gulf.png)
 
 The program holds twelve theatres of DCS: Caucasus, Persian Gulf, Nevada, Syria, Normandy with the Channel, Marianas, Sinai, Kola, Afghanistan, Iraq, South Atlantic and Germany. A recording opens over the right one by itself, around the airfield your side uses, with its coast, airfields, runways and mountains. The status bar says "Terrain: Copernicus, 500 m cells".
 

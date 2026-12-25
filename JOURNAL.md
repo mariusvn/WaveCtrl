@@ -19,7 +19,7 @@ cargo run --release -p wavectrl -- samples/senaki.acmi --at 300
 2. **Approche** (F4) : guide HAWG41 jusqu'au seuil. Vers 09:48, COLT21 fait un **break** à gauche à Kobuleti : circuit vu de dessus, branches, phrases.
 3. **Profil militaire** : F2, « Défense aérienne », puis F1.
 4. **Débriefing** (F5) : le Mi-24P et le Ka-50 qu'aucun radar ne voit, et pourquoi. **Couverture** (F3) : clique dans les montagnes. **Étiquettes** (F2) : tire un champ, `Ctrl+S`.
-5. Puis ouvre un **vrai enregistrement Tacview de DCS** au Caucase : la carte se place toute seule dessus (vérifié avec des coordonnées calculées, pas avec un vrai fichier). C'est ce que j'aimerais le plus que tu essaies. Il n'a ni plan de vol ni code : les avions s'appellent `P4001`…, et tout marche quand même sur eux (F6, menus, glisser, ligne de commande). Ctrl+Z annule.
+5. Puis ouvre un **vrai enregistrement Tacview de DCS** au Caucase : la carte, les côtes, le relief et les aérodromes viennent tout seuls (vérifié avec des coordonnées calculées, pas avec un vrai fichier). Les onze autres théâtres DCS sont là aussi. C'est ce que j'aimerais le plus que tu essaies. Il n'a ni plan de vol ni code : les avions s'appellent `P4001`…, et tout marche quand même sur eux (F6, menus, glisser, ligne de commande). Ctrl+Z annule.
 6. **Une mission en direct** : Fichier > Se connecter à un serveur… reçoit la télémétrie temps réel de Tacview. Sans Tacview, dans deux terminaux : `cargo run -p feed --example fake_tacview -- samples/senaki.acmi`, puis `cargo run --release -p wavectrl -- --connect 127.0.0.1`.
 
 Le mode d'emploi est dans `docs/GUIDE.fr.md`.
@@ -73,6 +73,11 @@ Each has a choice made meanwhile.
 25. Should a mission received live be kept in a file, always or on request? Today nothing of it is kept, orders included.
 26. When the host starts another mission, the program asks to connect again. Should it follow by itself?
 
+**Theatres**
+27. Should the airfields of one's own side have an approach radar from the start? DCS says nothing of it. Today none has.
+28. Normandy shows today's airfields. Do you want those of 1944?
+29. Is a program 21 MB larger acceptable? The theatres could be downloaded instead.
+
 ## Platforms
 | System | What was checked |
 |---|---|
@@ -93,6 +98,15 @@ The two cross-builds are older than the live missions and the undo: they were ma
 
 The graphics card's own time was not measured: this machine has none.
 
+## The twelve theatres
+Caucasus, Persian Gulf, Nevada, Syria, Normandy, Marianas, Sinai, Kola, Afghanistan, Iraq, South Atlantic, Germany: coast, relief, airfields and runways of each (21 MB in the program), made by `tools/make_theatres.py` from Copernicus DEM GLO-90 and OurAirports (`NOTICE`). A recording opens on its own theatre, around the airfield its side uses.
+- **Checked**: invented recordings in the coordinates of the Caucasus, Syria and the Gulf, and a live mission over the Caucasus, looked at in Control, Coverage and Approach (`docs/progress/persian-gulf.png`). The other nine were only read by the tests. The runway headings of Kutaisi and Kobuleti agree with the published ends.
+- **The mountains are the real ones, not those of DCS**, one height every 500 to 800 m. In narrow valleys the lowest altitude at which an aircraft is seen can be wrong by hundreds of feet, sometimes thousands.
+- **The sample keeps its invented chart**, sectors included; its headings are not the real ones. The real theatres have no sector.
+- **Runway in use**: the wind if known, else the traffic seen landing, else the longest; or the user's choice.
+- **Airfield radars**: none unless the user gives one in Approach. This was tried: the recording opens again at the same moment, with one more radar. The choice is forgotten when the recording is closed, and does not exist in a live mission.
+- **Missing**: lakes and the Caspian are not drawn as water; a few airfields have no known runway and are left out; seen from very far, the land stops at a straight edge.
+
 ## Live missions, undo, and what the reviews found
 - **Live Tacview.** `feed::live` speaks the real-time telemetry protocol; the recording grows while it is played. Checked against `fake_tacview`, a server of ours: the pictures of a mission received live equal those of the same file, second by second; wrong passwords, cut links, damaged data and a change of mission are tested. *Never tried with a real Tacview.* The password check follows the public page of the protocol, and falls back to an older form that I only know second-hand. While live, the window never receives the truth: Debrief is closed.
 - **Tracks without a plan** accept every way of giving an order. The user guide showed that a real DCS recording could barely be worked with the mouse.
@@ -100,7 +114,6 @@ The graphics card's own time was not measured: this machine has none.
 - **Sessions cannot be lost**: a second review found five ways to lose an evening (two windows, a file unreadable for a moment, Practise, forgetting twice, reopening). The file is now merged under a lock, never replaced, and put aside under a new number. What was said of echoes is tied to what numbers them: with another terrain it is set aside rather than given to the wrong aircraft.
 - **Also from that review**: a friend that lost its code became a friend again for good; one damaged point of a recording could move the chart by kilometres; a declared hostile lost that word when its code was recognised; north up was off by 6° on a DCS map.
 - **Missing**: exercise files name tracks by number without that protection; preferences and saved views of two windows still overwrite each other.
-- **DCS's other theatres**, with their relief, are being written and are not here yet.
 
 ## After the roadmap
 **Military overhead breaks** (asked on the way). A flight can come "by the overhead": along the axis at pattern altitude, a hard turn over the runway, downwind, base, final. `picture::pattern` finds the leg from the track alone, and recognises a break nobody announced. Approach shows the pattern from above and its altitude, says the words, and puts straight-ins and breaks in one sequence. Orders: `BL`, `BR`, `SI` in the command line, or the Flight panel. Checked: COLT21 breaks left at Kobuleti at 650 s of the sample, which now lasts 15 minutes; one track is kept through a 3.5 g break, with or without a transponder. Missing: `break_interval_s` is not used yet.

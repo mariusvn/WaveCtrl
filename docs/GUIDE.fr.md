@@ -45,7 +45,7 @@ Ce que vous faites sur un enregistrement est gardé. À la prochaine ouverture, 
 
 ### Cartes et montagnes
 
-<!-- theatres -->
+![Le golfe Persique, avec un trafic inventé](progress/persian-gulf.png)
 
 Le programme contient douze théâtres de DCS : Caucase, golfe Persique, Nevada, Syrie, Normandie avec la Manche, Mariannes, Sinaï, Kola, Afghanistan, Irak, Atlantique Sud et Allemagne. Un enregistrement s'ouvre de lui-même sur le bon, autour de l'aérodrome que votre camp utilise, avec ses côtes, ses aérodromes, ses pistes et ses montagnes. La barre d'état indique « Terrain : Copernicus, mailles de 500 m ».
 

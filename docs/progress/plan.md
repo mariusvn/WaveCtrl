@@ -36,6 +36,12 @@ gantt
     Welcome, saved sessions, practice  :done, v3, 16:42, 11m
     Research, military displays        :done, mil, 16:55, 8m
     Identity symbols, air defence      :done, mil2, 17:10, 8m
+    section Third wave
+    User guide in two languages        :done, g1, 17:25, 6m
+    Fresh review, sessions never lost  :done, r3, 17:25, 18m
+    Live Tacview missions              :done, k2, 17:25, 21m
+    Tracks without a plan, undo        :done, w3, 17:25, 23m
+    Twelve theatres of DCS             :crit, done, t3, 17:25, 32m
 ```
 
 Critical path: shared types, then the slowest of model, renderer and labels, then integration. B1 waits for the labels, B2 and B3 for the
