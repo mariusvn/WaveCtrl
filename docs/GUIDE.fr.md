@@ -4,7 +4,7 @@
 
 WaveCtrl est un radar de contrôle aérien pour DCS World. Pas besoin de connaître le métier pour lire cette page : une dizaine de minutes suffit.
 
-Un point à savoir tout de suite. Pour l'instant, WaveCtrl joue des **enregistrements** comme s'ils étaient en direct. Les avions suivent la route qui a été enregistrée : ils ne vous obéissent pas. Vous exercez votre œil, vos décisions et vos phrases, puis le débriefing montre ce que vous ne pouviez pas voir.
+Un point à savoir tout de suite. Pour l'instant, WaveCtrl montre des **enregistrements**, et des missions que Tacview envoie pendant qu'elles se jouent. Les avions suivent leur propre route : ils ne vous obéissent pas, sauf si un pilote humain vous entend. Vous exercez votre œil, vos décisions et vos phrases, puis le débriefing montre ce que vous ne pouviez pas voir.
 
 ## Démarrer en deux minutes
 
@@ -16,7 +16,7 @@ cargo run --release -p wavectrl
 
 La première compilation est longue, les démarrages suivants non. Sur une Debian ou une Ubuntu nue, lancez une fois `sh tools/setup-linux.sh` avant.
 
-**Passer en français.** Le programme démarre en anglais : **File > Preferences… > Language**, choisissez Français, fermez et relancez. Les images de ce guide montrent l'interface anglaise.
+**La langue.** Le programme démarre dans celle de votre système. S'il est en anglais : **File > Preferences… > Language**, choisissez Français, fermez et relancez. Les images de ce guide montrent l'interface anglaise.
 
 ![La carte d'accueil](progress/welcome.png)
 
@@ -39,9 +39,9 @@ Tacview enregistre les missions DCS dans des fichiers `.acmi`. Ouvrez-en un avec
 Un enregistrement DCS ne contient ni code transpondeur, ni plan de vol. Donc :
 - les avions s'appellent `P4001`, `P4002`… et non par leur indicatif ;
 - leur altitude n'est connue que si un radar capable de la mesurer les voit, un AWACS par exemple ;
-- la souris leur donne peu d'ordres. Passez par la ligne de commande : `P4001 A C160 H090` prend l'avion en charge et lui donne un niveau et un cap.
+- vous les contrôlez comme n'importe quel vol, à la souris ou par la ligne de commande : `P4001 C160 H090` prend l'avion en charge et lui donne un niveau et un cap. Quand vous savez qui c'est, **Identifier…** lui donne un nom ou un plan de vol.
 
-Ce que vous faites sur un enregistrement est gardé. À la prochaine ouverture, vous reprenez en pause, là où vous vous étiez arrêté. **Session > Oublier ce que j'ai fait** remet tout à zéro.
+Ce que vous faites sur un enregistrement est gardé. À la prochaine ouverture, vous reprenez en pause, là où vous vous étiez arrêté. **Session > Oublier ce que j'ai fait** remet tout à zéro ; l'ancien fichier est mis de côté dans le dossier `sessions`, pas effacé.
 
 ### Cartes et montagnes
 
@@ -53,7 +53,14 @@ Le programme n'a aujourd'hui qu'une carte : la Géorgie de l'Ouest, sur le Cauc
 
 <!-- live -->
 
-Pas encore possible.
+Tacview peut envoyer une mission pendant qu'elle se joue (sa *télémétrie en temps réel*). Choisissez **Fichier > Se connecter à un serveur…**, tapez l'adresse de l'ordinateur qui l'envoie, le port (42674 s'il n'a pas été changé) et le mot de passe s'il y en a un, puis choisissez votre camp. Depuis un terminal : `wavectrl --connect 10.0.0.2`.
+
+- Ce que vous voyez a une à cinq secondes de retard ; la barre d'état dit combien. Vous pouvez revenir en arrière ; **En direct** vous ramène au présent.
+- Si la liaison est coupée, le programme réessaie tout seul.
+- Le **Débriefing** reste fermé jusqu'à la fin de la mission, ou jusqu'à ce que vous la quittiez : il vous montrerait l'ennemi.
+- Ce que vous faites pendant une mission en direct n'est pas gardé.
+
+Tout ceci n'a été essayé qu'avec un serveur fabriqué pour l'occasion, pas encore avec un vrai Tacview. Si la liaison échoue, dites-le-nous.
 
 ## Ce que l'écran montre, et ce qu'il ne montre pas
 
@@ -104,7 +111,7 @@ Faites glisser une étiquette pour la déplacer : elle y reste. **Trafic > Repl
 
 ## Donner une autorisation
 
-Prenez d'abord le vol : cliquez-le, puis F6 (**Prendre en charge**), ou clic du milieu sur son indicatif. Quand vous avez fini, F7 (**Transférer**) le donne au secteur suivant. Entre les deux, choisissez la manière qui vous plaît.
+Prenez le vol : cliquez-le, puis F6 (**Prendre en charge**), ou clic du milieu sur son indicatif. Un ordre donné par un menu ou par la ligne de commande le prend tout seul ; pas la molette ni le glisser, trop faciles à faire par accident. Quand vous avez fini, F7 (**Transférer**) le donne au secteur suivant. Entre les deux, choisissez la manière qui vous plaît.
 
 **1. L'étiquette.** Cliquez le niveau, le cap, la vitesse ou le point : un menu s'ouvre. Celui des niveaux regarde cinq minutes devant et dit où mène chaque niveau : « Libre », la distance à un autre avion en jaune, « Conflit avec… » en rouge.
 
@@ -129,6 +136,7 @@ Prenez d'abord le vol : cliquez-le, puis F6 (**Prendre en charge**), ou clic du
 | `H090`, `H` | cap magnétique ; seul : navigation propre |
 | `S250`, `S` | vitesse en nœuds ; seul : vitesse libre |
 | `D VEKTA` | direct vers un point ou un aérodrome (`KBL`) |
+| `D ILS07` | retour à l'ILS de son plan de vol |
 | `X180` | niveau de sortie, convenu avec le secteur suivant |
 | `T`, `T KC` | transférer au secteur suivant, ou à celui que vous nommez |
 | `R` | libérer |
@@ -136,14 +144,15 @@ Prenez d'abord le vol : cliquez-le, puis F6 (**Prendre en charge**), ou clic du
 | `N texte` | une note ; elle prend tout le reste de la ligne |
 | `UNKNOWN` `NEUTRAL` `SUSPECT` `HOSTILE` `AFRIEND` `FRIEND` | ce qu'est un écho : inconnu, neutre, suspect, hostile, ami présumé, ami. `PENDING` retire ce qui a été dit |
 | `COUNT 2`, `TYPE SU27` | combien d'avions dans l'écho, et de quel type, selon vous |
+| `?` | montre tous ces mots |
 
 Ces mots restent anglais dans l'interface française : `C` pour *cleared*, `H` pour *heading*, `S` pour *speed*, `SI` pour *straight in*.
 
 Les quatre cases **Niveau**, **Cap**, **Vitesse** et **Direct** du panneau **Vol** font la même chose.
 
-Un ordre appartient au moment où vous l'avez donné. Si vous reculez dans le temps, il n'est pas encore donné ; il revient quand l'enregistrement repasse par là. On ne peut pas annuler un ordre seul : donnez-en un autre.
+Un ordre appartient au moment où vous l'avez donné. Si vous reculez dans le temps, il n'est pas encore donné ; il revient quand l'enregistrement repasse par là. Ctrl+Z annule votre dernier ordre, Ctrl+Y le redonne. Les ordres donnés sur une même ligne vont ensemble.
 
-Pour dire ce qu'est un écho, faites un clic droit sur son symbole. **Identifier…** permet aussi de lui donner un nom, une note ou un plan de vol. Déclaré hostile, `P4014` devient `H4014` : c'est alors le nom à taper.
+Pour dire ce qu'est un écho, faites un clic droit sur son symbole. **Identifier…** permet aussi de lui donner un nom, une note ou un plan de vol. Déclaré hostile, `P4014` devient `H4014` ; la ligne de commande le connaît sous les deux noms.
 
 **Les outils**, à gauche : M mesure une distance et un relèvement (Maj en garde plusieurs), P montre à quelle distance deux vols vont se croiser (cliquez les deux), H trace un cercle de 5 NM autour du vol cliqué, S revient à la flèche. Échap efface les mesures.
 
@@ -153,9 +162,9 @@ Pour dire ce qu'est un écho, faites un clic droit sur son symbole. **Identifier
 
 ![Un conflit annoncé dans 1 min 23 s](progress/conflict.png)
 
-Un cadre rouge prévient quand un vol que vous avez pris en charge va passer à moins de 5 NM et 1 000 ft d'un autre dans les deux minutes. Deux vols sur la même finale ont droit à 2,5 NM. **Acquitter** (F8) ferme le cadre ; les deux avions restent rouges tant que le danger dure. Il n'y a pas d'alerte pour un avion dont l'altitude est inconnue.
+Un cadre rouge prévient quand un vol que vous avez pris en charge va passer à moins de 5 NM et 1 000 ft d'un autre dans les deux minutes. Deux vols sur la même finale ont droit à 2,5 NM. **Acquitter** (F8) ferme le cadre ; les deux avions restent rouges tant que le danger dure. Il n'y a pas d'alerte pour un avion dont l'altitude est inconnue. Dans les autres vues, un signe rouge près des onglets dit qu'il y en a une : cliquez-le pour aller voir.
 
-Les codes transpondeur 7500 (détournement), 7600 (panne radio) et 7700 (détresse) ont aussi leur cadre. Cliquez le titre d'un cadre, ou passez par **Affichage > Alertes**, pour la liste de toutes les alertes, codes en double compris.
+Les codes transpondeur 7500 (détournement), 7600 (panne radio) et 7700 (détresse) ont aussi leur cadre. L'avion garde son indicatif. Cliquez le titre d'un cadre, ou passez par **Affichage > Alertes**, pour la liste de toutes les alertes, codes en double compris.
 
 ## Amener un avion jusqu'à la piste
 
@@ -163,7 +172,7 @@ Les codes transpondeur 7500 (détournement), 7600 (panne radio) et 7700 (détres
 
 **Approche** (F4) suit le vol choisi, sinon le premier à se poser. En haut, le plan de descente vu de côté ; en bas, l'axe de piste vu de dessus. Les tirets sont les limites. La molette change la distance affichée.
 
-**À dire maintenant** donne la phrase à prononcer, avec la bonne distance et le bon cap. Les phrases sont toujours en anglais, comme à la radio. **Dit** la note dans la liste avec l'heure ; **Phrase suivante** en propose d'autres pour les moments calmes. Si l'avion est trop bas ou trop loin de l'axe, la phrase lui demande d'interrompre l'approche, sauf s'il voit la piste.
+**À dire maintenant** donne la phrase à prononcer, avec la bonne distance et le bon cap. Les phrases sont toujours en anglais, comme à la radio, dans le langage américain ou celui de l'OACI (**Langage**, dans les Réglages). **Dit** la note dans la liste avec l'heure ; **Phrase suivante** en propose d'autres pour les moments calmes. Si l'avion est trop bas ou trop loin de l'axe, la phrase lui demande d'interrompre l'approche, sauf s'il voit la piste.
 
 **Séquence** dit qui se pose après qui. **Espacement en finale** prévient quand deux avions se rapprochent trop, et donne la vitesse à demander. Tout se change dans **Réglages**, sauf le vent.
 
@@ -209,11 +218,13 @@ Approche montre alors le circuit vu de dessus, l'altitude à tenir et la phrase 
 
 Le programme seul ne dit jamais plus qu'« ami ». Suspect et hostile, c'est toujours votre parole.
 
-**Le reste.** Le menu **Radar** allume et éteint les calques de la carte et règle leur luminosité. **Fichier > Préférences…** contient la langue, la taille de l'interface, la longueur des vecteurs vitesse, le nord magnétique, des couleurs pour les yeux daltoniens. Un panneau se replie d'un clic sur son titre, se déplace en tirant ce titre, et peut partir sur un autre écran. **Affichage > Panneaux** ramène celui que vous avez fermé.
+**Le reste.** Le menu **Radar** allume et éteint les calques de la carte et règle leur luminosité. **Fichier > Préférences…** contient la langue, la taille de l'interface, la longueur des vecteurs vitesse, le nord magnétique, des couleurs pour les yeux daltoniens. Un panneau se replie d'un clic sur son titre, se déplace en tirant ce titre, et peut partir sur un autre écran. **Affichage > Panneaux** ramène celui que vous avez fermé ; ceux qui n'ont rien à dire de votre enregistrement y sont gris.
+
+**Radar > Radars** marque l'emplacement de vos radars. **Préférences > Les pistes bougent** choisit entre des pistes continues et des pistes qui sautent à chaque tour d'antenne, comme sur un vrai écran. Dans Étiquettes, le **…** du panneau Profil écrit un profil dans un fichier pour quelqu'un d'autre, ou ajoute celui qu'on vous a donné.
 
 ## Vues et touches
 
-Une vue enregistrée garde l'endroit, le zoom, la rotation et les calques. Ctrl+1 à Ctrl+9 en enregistrent une, 1 à 9 y retournent, dans Contrôle et Débriefing. Sur un clavier français, pas besoin de Maj, sauf pour la 6, qui porte le signe moins : sans Maj, elle zoome.
+Une vue enregistrée garde l'endroit, le zoom, la rotation et les calques. Ctrl+1 à Ctrl+9 en enregistrent une, 1 à 9 y retournent, dans Contrôle et Débriefing. Sur un clavier français, pas besoin de Maj. Pour réduire l'interface, Ctrl et moins ne marche alors que sur le pavé numérique.
 
 Sur un Mac, Ctrl est la touche Commande. Ctrl+F trouve un vol, un point, un radar ou n'importe quelle commande par son nom.
 
@@ -226,6 +237,7 @@ Sur un Mac, Ctrl est la touche Commande. Ctrl+F trouve un vol, un point, un rada
 | Entrée | ligne de commande |
 | Ctrl+F ou Ctrl+Maj+P | rechercher |
 | F6, F7, F8 | prendre en charge, transférer, acquitter |
+| Ctrl+Z, Ctrl+Y | annuler le dernier ordre, le redonner |
 | S, M, P, H | sélectionner, distance et relèvement, séparation minimale, cercle de séparation |
 | `+` et `-`, Home (↖) | zoomer, centrer sur votre position |
 | Ctrl+gauche, Ctrl+droite, Ctrl+Home | tourner la carte, nord en haut |
@@ -246,7 +258,7 @@ Dans le premier dossier : `app.ron` (préférences, vues enregistrées, fenêtr
 
 ## Questions
 
-**L'écran est vide.** L'enregistrement n'a pas de radar bleu que le programme connaît. Vous êtes toujours dans le camp bleu.
+**L'écran est vide.** L'enregistrement n'a pas de radar bleu que le programme connaît. Dans un enregistrement, vous êtes toujours dans le camp bleu.
 
 **Tous les avions sont des `P` avec un numéro.** C'est normal pour un enregistrement DCS : voir [plus haut](#ouvrir-un-de-vos-vols).
 
@@ -256,7 +268,7 @@ Dans le premier dossier : `app.ron` (préférences, vues enregistrées, fenêtr
 
 **Mes ordres ont disparu.** Vous êtes revenu avant le moment où vous les aviez donnés.
 
-**« Prendre en charge » est grisé, ou tirer un avion déplace la carte.** L'avion n'a pas de plan de vol : passez par la ligne de commande. Pour tirer un avion, il faut aussi l'avoir pris en charge.
+**Tirer un avion déplace la carte.** Prenez-le d'abord en charge (F6).
 
 **Un panneau ou une fenêtre a disparu.** F11 remontre les panneaux, et **Affichage > Panneaux** ramène celui que vous avez fermé. Les fenêtres posées sur l'écran radar (Arrivées dans le secteur, Finale vue de côté, Alertes) sont dans le menu **Affichage**.
 
@@ -266,4 +278,4 @@ Dans le premier dossier : `app.ron` (préférences, vues enregistrées, fenêtr
 
 ## Ce qui n'est pas encore fait
 
-Tout ceci demande DCS ou SRS, et viendra plus tard : se connecter à un serveur DCS, demander à DCS ce que ses radars détectent, comparer avec lui au débriefing, parler et entendre sur SRS, contrôler à plusieurs. Les lignes grisées de la carte d'accueil sont là pour ça.
+Tout ceci demande DCS ou SRS, et viendra plus tard : se relier à DCS lui-même, demander à DCS ce que ses radars détectent, comparer avec lui au débriefing, parler et entendre sur SRS, contrôler à plusieurs. Les lignes grisées de la carte d'accueil sont là pour ça.

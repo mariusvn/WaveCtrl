@@ -90,7 +90,7 @@ enemy that may be engaged ([SkyEye's definitions][skyeye] [2nd]).
 | Formation | One flight for the controller; only the leader answers with a code, the others on standby. Standard: within 1 NM and 100 ft of the leader. **Add 1 NM** to the minimum around one, 2 NM between two ([FAA 7110.65][faa], 2-1-13, 5-5-8). The count comes before the type in the flight data. So a wingman is an echo without a code: no radar says it is a friend |
 | Overhead break | "Report initial", "break at midfield, report break", pattern altitude, "right turns" if not standard; from the initial point the flight is visual and its IFR plan cancelled ([FAA 7110.65][faa], 3-10-12). Already in `crates/picture/src/pattern.rs` |
 | PAR display | Two views one above the other: elevation with the glide path, azimuth with the centreline ([description][par] [2nd]); 10 to 20 NM ([AFMAN][afman]). The Approach page already has both |
-| PAR words | every 5 s: "on glidepath", "slightly / well above", "left of course and correcting", "going above"; the distance at each mile; "at decision height"; "over landing threshold" ([FAA 7110.65][faa], 5-12) |
+| PAR words | every 5 s: "on glidepath", "slightly / well above", "left of course and correcting", "going above"; the distance at each mile; "at decision altitude"; "over landing threshold" ([FAA 7110.65][faa], 5-12) |
 
 ## 6. Proposal: an "Air defence" profile
 ### 6.1 Rules
