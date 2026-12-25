@@ -3,6 +3,8 @@ All invented, terrain included, over the real coordinates of western Georgia. Ma
 
 - `senaki.acmi`: ten minutes of traffic. At 300 s (09:42:18) it is the moment drawn in `docs/mockups`. EWR Gudauta is destroyed at 42 s,
   two aircraft land at Kobuleti, `Red 61` follows a valley, `Red 62` hovers, `Red 27` flies across the beam of the AWACS.
+- `senaki.exercise.ron`: what goes with it and is not in it: flight plans, commands already given, weather, radio (`crates/picture/src/exercise.rs`).
+  Any recording may have one beside it, and a `.terrain`.
 - `senaki.terrain`: `WCTERR01`, then little-endian `u32` columns, `u32` rows, `f64` west, `f64` south, `f64` cell, all in flat metres (Senaki is 0, 0), then
   `i16` heights in metres, row by row from the south, each from the west.
 - `senaki.sight.csv`: once a minute, the lowest altitude three radars see above each aircraft. Terrain and the curve of the Earth only: no range,
