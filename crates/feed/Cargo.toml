@@ -5,3 +5,7 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[dependencies]
+world = { path = "../world" }
+# recordings are also shared as .zip.acmi
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
