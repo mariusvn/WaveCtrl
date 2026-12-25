@@ -47,6 +47,8 @@ pub struct Track {
     pub former_numbers: Vec<u32>,
     /// Where the tracker believes it is at `Picture::time_s`.
     pub position: Flat,
+    /// Where its last plot put it: a display that does not predict draws it there.
+    pub plotted_position: Option<Flat>,
     pub velocity_mps: Flat,
     /// False until two plots gave it a speed: no vector then.
     pub has_velocity: bool,
@@ -57,6 +59,8 @@ pub struct Track {
     pub code: Option<u16>,
     /// Since that code was last heard: a radar without a transponder's antenna may follow the aircraft long after.
     pub code_age_s: f64,
+    /// The code it answered until it answered 7500, 7600 or 7700; none once it answers an ordinary one again.
+    pub code_before_emergency: Option<u16>,
     /// A valid mode 4 answer, less than half a minute ago: a friend, and nothing more.
     pub is_friend: bool,
     pub source: Source,

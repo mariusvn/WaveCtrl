@@ -47,6 +47,8 @@ struct Live {
     climb: Option<Climb>,
     code: Option<u16>,
     code_heard_s: f64,
+    /// What it answered before an emergency code.
+    code_before_emergency: Option<u16>,
     /// Turn of the radar that heard it last.
     code_turn_s: f64,
     /// Since then, one echo came where it and another track were: it may follow the other aircraft.
@@ -68,6 +70,11 @@ pub(crate) struct Tracker {
     /// In the order of their numbers.
     tracks: Vec<Live>,
     next_number: u32,
+}
+
+/// Unlawful interference, radio failure, emergency.
+fn is_emergency(code: Option<u16>) -> bool {
+    matches!(code, Some(7500 | 7600 | 7700))
 }
 
 /// A track that a plot may refresh.
@@ -170,6 +177,7 @@ impl Tracker {
             climb: plot.height.map(|height| Climb::new(plot.time_s, height)),
             code: plot.code,
             code_heard_s: plot.time_s,
+            code_before_emergency: None,
             code_turn_s: model.turn_s,
             is_code_doubtful: false,
             is_silent: plot.would_have_answered(model),
@@ -195,7 +203,8 @@ impl Tracker {
         }
         for (index, track) in self.tracks.iter_mut().enumerate() {
             if track.code == code && Some(index) != keeper && time_s - track.code_heard_s > CODE_LIFE_S {
-                track.code = None;
+                // the friendly answer came with it: without the code its age is not known any more
+                (track.code, track.is_friend, track.is_code_doubtful, track.code_before_emergency) = (None, false, false, None);
             }
         }
     }
@@ -205,6 +214,7 @@ impl Tracker {
         for track in &mut self.tracks {
             if track.is_code_doubtful && time_s - track.code_heard_s > CODE_LIFE_S {
                 (track.code, track.is_friend, track.is_code_doubtful) = (None, false, false);
+                track.code_before_emergency = None;
             }
         }
     }
@@ -319,6 +329,13 @@ impl Live {
             }
         }
         if plot.code.is_some() {
+            if !is_emergency(plot.code) {
+                self.code_before_emergency = None;
+            } else if !is_emergency(self.code) {
+                // a code that may be another aircraft's, or not heard for long, is not remembered (rule 1)
+                let is_sure = !self.is_code_doubtful && plot.time_s - self.code_heard_s <= CODE_LIFE_S;
+                self.code_before_emergency = self.code.filter(|_| is_sure);
+            }
             // not every radar asks mode 4
             self.is_friend = plot.is_friend || self.is_friend && plot.code == self.code;
             self.code = plot.code;
@@ -367,6 +384,7 @@ impl Live {
     fn take_over(&mut self, younger: Live) {
         if younger.code.is_some() && (self.code.is_none() || younger.code_heard_s > self.code_heard_s) {
             (self.code, self.code_heard_s, self.is_friend) = (younger.code, younger.code_heard_s, younger.is_friend);
+            self.code_before_emergency = younger.code_before_emergency.or(self.code_before_emergency).filter(|_| is_emergency(self.code));
             (self.code_turn_s, self.is_code_doubtful, self.is_silent) = (younger.code_turn_s, younger.is_code_doubtful, false);
         }
         self.is_silent |= self.code.is_none() && younger.is_silent;
@@ -418,12 +436,14 @@ impl Live {
             number: self.number,
             former_numbers: self.former_numbers.clone(),
             position: self.position_at(time_s),
+            plotted_position: Some(self.movement.position_at(self.movement.time_s)),
             velocity_mps: if has_velocity { self.movement.velocity_mps() } else { [0.0, 0.0] },
             has_velocity,
             altitude_ft: self.climb.and_then(|climb| climb.altitude_ft_at(time_s)),
             climb_fpm: self.climb.and_then(|climb| climb.climb_fpm_at(time_s)),
             code: self.code,
             code_age_s,
+            code_before_emergency: self.code_before_emergency,
             is_friend: self.is_friend && code_age_s <= CODE_LIFE_S,
             source: match (has_echo, has_answer) {
                 (true, true) => Source::Both,
@@ -465,6 +485,40 @@ mod tests {
             tracker.receive(&[plot(time_s, 0, [200.0 * time_s, 30_000.0], Some(code))], &models);
         }
         assert_eq!(numbers_and_codes(&tracker), [(4001, Some(4201))]);
+    }
+
+    #[test]
+    fn an_emergency_code_does_not_erase_the_one_before() {
+        let models = [radar_model("Approach").unwrap()];
+        let mut tracker = Tracker::new();
+        let mut before = Vec::new();
+        for (turn, code) in [4201, 4201, 7700, 7700, 4212].into_iter().enumerate() {
+            let time_s = turn as f64 * 4.8;
+            tracker.receive(&[plot(time_s, 0, [200.0 * time_s, 30_000.0], Some(code))], &models);
+            before.push(tracker.tracks[0].code_before_emergency);
+        }
+        assert_eq!(before, [None, None, Some(4201), Some(4201), None]);
+        assert_eq!(tracker.tracks.len(), 1);
+    }
+
+    /// Rule 1: its answer in mode 4 is old, and stays old when another aircraft says its code.
+    #[test]
+    fn a_friend_who_loses_its_code_to_another_is_no_friend_again() {
+        let models = [radar_model("Approach").unwrap(), radar_model("55G6 EWR").unwrap()];
+        let mut tracker = Tracker::new();
+        let answer = |time_s: f64, position: Flat| Plot { is_friend: true, ..plot(time_s, 0, position, Some(4201)) };
+        for turn in 0..4 {
+            let time_s = turn as f64 * 4.8;
+            tracker.receive(&[answer(time_s, [200.0 * time_s, 30_000.0])], &models);
+        }
+        // then only a radar that asks nothing sees it
+        for turn in 2..8 {
+            let time_s = turn as f64 * 10.0;
+            tracker.receive(&[plot(time_s, 1, [200.0 * time_s, 30_000.0], None)], &models);
+        }
+        tracker.receive(&[answer(72.0, [-60_000.0, -20_000.0])], &models);
+        assert_eq!(numbers_and_codes(&tracker), [(4001, None), (4002, Some(4201))]);
+        assert_eq!([tracker.tracks[0].is_friend, tracker.tracks[1].is_friend], [false, true]);
     }
 
     #[test]
