@@ -60,6 +60,7 @@ pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: imp
                 obstacles: &app.obstacles,
                 quiet_areas: &quiet_areas,
                 variation_deg: app.chart.variation_deg,
+                day_start_s: session.day_start_s(),
                 bullseye: app.chart.bullseye,
                 chart: &app.chart,
                 delta_s,

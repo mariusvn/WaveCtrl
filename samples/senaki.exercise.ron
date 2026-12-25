@@ -48,7 +48,7 @@
         (time_s: 203.0, subject: Callsign("HERKY51"), order: Level(160)),
         (time_s: 234.0, subject: Callsign("UZI31"), order: Level(30)),
         // number given by the tracker to the first echo from the north (crates/radar/tests/sample.rs)
-        (time_s: 253.0, subject: Track(4014), order: DeclareHostile),
+        (time_s: 253.0, subject: Track(4014), order: Declare(identity: Hostile, by: "SA")),
         (time_s: 280.0, subject: Callsign("COLT21"), order: Level(60)),
         (time_s: 280.0, subject: Callsign("DODGE11"), order: Ask(sector: "KC", level: 110)),
         (time_s: 285.0, subject: Callsign("COLT21"), order: Heading(Some(120))),

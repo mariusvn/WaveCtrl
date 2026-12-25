@@ -3,10 +3,12 @@
 use crate::canvas::Canvas;
 use crate::label::layout::{Ground, Layout, Priority, Request, Shape, grown, part_inside, usual_offset};
 use crate::label::{ClickActions, Composed, FieldKind, Ink, LabelContext, LabelKind, LabelProfile, LabelSize, Look, compose_lines, is_about};
+use crate::symbol::contact_symbol;
 use crate::theme::at_brightness;
 use crate::{Theme, View, map};
 use egui::{Color32, Pos2, Rect, Stroke, Vec2, vec2};
-use picture::{Chart, Conflict, Contact, ControlState, Flat, Source, Subject};
+use picture::identity::{self, Identity};
+use picture::{Chart, Conflict, Contact, ControlState, Flat, Subject};
 use std::collections::HashMap;
 
 /// Between two graduations of a speed vector.
@@ -19,8 +21,6 @@ const GRADUATIONS_APART: f32 = 5.0;
 const HISTORY_OPACITY: [f32; picture::HISTORY_LENGTH] = [0.68, 0.56, 0.44, 0.32, 0.20, 0.08];
 const HISTORY_RADIUS: f32 = 1.6;
 const LEADER_OPACITY: f32 = 0.6;
-/// Between a symbol and its leader.
-const LEADER_START: f32 = 8.0;
 /// How far from a symbol the mouse still points at it.
 const SYMBOL_REACH: f32 = 9.0;
 const ALTERNATION_S: f64 = 3.0;
@@ -45,6 +45,8 @@ pub struct Scene<'a> {
     /// `map::quiet_areas`: a label that chooses a place leaves them free when it can.
     pub quiet_areas: &'a [Rect],
     pub variation_deg: f64,
+    /// Seconds of the day at the start of the recording.
+    pub day_start_s: f64,
     pub bullseye: Option<Flat>,
     pub chart: &'a Chart,
     /// Real time since the last frame.
@@ -143,7 +145,8 @@ fn priority_of(contact: &Contact, is_in_conflict: bool, is_selected: bool) -> Pr
         _ if is_in_conflict => Priority::Conflict,
         _ if is_selected => Priority::Selected,
         ControlState::Assumed => Priority::Assumed,
-        ControlState::Announced | ControlState::Concerned | ControlState::Hostile => Priority::Watched,
+        ControlState::Announced | ControlState::Concerned => Priority::Watched,
+        _ if matches!(identity::of(contact), Identity::Hostile | Identity::Suspect) => Priority::Watched,
         ControlState::NotConcerned => Priority::Other,
     }
 }
@@ -201,19 +204,20 @@ impl Traffic {
         }
 
         self.gather_drawn_labels(scene);
+        let leader_start = scene.profile.symbols.around().leader_start;
         for label in &self.drawn {
             let flight = &self.flights[label.flight];
             let end = label.rect.clamp(flight.symbol);
             let leader = end - flight.symbol;
-            if leader.length() > LEADER_START + 1.0 {
-                let color = scene.theme.state(self.state_of(flight, scene)).gamma_multiply(LEADER_OPACITY);
-                canvas.line(flight.symbol + leader.normalized() * LEADER_START, end, 0.9, color);
+            if leader.length() > leader_start + 1.0 {
+                let color = color_of(flight, scene).gamma_multiply(LEADER_OPACITY);
+                canvas.line(flight.symbol + leader.normalized() * leader_start, end, 0.9, color);
             }
         }
         for (index, (contact, flight)) in self.flight_of.iter().zip(self.contacts(scene)) {
             if flight.is_visible {
                 let is = |special: Option<usize>| special == Some(*index);
-                draw_symbol(canvas, scene.theme, contact, flight, is(selected), is(speaking));
+                draw_symbol(canvas, scene, contact, flight, is(selected), is(speaking));
             }
         }
         for label in &self.drawn {
@@ -272,10 +276,6 @@ impl Traffic {
 
     fn contacts<'a>(&'a self, scene: &'a Scene) -> impl Iterator<Item = (&'a Contact, &'a Flight)> {
         scene.contacts.iter().zip(&self.flight_of).map(move |(contact, &index)| (contact, &self.flights[index]))
-    }
-
-    fn state_of(&self, flight: &Flight, scene: &Scene) -> ControlState {
-        flight.contact.map(|contact| scene.contacts[contact].work.state).unwrap_or_default()
     }
 
     /// The text that was drawn for this flight.
@@ -360,6 +360,7 @@ impl Traffic {
         let context = LabelContext {
             time_s: scene.time_s,
             variation_deg: scene.variation_deg,
+            day_start_s: scene.day_start_s,
             bullseye: scene.bullseye,
             chart: scene.chart,
             shows_alternate: self.clock_s.rem_euclid(2.0 * ALTERNATION_S) >= ALTERNATION_S,
@@ -371,7 +372,7 @@ impl Traffic {
             if !flight.is_visible {
                 continue;
             }
-            let style = scene.profile.style(LabelKind::of(contact));
+            let style = scene.profile.style(LabelKind::of(contact, scene.profile.symbols));
             compose_lines(&mut flight.composed, style.lines(style.at_rest), contact, &context);
             self.alternates |= flight.composed.alternates;
             if flight.composed.line_count() == 0 {
@@ -394,7 +395,7 @@ impl Traffic {
             self.layout.arrange(&self.requests, &ground, scene.delta_s);
         }
         if let Some(contact) = self.hovered.and_then(|hovered| self.flights[hovered].contact).map(|index| &scene.contacts[index]) {
-            let style = scene.profile.style(LabelKind::of(contact));
+            let style = scene.profile.style(LabelKind::of(contact, scene.profile.symbols));
             compose_lines(&mut self.hovered_label, style.lines(LabelSize::Extended), contact, &context);
         }
     }
@@ -428,7 +429,7 @@ impl Traffic {
             if contact.track.coasting_s.is_some() {
                 continue;
             }
-            let color = at_brightness(symbol_color(scene.theme, contact, flight), scene.layers.brightness.history);
+            let color = at_brightness(symbol_color(scene, contact, flight), scene.layers.brightness.history);
             for (position, opacity) in contact.track.history.iter().zip(HISTORY_OPACITY).take(scene.layers.history_dots as usize) {
                 let dot = projection.position(*position);
                 if scene.view.is_visible(dot, HISTORY_RADIUS) {
@@ -441,7 +442,7 @@ impl Traffic {
     fn draw_label(&self, canvas: &mut Canvas, scene: &Scene, label: &DrawnLabel) {
         let theme = scene.theme;
         let flight = &self.flights[label.flight];
-        let of_state = theme.state(self.state_of(flight, scene));
+        let of_state = color_of(flight, scene);
         let is_hovered = self.hovered == Some(label.flight);
         let look = if flight.is_in_conflict {
             canvas.rect(label.rect, theme.conflict_label, Stroke::new(1.0_f32, theme.conflict_text));
@@ -471,7 +472,7 @@ fn draw_vector(canvas: &mut Canvas, scene: &Scene, contact: &Contact, flight: &F
     if part_inside(flight.symbol, end, scene.view.rect).is_none() {
         return;
     }
-    let color = at_brightness(symbol_color(scene.theme, contact, flight), scene.layers.brightness.vectors);
+    let color = at_brightness(symbol_color(scene, contact, flight), scene.layers.brightness.vectors);
     if contact.track.coasting_s.is_some() {
         canvas.dashed_line(flight.symbol, end, 1.4, color, 4.0, 3.0);
     } else {
@@ -490,32 +491,27 @@ fn draw_vector(canvas: &mut Canvas, scene: &Scene, contact: &Contact, flight: &F
     }
 }
 
-fn symbol_color(theme: &Theme, contact: &Contact, flight: &Flight) -> Color32 {
-    if flight.is_in_conflict { theme.conflict } else { theme.state(contact.work.state) }
+/// Of its label and leader. A flight drawn here has a contact.
+fn color_of(flight: &Flight, scene: &Scene) -> Color32 {
+    flight.contact.map_or(scene.theme.not_concerned, |contact| scene.profile.color_of(scene.theme, &scene.contacts[contact]))
 }
 
-fn draw_symbol(canvas: &mut Canvas, theme: &Theme, contact: &Contact, flight: &Flight, is_selected: bool, is_speaking: bool) {
+fn symbol_color(scene: &Scene, contact: &Contact, flight: &Flight) -> Color32 {
+    if flight.is_in_conflict { scene.theme.conflict } else { scene.profile.color_of(scene.theme, contact) }
+}
+
+fn draw_symbol(canvas: &mut Canvas, scene: &Scene, contact: &Contact, flight: &Flight, is_selected: bool, is_speaking: bool) {
     let centre = flight.symbol;
-    let color = symbol_color(theme, contact, flight);
+    let color = symbol_color(scene, contact, flight);
+    let around = scene.profile.symbols.around();
     if is_speaking {
-        canvas.ring(centre, 13.0, 2.0, theme.speaking);
-        canvas.ring(centre, 18.0, 1.0, theme.speaking.gamma_multiply(0.5));
+        canvas.ring(centre, around.speaking_radii[0], 2.0, scene.theme.speaking);
+        canvas.ring(centre, around.speaking_radii[1], 1.0, scene.theme.speaking.gamma_multiply(0.5));
     }
     if is_selected {
-        canvas.ring(centre, 9.0, 1.2, color);
+        canvas.ring(centre, around.selected_radius, 1.2, color);
     }
-    if contact.track.coasting_s.is_some() {
-        canvas.dashed_line(centre + vec2(-5.0, -5.0), centre + vec2(5.0, 5.0), 1.3, color, 2.5, 2.0);
-        canvas.dashed_line(centre + vec2(5.0, -5.0), centre + vec2(-5.0, 5.0), 1.3, color, 2.5, 2.0);
-    } else if contact.work.state == ControlState::Hostile {
-        canvas.polyline(&[centre + vec2(-6.0, 3.0), centre + vec2(0.0, -6.0), centre + vec2(6.0, 3.0)], 2.0, color);
-        canvas.disc(centre + vec2(0.0, 1.0), 1.5, color);
-    } else if contact.track.source == Source::Echo {
-        canvas.line(centre + vec2(-5.0, 0.0), centre + vec2(5.0, 0.0), 1.7, color);
-        canvas.line(centre + vec2(0.0, -5.0), centre + vec2(0.0, 5.0), 1.7, color);
-    } else {
-        canvas.disc(centre, 4.0, color);
-    }
+    contact_symbol(canvas, scene.profile.symbols, contact, centre, color);
 }
 
 #[cfg(test)]
@@ -524,7 +520,7 @@ mod tests {
     use crate::canvas::kind;
     use crate::map::Layers;
     use picture::geometry::{METRES_PER_NM, MPS_PER_KNOT, offset};
-    use picture::{FlightPlan, Track, Work};
+    use picture::{FlightPlan, Source, Track, Work};
     use std::sync::Arc;
 
     #[derive(Default)]
@@ -557,6 +553,7 @@ mod tests {
                 obstacles: &[],
                 quiet_areas: &self.quiet_areas,
                 variation_deg: 0.0,
+                day_start_s: 0.0,
                 bullseye: None,
                 chart: &self.chart,
                 delta_s,

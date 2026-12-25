@@ -35,7 +35,7 @@ gantt
     Vectoring, search, alerts          :done, v2, 16:42, 15m
     Welcome, saved sessions, practice  :done, v3, 16:42, 11m
     Research, military displays        :done, mil, 16:55, 8m
-    Identity symbols, air defence      :mil2, 17:10, 15m
+    Identity symbols, air defence      :done, mil2, 17:10, 8m
 ```
 
 Critical path: shared types, then the slowest of model, renderer and labels, then integration. B1 waits for the labels, B2 and B3 for the

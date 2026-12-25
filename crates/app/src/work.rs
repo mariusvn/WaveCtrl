@@ -314,7 +314,11 @@ pub fn centre_on(app: &mut App, position: Flat) {
 }
 
 /// Gives an order and says it in the status bar.
-pub fn give(app: &mut App, subject: &Subject, order: Order) {
+pub fn give(app: &mut App, subject: &Subject, mut order: Order) {
+    if let Order::Declare { by, .. } = &mut order {
+        // a recording of elsewhere has no position, only a dash in its place
+        *by = app.own_sector().chars().filter(|letter| letter.is_alphanumeric()).collect();
+    }
     let Some(session) = &mut app.session else { return };
     let name = session.contact(subject).map(picture::Contact::name).unwrap_or_else(|| match subject {
         Subject::Callsign(callsign) => callsign.clone(),

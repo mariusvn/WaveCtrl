@@ -1,6 +1,7 @@
 //! Flight plans, and what controllers did with them. The state of a flight is the sum of the commands given until now: jumping in a
 //! recording therefore gives the same state as playing it, and Debrief reads the same list.
 
+use crate::identity::{self, Declaration, Identity};
 use crate::{Picture, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -38,7 +39,7 @@ pub struct FlightPlan {
     pub approach: Approach,
 }
 
-/// Decides the colour (PLAN.md, 5).
+/// Who works on the flight; it decides the colour (PLAN.md, 5). What the aircraft is, is another matter: `identity`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
 pub enum ControlState {
     /// Also an unknown echo.
@@ -50,8 +51,6 @@ pub enum ControlState {
     Assumed,
     /// Was transferred, or passes close: still of interest.
     Concerned,
-    /// Declared hostile by a controller.
-    Hostile,
 }
 
 /// Whom a command is about: a flight by its callsign, an echo without a plan by its track.
@@ -101,16 +100,30 @@ pub enum Order {
     Ask { sector: String, level: u16 },
     AcceptAsk,
     RefuseAsk,
+    /// `by`: the position of the controller who says it. `Pending` takes back what was said.
+    Declare { identity: Identity, by: String },
+    // The next four are only read, from files written before `Declare`.
     DeclareHostile,
     DeclareFriend,
     DeclareUnknown,
     DeclareNeutral,
+    /// How many aircraft the controller believes there are; 0 takes it back.
+    DeclareCount(u8),
+    /// "SU27"; empty, it is taken back.
+    DeclareType(String),
     /// The controller says that this echo flies the plan with this callsign. Given to a track, and lost with it.
     MatchPlan(String),
     UnmatchPlan,
     /// Name given by a controller to an echo.
     Name(String),
     Note(String),
+}
+
+impl Order {
+    /// The program writes the author when it gives the order.
+    pub fn declare(identity: Identity) -> Order {
+        Order::Declare { identity, by: String::new() }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -145,8 +158,11 @@ pub struct Work {
     pub ask: Option<Ask>,
     pub name: Option<String>,
     pub note: Option<String>,
-    pub is_declared_friend: bool,
-    pub is_declared_neutral: bool,
+    /// What a controller said it is, and who.
+    pub declaration: Option<Declaration>,
+    /// Said by a controller, never counted by a radar.
+    pub declared_count: Option<u8>,
+    pub declared_type: Option<String>,
     /// Callsign of the plan that a controller gave to this echo: no code says so.
     pub plan_by_hand: Option<String>,
 }
@@ -190,10 +206,13 @@ impl Work {
                 }
             }
             Order::RefuseAsk => self.ask = None,
-            Order::DeclareHostile => self.declare(ControlState::Hostile, false, false),
-            Order::DeclareFriend => self.declare(ControlState::NotConcerned, true, false),
-            Order::DeclareNeutral => self.declare(ControlState::NotConcerned, false, true),
-            Order::DeclareUnknown => self.declare(ControlState::NotConcerned, false, false),
+            Order::Declare { identity, by } => self.declare(identity, by, command.time_s),
+            Order::DeclareHostile => self.declare(Identity::Hostile, String::new(), command.time_s),
+            Order::DeclareFriend => self.declare(Identity::Friend, String::new(), command.time_s),
+            Order::DeclareNeutral => self.declare(Identity::Neutral, String::new(), command.time_s),
+            Order::DeclareUnknown => self.declare(Identity::Unknown, String::new(), command.time_s),
+            Order::DeclareCount(count) => self.declared_count = Some(count).filter(|&count| count > 0),
+            Order::DeclareType(name) => self.declared_type = Some(name).filter(|name| !name.is_empty()),
             Order::MatchPlan(callsign) => self.plan_by_hand = Some(callsign),
             Order::UnmatchPlan => self.plan_by_hand = None,
             Order::Name(name) => self.name = Some(name).filter(|name| !name.is_empty()),
@@ -201,8 +220,8 @@ impl Work {
         }
     }
 
-    fn declare(&mut self, state: ControlState, is_friend: bool, is_neutral: bool) {
-        (self.state, self.is_declared_friend, self.is_declared_neutral) = (state, is_friend, is_neutral);
+    fn declare(&mut self, identity: Identity, author: String, time_s: f64) {
+        self.declaration = (identity != Identity::Pending).then_some(Declaration { identity, author, time_s });
     }
 }
 
@@ -272,7 +291,7 @@ impl Contact {
         if let Some(plan) = &self.plan {
             return plan.callsign.clone();
         }
-        let letter = if self.work.state == ControlState::Hostile { 'H' } else { 'P' };
+        let letter = if identity::of(self) == Identity::Hostile { 'H' } else { 'P' };
         self.work.name.clone().unwrap_or_else(|| format!("{letter}{}", self.track.number))
     }
 
@@ -346,6 +365,25 @@ mod tests {
         board.give(command(24.0, Order::AcceptAsk));
         assert_eq!((state(&board, 23.0).ask.unwrap().level, state(&board, 23.0).exit_level), (110, None));
         assert_eq!((state(&board, 30.0).ask, state(&board, 30.0).exit_level), (None, Some(110)));
+    }
+
+    /// Hostile or not, a flight stays with whoever works on it.
+    #[test]
+    fn declaring_does_not_change_who_controls() {
+        let board = Board::new(vec![command(1.0, Order::Assume), command(2.0, Order::Declare { identity: Identity::Hostile, by: "SA".into() }), command(3.0, Order::declare(Identity::Pending))]);
+        let work = |time_s| board.works_at(time_s).into_values().next().unwrap();
+        assert_eq!(work(2.0).declaration, Some(Declaration { identity: Identity::Hostile, author: "SA".into(), time_s: 2.0 }));
+        assert_eq!((work(2.0).state, work(3.0).state, work(3.0).declaration), (ControlState::Assumed, ControlState::Assumed, None));
+    }
+
+    /// Files written before `Order::Declare` say the same as those written now.
+    #[test]
+    fn former_declarations_are_still_understood() {
+        let former = [(Order::DeclareHostile, Identity::Hostile), (Order::DeclareFriend, Identity::Friend), (Order::DeclareNeutral, Identity::Neutral), (Order::DeclareUnknown, Identity::Unknown)];
+        for (order, identity) in former {
+            let work = |order| Board::new(vec![command(1.0, order)]).works_at(1.0);
+            assert_eq!(work(order), work(Order::declare(identity)));
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! It is not who controls the flight (`ControlState`). A machine only ever recognises friends: no answer to mode 4 proves nothing, and
 //! suspect or hostile is always somebody's word.
 
-use crate::{Contact, ControlState};
+use crate::Contact;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
@@ -124,20 +124,8 @@ pub fn resolve(evidence: Evidence, declared: Option<Identity>) -> Known {
     Known { identity: declared, basis: Basis::Declared, contradicted_by: is_contradicted.then_some(basis) }
 }
 
-/// What the controller said of it.
-fn declared_identity(contact: &Contact) -> Option<Identity> {
-    let work = &contact.work;
-    if work.state == ControlState::Hostile {
-        Some(Identity::Hostile)
-    } else if work.is_declared_neutral {
-        Some(Identity::Neutral)
-    } else {
-        work.is_declared_friend.then_some(Identity::Friend)
-    }
-}
-
 pub fn known(contact: &Contact) -> Known {
-    resolve(Evidence::of(contact), declared_identity(contact))
+    resolve(Evidence::of(contact), contact.work.declaration.as_ref().map(|declaration| declaration.identity))
 }
 
 pub fn of(contact: &Contact) -> Identity {

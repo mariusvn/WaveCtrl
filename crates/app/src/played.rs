@@ -49,6 +49,7 @@ fn labels_of_the_sample_neither_overlap_nor_jump() {
             obstacles: &[],
             quiet_areas: &[],
             variation_deg: 0.0,
+            day_start_s: 0.0,
             bullseye: chart.bullseye,
             chart: &chart,
             delta_s,

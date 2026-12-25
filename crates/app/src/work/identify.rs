@@ -1,12 +1,14 @@
 //! "Identify a Contact": what a controller says an echo is, and the flight plan they give it. Nothing here is filled in from the
 //! simulator, nor suggested by it.
 
+use super::command_line::MOST_AIRCRAFT;
+use super::speech;
 use crate::app::App;
 use crate::control::draw;
 use crate::control::flight::{seen_by_text, source_text};
 use egui::{Align2, Key, Modifiers, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use i18n::tr;
-use picture::{Contact, ControlState, FlightPlan, Order, Subject, Work};
+use picture::{Contact, FlightPlan, Identity, Order, Subject};
 use std::collections::HashSet;
 use ui::dialog::{self, ButtonKind, DialogHeader};
 use ui::icons::{self, icon};
@@ -21,8 +23,10 @@ const PLAN_ROWS_SHOWN: f32 = 9.0;
 #[derive(Clone, PartialEq, Debug)]
 pub struct Identify {
     track: u32,
-    /// In the order of `declarations`.
-    declared: usize,
+    declared: Identity,
+    /// How many aircraft, as typed; empty: not said.
+    count: String,
+    aircraft_type: String,
     name: String,
     /// What `name` was when the dialog opened: declared hostile meanwhile, an echo is called otherwise by itself.
     first_name: String,
@@ -32,31 +36,51 @@ pub struct Identify {
     is_new: bool,
 }
 
-fn declarations() -> [(&'static str, Order); 4] {
-    [(tr!("Unknown"), Order::DeclareUnknown), (tr!("Friend"), Order::DeclareFriend), (tr!("Neutral"), Order::DeclareNeutral), (tr!("Hostile"), Order::DeclareHostile)]
+/// The choices, on two lines.
+const IDENTITIES: [&[Identity]; 2] = [&[Identity::Unknown, Identity::Neutral, Identity::Suspect, Identity::Hostile], &[Identity::Pending, Identity::AssumedFriend, Identity::Friend]];
+const TYPE_LENGTH: usize = 8;
+
+/// A type as a label writes it.
+pub fn type_text(typed: &str) -> String {
+    typed.trim().to_uppercase().chars().take(TYPE_LENGTH).collect()
 }
 
-fn declared(work: &Work) -> usize {
-    match work.state {
-        ControlState::Hostile => 3,
-        _ if work.is_declared_neutral => 2,
-        _ if work.is_declared_friend => 1,
-        _ => 0,
-    }
+fn declared(contact: &Contact) -> Identity {
+    contact.work.declaration.as_ref().map_or(Identity::Pending, |declaration| declaration.identity)
 }
 
 impl Identify {
     /// None for a flight: its plan says who it is.
     pub fn of(contact: &Contact) -> Option<Identify> {
         let work = &contact.work;
-        contact.plan.is_none().then(|| Identify { track: contact.track.number, declared: declared(work), name: contact.name(), first_name: contact.name(), note: work.note.clone().unwrap_or_default(), plan: None, is_new: true })
+        contact.plan.is_none().then(|| Identify {
+            track: contact.track.number,
+            declared: declared(contact),
+            count: work.declared_count.map(|count| count.to_string()).unwrap_or_default(),
+            aircraft_type: work.declared_type.clone().unwrap_or_default(),
+            name: contact.name(),
+            first_name: contact.name(),
+            note: work.note.clone().unwrap_or_default(),
+            plan: None,
+            is_new: true,
+        })
     }
 
     /// Only what was changed.
     fn orders(&self, contact: &Contact) -> Vec<Order> {
         let mut orders = Vec::new();
-        if self.declared != declared(&contact.work) {
-            orders.extend(declarations().into_iter().nth(self.declared).map(|(_, order)| order));
+        if self.declared != declared(contact) {
+            orders.push(Order::declare(self.declared));
+        }
+        let count = match self.count.trim() {
+            "" => Some(0),
+            typed => typed.parse::<u8>().ok().filter(|&count| count <= MOST_AIRCRAFT),
+        };
+        // what is not a number changes nothing
+        orders.extend(count.filter(|&count| count != contact.work.declared_count.unwrap_or(0)).map(Order::DeclareCount));
+        let aircraft_type = type_text(&self.aircraft_type);
+        if aircraft_type != contact.work.declared_type.as_deref().unwrap_or_default() {
+            orders.push(Order::DeclareType(aircraft_type));
         }
         let (name, note) = (self.name.trim(), self.note.trim());
         if name != self.first_name {
@@ -95,10 +119,18 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         dialog::body(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
             who(ui, contact, &session.picture().radars);
-            let place = field(ui, tr!("Declare"));
-            let mut segments = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            dialog::segmented(&mut segments, &mut form.declared, &declarations().map(|(name, _)| name));
-            let typed = [(tr!("Name"), &mut form.name), (tr!("Note"), &mut form.note)].map(|(name, text)| {
+            for (line, identities) in IDENTITIES.into_iter().enumerate() {
+                let place = field(ui, if line == 0 { tr!("Declare") } else { "" });
+                let mut segments = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                // on the other line: none of these
+                let mut chosen = identities.iter().position(|&identity| identity == form.declared).unwrap_or(usize::MAX);
+                let names: Vec<&str> = identities.iter().map(|&identity| speech::identity(identity)).collect();
+                if dialog::segmented(&mut segments, &mut chosen, &names) {
+                    form.declared = identities[chosen];
+                }
+            }
+            let texts = [(tr!("Name"), &mut form.name), (tr!("Number of aircraft"), &mut form.count), (tr!("Type"), &mut form.aircraft_type), (tr!("Note"), &mut form.note)];
+            let typed = texts.map(|(name, text)| {
                 let place = field(ui, name);
                 ui.put(place, egui::TextEdit::singleline(text).id_salt(name).margin(egui::Margin::symmetric(7, 4)).desired_width(place.width()))
             });
@@ -202,8 +234,16 @@ mod tests {
         let contact = echo();
         let form = Identify::of(&contact).unwrap();
         assert!(form.name == "P4041" && form.orders(&contact).is_empty());
-        let form = Identify { declared: 2, note: "No answer on guard ".into(), plan: Some("DODGE11".into()), ..form };
-        assert_eq!(form.orders(&contact), [Order::DeclareNeutral, Order::Note("No answer on guard".into()), Order::MatchPlan("DODGE11".into())]);
+        let form = Identify { declared: Identity::Neutral, count: "2".into(), aircraft_type: "c-130".into(), note: "No answer on guard ".into(), plan: Some("DODGE11".into()), ..form };
+        let expected = [
+            Order::declare(Identity::Neutral),
+            Order::DeclareCount(2),
+            Order::DeclareType("C-130".into()),
+            Order::Note("No answer on guard".into()),
+            Order::MatchPlan("DODGE11".into()),
+        ];
+        assert_eq!(form.orders(&contact), expected);
+        assert!(Identify { count: "many".into(), ..Identify::of(&contact).unwrap() }.orders(&contact).is_empty());
         // a name is taken back by leaving none
         let mut named = echo();
         named.work.name = Some("Bandit".into());

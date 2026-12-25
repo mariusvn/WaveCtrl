@@ -1,17 +1,40 @@
-//! Symbols of air defence: a half shape says the identity, its centre what the radars gave (docs/MILITARY.md, 6.2). Half shapes are those of
-//! aircraft, always upright. Colour never decides alone: the seven differ in black and white.
+//! Symbols of the traffic. Those of air traffic control say what the radars gave, and who is hostile. Those of air defence say the identity
+//! with a half shape, and what the radars gave in its centre (docs/MILITARY.md, 6.2). Half shapes are those of aircraft, always upright.
+//! Colour never decides alone: the seven differ in black and white.
 
 use crate::theme::{Theme, ThemeName};
 use crate::Canvas;
 use egui::{Color32, Pos2, Vec2, vec2};
-use picture::Source;
-use picture::identity::Identity;
+use picture::identity::{self, Identity};
+use picture::{Contact, Source};
+use serde::{Deserialize, Serialize};
 
-/// What a symbol fills around its centre, in points: labels, rings and the mouse keep out of it, or within it.
-pub const REACH: f32 = 9.0;
-/// Around the symbol of a selected flight, and around one that speaks.
-pub const SELECTED_RADIUS: f32 = 12.0;
-pub const SPEAKING_RADII: [f32; 2] = [15.0, 20.0];
+/// What the shapes and the colours of the traffic say.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum SymbolSet {
+    /// Who controls the flight.
+    #[default]
+    Control,
+    /// Friend or foe.
+    Identity,
+}
+
+/// What stands around a symbol, in points from its centre.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Around {
+    pub selected_radius: f32,
+    pub speaking_radii: [f32; 2],
+    pub leader_start: f32,
+}
+
+impl SymbolSet {
+    pub fn around(self) -> Around {
+        match self {
+            SymbolSet::Control => Around { selected_radius: 9.0, speaking_radii: [13.0, 18.0], leader_start: 8.0 },
+            SymbolSet::Identity => Around { selected_radius: 12.0, speaking_radii: [15.0, 20.0], leader_start: 11.0 },
+        }
+    }
+}
 
 const LINE_WIDTH: f32 = 2.0;
 const FRIEND_RADIUS: f32 = 8.0;
@@ -59,6 +82,25 @@ impl IdentityColors {
     }
 }
 
+/// The symbol of a contact, without the rings around it.
+pub fn contact_symbol(canvas: &mut Canvas, symbols: SymbolSet, contact: &Contact, centre: Pos2, color: Color32) {
+    let is_coasting = contact.track.coasting_s.is_some();
+    if symbols == SymbolSet::Identity {
+        identity_symbol(canvas, centre, identity::of(contact), contact.track.source, is_coasting, color);
+    } else if is_coasting {
+        canvas.dashed_line(centre + vec2(-5.0, -5.0), centre + vec2(5.0, 5.0), 1.3, color, 2.5, 2.0);
+        canvas.dashed_line(centre + vec2(5.0, -5.0), centre + vec2(-5.0, 5.0), 1.3, color, 2.5, 2.0);
+    } else if identity::of(contact) == Identity::Hostile {
+        canvas.polyline(&[centre + vec2(-6.0, 3.0), centre + vec2(0.0, -6.0), centre + vec2(6.0, 3.0)], 2.0, color);
+        canvas.disc(centre + vec2(0.0, 1.0), 1.5, color);
+    } else if contact.track.source == Source::Echo {
+        canvas.line(centre + vec2(-5.0, 0.0), centre + vec2(5.0, 0.0), 1.7, color);
+        canvas.line(centre + vec2(0.0, -5.0), centre + vec2(0.0, 5.0), 1.7, color);
+    } else {
+        canvas.disc(centre, 4.0, color);
+    }
+}
+
 pub fn identity_symbol(canvas: &mut Canvas, centre: Pos2, identity: Identity, source: Source, is_coasting: bool, color: Color32) {
     match identity {
         Identity::Pending => {}
@@ -98,12 +140,10 @@ pub fn own_radar(canvas: &mut Canvas, centre: Pos2, is_working: bool, color: Col
     }
 }
 
-/// `name`: of the point, when the mission gives it one.
-pub fn bullseye(canvas: &mut Canvas, centre: Pos2, name: &str, label_size: f32, color: Color32) {
-    canvas.ring(centre, 9.0, 1.2, color);
-    canvas.ring(centre, 5.0, 1.2, color);
-    canvas.disc(centre, 1.5, color);
-    canvas.text(centre + vec2(14.0, label_size * 0.35), name, label_size, false, color);
+/// The double circle of docs/mockups/control.png.
+pub fn bullseye(canvas: &mut Canvas, centre: Pos2, color: Color32) {
+    canvas.ring(centre, 6.0, 1.0, color);
+    canvas.ring(centre, 1.5, 1.0, color);
 }
 
 fn shape<const POINTS: usize>(canvas: &mut Canvas, centre: Pos2, points: &[Vec2; POINTS], color: Color32) {
@@ -146,11 +186,13 @@ mod tests {
         }
     }
 
+    /// So that the rings and the leader never touch it.
     #[test]
-    fn a_symbol_stays_within_its_reach() {
+    fn a_symbol_stays_within_what_stands_around_it() {
+        let reach = SymbolSet::Identity.around().leader_start;
         for identity in Identity::ALL {
             for instance in drawn(identity, Source::Echo, false).instances {
-                let is_near = |[x, y]: [f32; 2]| x.abs() <= REACH && y.abs() <= REACH;
+                let is_near = |[x, y]: [f32; 2]| x.hypot(y) <= reach;
                 assert!(is_near(instance.a) && is_near(instance.b), "{identity:?}");
             }
         }

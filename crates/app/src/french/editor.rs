@@ -4,6 +4,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Night", "Nuit"),
     ("Eurocontrol", "Eurocontrol"),
     ("American terminal", "Terminal américain"),
+    ("Air defence", "Défense aérienne"),
+    ("Orange", "Orange"),
     ("Copy this profile", "Copier ce profil"),
     ("in use", "utilisé"),
     ("built in", "intégré"),

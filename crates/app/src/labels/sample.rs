@@ -1,11 +1,14 @@
 //! The flight whose label is edited: one of the radar when there is one of that kind, else an invented one.
 
+use crate::app::App;
 use crate::session::Session;
 use picture::flight::{Ask, FlightPlan, Work};
 use picture::geometry::MPS_PER_KNOT;
+use picture::identity::{Declaration, Identity};
 use picture::{Contact, ControlState, HISTORY_LENGTH, HISTORY_STEP_S, Source, Subject, Track};
 use scope::Theme;
-use scope::label::{FieldKind, LabelKind};
+use scope::label::{FieldKind, LabelKind, LabelProfile};
+use scope::symbol::{IdentityColors, SymbolSet};
 use std::sync::Arc;
 
 pub struct Sample {
@@ -23,12 +26,12 @@ impl Default for Sample {
 
 impl Sample {
     /// Call it at each frame, before `contact`.
-    pub fn follow(&mut self, kind: LabelKind, session: Option<&Session>, selected: Option<&Subject>) {
+    pub fn follow(&mut self, kind: LabelKind, symbols: SymbolSet, session: Option<&Session>, selected: Option<&Subject>) {
         if self.kind != kind {
             *self = Sample { kind, subject: None, invented: invented(kind) };
         }
         let contacts: &[Contact] = session.map_or(&[], |session| &session.contacts);
-        let is_fit = |contact: &&Contact| LabelKind::of(contact) == kind && contact.track.coasting_s.is_none();
+        let is_fit = |contact: &&Contact| LabelKind::of(contact, symbols) == kind && contact.track.coasting_s.is_none();
         let find = |subject: &Subject| contacts.iter().find(|contact| is_about(subject, contact)).filter(is_fit);
         if let Some(selected) = selected.filter(|selected| find(selected).is_some()) {
             if self.subject.as_ref() != Some(selected) {
@@ -62,13 +65,19 @@ fn values_given(contact: &Contact) -> usize {
 fn invented(kind: LabelKind) -> Contact {
     let state = match kind {
         LabelKind::NotConcerned | LabelKind::Unknown | LabelKind::Departure => ControlState::NotConcerned,
+        LabelKind::Neutral | LabelKind::Suspect | LabelKind::Hostile => ControlState::NotConcerned,
         LabelKind::Announced => ControlState::Announced,
-        LabelKind::Assumed => ControlState::Assumed,
+        LabelKind::Assumed | LabelKind::Friend => ControlState::Assumed,
         LabelKind::Concerned | LabelKind::Arrival => ControlState::Concerned,
-        LabelKind::Hostile => ControlState::Hostile,
     };
-    let has_plan = !matches!(kind, LabelKind::Unknown | LabelKind::Hostile);
-    let is_ours = matches!(kind, LabelKind::Assumed | LabelKind::Concerned);
+    let declared = match kind {
+        LabelKind::Neutral => Some(Identity::Neutral),
+        LabelKind::Suspect => Some(Identity::Suspect),
+        LabelKind::Hostile => Some(Identity::Hostile),
+        _ => None,
+    };
+    let has_plan = declared.is_none() && kind != LabelKind::Unknown;
+    let is_ours = matches!(kind, LabelKind::Assumed | LabelKind::Friend | LabelKind::Concerned);
     let velocity_mps = [234.0 * MPS_PER_KNOT, 135.0 * MPS_PER_KNOT];
     let history = (1..=HISTORY_LENGTH).map(|step| velocity_mps.map(|speed_mps| -speed_mps * HISTORY_STEP_S * step as f64)).collect();
     let track = Track {
@@ -78,6 +87,7 @@ fn invented(kind: LabelKind) -> Contact {
         altitude_ft: Some(14_000.0),
         climb_fpm: Some(900.0),
         code: has_plan.then_some(4251),
+        is_friend: kind == LabelKind::Friend,
         source: if has_plan { Source::Both } else { Source::Echo },
         seen_by: vec![0, 1],
         history,
@@ -104,6 +114,9 @@ fn invented(kind: LabelKind) -> Contact {
         cleared_level_since_s: f64::INFINITY,
         heading: is_ours.then_some(300),
         speed: is_ours.then_some(250),
+        declaration: declared.map(|identity| Declaration { identity, author: "SA".into(), time_s: 0.0 }),
+        declared_count: declared.map(|_| 2),
+        declared_type: declared.map(|_| "SU27".into()),
         ask: (kind == LabelKind::Assumed).then(|| Ask { sector: "SU".into(), level: 180, since_s: 0.0 }),
         ..Work::default()
     };
@@ -136,11 +149,21 @@ pub fn example(kind: FieldKind) -> &'static str {
         FieldKind::TimeToPoint => "6min",
         FieldKind::RadarSource => "PS/2",
         FieldKind::Alert => "EMG",
+        FieldKind::Mode4 => "M4",
+        FieldKind::IdentityBasis => "SA 09:41",
+        FieldKind::DeclaredCount => "x2",
+        FieldKind::DeclaredType => "SU27",
     }
 }
 
-pub fn color(theme: &Theme, kind: LabelKind) -> egui::Color32 {
+pub fn color(theme: &Theme, profile: &LabelProfile, kind: LabelKind) -> egui::Color32 {
+    let colors = IdentityColors::of(theme, profile.is_hostile_red);
     match kind {
+        LabelKind::Unknown if profile.symbols == SymbolSet::Identity => colors.unknown,
+        LabelKind::Friend => colors.friend,
+        LabelKind::Neutral => colors.neutral,
+        LabelKind::Suspect => colors.hostile,
+        LabelKind::Hostile if profile.symbols == SymbolSet::Identity => colors.hostile,
         LabelKind::NotConcerned | LabelKind::Unknown => theme.not_concerned,
         LabelKind::Announced => theme.announced,
         LabelKind::Assumed => theme.assumed,
@@ -150,14 +173,25 @@ pub fn color(theme: &Theme, kind: LabelKind) -> egui::Color32 {
     }
 }
 
+/// Of the flight whose label is edited: its own, for one kind of air defence may have two.
+pub fn color_now(app: &App) -> egui::Color32 {
+    let (profile, kind) = (&app.profile, app.labels.kind);
+    if profile.symbols == SymbolSet::Identity && LabelKind::IDENTITIES.contains(&kind) {
+        return profile.color_of(&app.theme, app.labels.sample.contact(app.session.as_ref()).0);
+    }
+    color(&app.theme, profile, kind)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn invented_flights_are_of_their_kind() {
-        for kind in LabelKind::IN_THE_AIR {
-            assert_eq!(LabelKind::of(&invented(kind)), kind);
+        for symbols in [SymbolSet::Control, SymbolSet::Identity] {
+            for &kind in LabelKind::in_the_air(symbols) {
+                assert_eq!(LabelKind::of(&invented(kind), symbols), kind);
+            }
         }
     }
 }

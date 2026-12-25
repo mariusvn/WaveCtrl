@@ -142,7 +142,9 @@ fn build(files: Files, chart: &Chart) -> Result<Opened, String> {
     let is_on_chart = placement.is_some();
     // nothing of a chart of elsewhere holds here
     let mut placed = placement.map_or_else(Chart::default, |placement| Chart { placement: placement.clone(), ..placement.placed(chart) });
-    placed.bullseye = recording.bullseye(Side::Blue).or(placed.bullseye);
+    if let Some(bullseye) = recording.bullseye(Side::Blue) {
+        (placed.bullseye, placed.bullseye_name) = (Some(bullseye), recording.bullseye_name(Side::Blue).to_string());
+    }
     placed.variation_deg = exercise.variation_deg.unwrap_or(placed.variation_deg);
     if exercise.position.is_empty() {
         exercise.position = placed.sectors.first().map_or(NO_POSITION, |sector| sector.code.as_str()).to_string();
@@ -289,6 +291,11 @@ impl Session {
     /// Seconds since the start of the recording.
     pub fn time_s(&self) -> f64 {
         self.moment.picture.time_s
+    }
+
+    /// Seconds of the day at the start of the recording.
+    pub fn day_start_s(&self) -> f64 {
+        f64::from(second_of_day(self.start_unix_s, 0.0))
     }
 
     pub fn picture(&self) -> &Picture {

@@ -4,10 +4,10 @@ use super::draw::{self, ButtonKind, Segment};
 use crate::app::App;
 use crate::session::Session;
 use crate::widgets::GOOD;
-use crate::work::{Menu, MenuKind};
+use crate::work::{Menu, MenuKind, speech};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use i18n::tr;
-use picture::{Approach, BreakSide, Chart, Contact, ControlState, FlightPlan, Order, RadarStatus, Source, Subject, Track, Work};
+use picture::{Approach, BreakSide, Chart, Contact, ControlState, FlightPlan, Identity, Order, RadarStatus, Source, Subject, Track, Work};
 use scope::Theme;
 use ui::icons::icon;
 use ui::theme;
@@ -137,18 +137,14 @@ pub fn seen_by_text(track: &Track, radars: &[RadarStatus]) -> String {
 
 fn echo(ui: &mut Ui, session: &Session, theme: &Theme, contact: &Contact) -> Option<Asked> {
     let track = &contact.track;
-    let is_hostile = contact.work.state == ControlState::Hostile;
-    let (is_friend, is_neutral) = (contact.work.is_declared_friend, contact.work.is_declared_neutral);
-    let (state_name, state_color) = if is_hostile {
-        (tr!("Hostile"), theme.hostile)
-    } else if is_friend {
-        (tr!("Friend"), GOOD)
-    } else if is_neutral {
-        (tr!("Neutral"), theme::TEXT)
-    } else {
-        (tr!("Unknown"), theme::WEAK)
+    let known = picture::identity::known(contact);
+    let state_color = match known.identity {
+        Identity::Pending | Identity::Unknown => theme::WEAK,
+        Identity::AssumedFriend | Identity::Friend => GOOD,
+        Identity::Neutral => theme::TEXT,
+        Identity::Suspect | Identity::Hostile => theme.hostile,
     };
-    header(ui, &contact.name(), source_text(track.source), "", state_name, state_color);
+    header(ui, &contact.name(), source_text(track.source), "", speech::identity(known.identity), state_color);
     match track.coasting_s {
         Some(coasting_s) => pair(ui, tr!("Seen by"), tr!("nobody"), &tr!("for {seconds} s", seconds = coasting_s as u32), theme::WARN),
         None => pair(ui, tr!("Seen by"), &seen_by_text(track, &session.picture().radars), "", theme::WEAK),
@@ -161,7 +157,17 @@ fn echo(ui: &mut Ui, session: &Session, theme: &Theme, contact: &Contact) -> Opt
         None => pair(ui, tr!("Squawk"), "---", tr!("no answer"), theme::WEAK),
     }
     if track.is_friend {
-        pair(ui, tr!("Mode 4"), tr!("valid"), tr!("a friend"), GOOD);
+        pair(ui, tr!("Mode 4"), tr!("valid"), tr!("a friend"), if known.contradicted_by.is_some() { theme::WARN } else { GOOD });
+    }
+    let declaration = contact.work.declaration.as_ref();
+    if let Some(declaration) = declaration {
+        let author = if declaration.author.is_empty() { "---" } else { declaration.author.as_str() };
+        pair(ui, tr!("Declared by"), author, &session.clock(declaration.time_s), theme::WEAK);
+    }
+    let count = contact.work.declared_count.map(|count| super::aircraft_text(count.into()));
+    if let Some(what) = contact.work.declared_type.clone().or_else(|| count.clone()) {
+        let note = count.filter(|_| contact.work.declared_type.is_some()).unwrap_or_default();
+        pair(ui, tr!("Declared as"), &what, &note, theme::WEAK);
     }
     let (level, trend, trend_color) = level_now(track);
     pair(ui, tr!("Level now"), &level, &trend, trend_color);
@@ -171,16 +177,22 @@ fn echo(ui: &mut Ui, session: &Session, theme: &Theme, contact: &Contact) -> Opt
     ui.add_space(6.0);
     let (rect, _) = draw::row(ui, 36.0, Sense::hover());
     ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, theme::BORDER));
-    let choice = |text, is_on| Segment { text, is_on, fill_on: theme::SEL_BG, tooltip: "" };
-    let is_unknown = !(is_hostile || is_friend || is_neutral);
-    let choices = [choice(tr!("Unknown"), is_unknown), choice(tr!("Friend"), is_friend), choice(tr!("Neutral"), is_neutral), choice(tr!("Hostile"), is_hostile)];
-    let (frame, clicked) = draw::segments(ui, egui::pos2(rect.right() - 8.0, rect.center().y), ui.id().with("declare"), &choices);
-    draw::put(ui, egui::pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, draw::cut(ui, tr!("Declare it"), draw::body(), theme::WEAK, frame.left() - rect.left() - 14.0));
-    let orders = [Order::DeclareUnknown, Order::DeclareFriend, Order::DeclareNeutral, Order::DeclareHostile];
-    let declared = clicked.filter(|&choice| !choices[choice].is_on).and_then(|choice| orders.into_iter().nth(choice)).map(Asked::Order);
+    let now = declaration.map_or(Identity::Pending, |declaration| declaration.identity);
+    let first = declare(ui, rect, now, &[Identity::Unknown, Identity::Neutral, Identity::Suspect, Identity::Hostile]);
+    draw::put(ui, egui::pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, draw::cut(ui, tr!("It is"), draw::body(), theme::WEAK, first.0.left() - rect.left() - 14.0));
+    let (rect, _) = draw::row(ui, 30.0, Sense::hover());
+    let second = declare(ui, rect, now, &[Identity::Pending, Identity::AssumedFriend, Identity::Friend]);
+    let declared = first.1.or(second.1).map(|identity| Asked::Order(Order::declare(identity)));
     let (rect, _) = draw::row(ui, 30.0, Sense::hover());
     let mut line = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(8.0, 3.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
     if draw::button(&mut line, tr!("Identify…"), ButtonKind::Plain, 160.0).clicked() { Some(Asked::Identify) } else { declared }
+}
+
+/// Some of the identities, at the right end of a row; returns where they are and the one that was chosen.
+fn declare(ui: &mut Ui, row: Rect, now: Identity, identities: &[Identity]) -> (Rect, Option<Identity>) {
+    let segments: Vec<Segment> = identities.iter().map(|&identity| Segment { text: speech::identity(identity), is_on: identity == now, fill_on: theme::SEL_BG, tooltip: "" }).collect();
+    let (frame, clicked) = draw::segments(ui, egui::pos2(row.right() - 8.0, row.center().y), ui.id().with(("declare", identities.len())), &segments);
+    (frame, clicked.map(|choice| identities[choice]).filter(|&identity| identity != now))
 }
 
 fn state_text(work: &Work, theme: &Theme) -> (&'static str, Color32) {
@@ -190,7 +202,6 @@ fn state_text(work: &Work, theme: &Theme) -> (&'static str, Color32) {
         ControlState::Assumed => (tr!("Assumed"), GOOD),
         ControlState::Concerned if work.transferred_to.is_some() => (tr!("Transferred"), theme.concerned),
         ControlState::Concerned => (tr!("In view"), theme.concerned),
-        ControlState::Hostile => (tr!("Hostile"), theme.hostile),
     }
 }
 

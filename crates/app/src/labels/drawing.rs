@@ -145,7 +145,7 @@ fn place_fields(placed: &mut Vec<Placed>, lines: &[Line], composed: &Composed) -
 pub fn show(app: &mut App, ui: &mut Ui, height: f32) {
     let (area, background) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let (kind, size) = (app.labels.kind, app.labels.size);
-    let of_state = sample::color(&app.theme, kind);
+    let of_state = sample::color_now(app);
     let Drawing { mut composed, mut placed, mut dragged } = std::mem::take(&mut app.labels.drawing);
     let lines = app.profile.style(kind).lines(size);
     let (contact, _) = app.labels.sample.contact(app.session.as_ref());
@@ -265,6 +265,7 @@ pub fn context(app: &App, shows_alternate: bool) -> LabelContext<'_> {
     LabelContext {
         time_s: app.session.as_ref().map_or(0.0, |session| session.time_s()),
         variation_deg: app.chart.variation_deg,
+        day_start_s: app.session.as_ref().map_or(0.0, |session| session.day_start_s()),
         bullseye: app.chart.bullseye,
         chart: &app.chart,
         shows_alternate,

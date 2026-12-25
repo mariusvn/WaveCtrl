@@ -5,7 +5,7 @@ use super::speech;
 use crate::app::App;
 use egui::{Color32, FontId, Key, Ui};
 use i18n::tr;
-use picture::{Approach, BreakSide, Chart, Contact, ControlState, Order, Subject};
+use picture::{Approach, BreakSide, Chart, Contact, ControlState, Identity, Order, Subject};
 use ui::theme;
 
 #[derive(Default)]
@@ -27,6 +27,9 @@ pub struct Understood {
     pub orders: Vec<Order>,
 }
 
+/// That an echo may be said to be.
+pub const MOST_AIRCRAFT: u8 = 99;
+
 /// Orders that could be taken for the beginning of a callsign.
 const LONG_ORDERS: [&str; 3] = ["BL", "BR", "SI"];
 
@@ -40,12 +43,33 @@ fn find<'a>(word: &str, contacts: &'a [Contact]) -> Option<&'a Contact> {
     })
 }
 
+/// The controller's word on an echo.
+fn declared(word: &str) -> Option<Identity> {
+    Some(match word {
+        "PENDING" => Identity::Pending,
+        "UNKNOWN" => Identity::Unknown,
+        "AFRIEND" => Identity::AssumedFriend,
+        "FRIEND" => Identity::Friend,
+        "NEUTRAL" => Identity::Neutral,
+        "SUSPECT" => Identity::Suspect,
+        "HOSTILE" => Identity::Hostile,
+        _ => return None,
+    })
+}
+
 /// "C160", "H120", "S180", "X", "D KTS"…; `rest` gives the words after it to the orders that need one.
 fn order<'a>(word: &str, rest: &mut impl Iterator<Item = &'a str>, contact: &Contact, chart: &Chart) -> Result<Order, String> {
     let upper = word.to_uppercase();
     let value = |text: &str, greatest: u16| text.parse::<u16>().ok().filter(|&value| value <= greatest);
     let not_understood = || tr!("“{word}” is not an order", word = word);
     let is_echo = contact.plan.is_none();
+    let identity = declared(&upper);
+    if !is_echo && (identity.is_some() || ["COUNT", "TYPE"].contains(&upper.as_str())) {
+        return Err(tr!("{name} is identified by its transponder", name = contact.name()));
+    }
+    if let Some(identity) = identity {
+        return Ok(Order::declare(identity));
+    }
     match upper.as_str() {
         "A" => return Ok(Order::Assume),
         "R" => return Ok(Order::Release),
@@ -53,11 +77,12 @@ fn order<'a>(word: &str, rest: &mut impl Iterator<Item = &'a str>, contact: &Con
         "SI" => return Ok(Order::Approach(Approach::Straight)),
         "BL" => return Ok(Order::Approach(Approach::Break(BreakSide::Left))),
         "BR" => return Ok(Order::Approach(Approach::Break(BreakSide::Right))),
-        "HOSTILE" | "FRIEND" | "NEUTRAL" | "UNKNOWN" if !is_echo => return Err(tr!("{name} is identified by its transponder", name = contact.name())),
-        "HOSTILE" => return Ok(Order::DeclareHostile),
-        "FRIEND" => return Ok(Order::DeclareFriend),
-        "NEUTRAL" => return Ok(Order::DeclareNeutral),
-        "UNKNOWN" => return Ok(Order::DeclareUnknown),
+        "COUNT" => {
+            let count = rest.next().and_then(|count| count.parse::<u8>().ok()).filter(|&count| count <= MOST_AIRCRAFT);
+            return count.map(Order::DeclareCount).ok_or_else(|| tr!("How many aircraft?").to_string());
+        }
+        // none: it is taken back
+        "TYPE" => return Ok(Order::DeclareType(rest.next().map(super::identify::type_text).unwrap_or_default())),
         "H" => return Ok(Order::Heading(None)),
         "S" => return Ok(Order::Speed(None)),
         "T" => {
@@ -195,7 +220,7 @@ mod tests {
         assert_eq!(read("ENFLD11 C160", None), Ok(("ENFLD11".into(), vec![Order::Level(160)])));
         assert_eq!(read("enf h070 s250 d vekta", None), Ok(("ENFLD11".into(), vec![Order::Heading(Some(70)), Order::Speed(Some(250)), Order::Direct("VEKTA".into())])));
         assert_eq!(read("T", Some("HAWG41")), Ok(("HAWG41".into(), vec![Order::Transfer("KC".into())])));
-        assert_eq!(read("P4033 hostile", None), Ok(("P4033".into(), vec![Order::DeclareHostile])));
+        assert_eq!(read("P4033 hostile count 2 type su-27", None), Ok(("P4033".into(), vec![Order::declare(Identity::Hostile), Order::DeclareCount(2), Order::DeclareType("SU-27".into())])));
         assert_eq!(read("HAWG41 bl", None), Ok(("HAWG41".into(), vec![Order::Approach(Approach::Break(BreakSide::Left))])));
         // no flight is called so, even if one began with these letters
         assert_eq!(read("SI", Some("HAWG41")), read("HAWG41 SI", None));
@@ -206,7 +231,7 @@ mod tests {
     #[test]
     fn refuses_what_it_does_not_understand() {
         // two flights begin with an H; no such point; no such level; a plan already says who it is
-        for wrong in ["H C160", "ENFLD11 D NOWHERE", "ENFLD11 C9000", "ENFLD11 HOSTILE", "P4033 BR", "ENFLD11 é", "C160"] {
+        for wrong in ["H C160", "ENFLD11 D NOWHERE", "ENFLD11 C9000", "ENFLD11 HOSTILE", "ENFLD11 COUNT 2", "P4033 COUNT many", "P4033 BR", "ENFLD11 é", "C160"] {
             assert!(read(wrong, None).is_err(), "{wrong}");
         }
     }

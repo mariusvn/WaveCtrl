@@ -10,7 +10,7 @@ use crate::{Args, approach, bars, control, coverage, debrief, labels, practice, 
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Key, Rect, RichText, Ui};
 use i18n::tr;
-use picture::{Chart, Order, Subject};
+use picture::{Chart, Identity, Order, Subject};
 use scope::label::LabelProfile;
 use scope::map::{Layers, MapShapes};
 use scope::traffic::Traffic;
@@ -408,8 +408,8 @@ impl App {
                     self.order(Order::Transfer(sector));
                 }
             }
-            DeclareHostile => self.order(Order::DeclareHostile),
-            DeclareUnknown => self.order(Order::DeclareUnknown),
+            DeclareHostile => self.order(Order::declare(Identity::Hostile)),
+            DeclareUnknown => self.order(Order::declare(Identity::Unknown)),
             AcknowledgeConflict => match &mut self.session {
                 Some(session) if session.alert().is_some() => session.acknowledge(),
                 _ => self.control.alerts.acknowledge(),

@@ -4,7 +4,7 @@ use crate::app::App;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Ui, Vec2};
 use i18n::tr;
 use picture::conflict::{LevelProbe, Near};
-use picture::{Contact, Order, Subject, geometry};
+use picture::{Contact, Identity, Order, Subject, geometry};
 use ui::theme;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -156,14 +156,13 @@ fn direct_rows(contact: &Contact, chart: &picture::Chart) -> Vec<Row> {
 }
 
 fn identity_rows(contact: &Contact) -> Vec<Row> {
-    let is_hostile = contact.work.state == picture::ControlState::Hostile;
-    vec![
-        Row::plain(tr!("Unknown").into(), Order::DeclareUnknown).current(!(is_hostile || contact.work.is_declared_friend || contact.work.is_declared_neutral)),
-        Row::plain(tr!("Friend").into(), Order::DeclareFriend).current(contact.work.is_declared_friend),
-        Row::plain(tr!("Neutral").into(), Order::DeclareNeutral).current(contact.work.is_declared_neutral),
-        Row::plain(tr!("Hostile").into(), Order::DeclareHostile).current(is_hostile),
-        Row { value: tr!("Identify…").into(), note: tr!("Name, note, flight plan").into(), note_color: theme::WEAK, is_current: false, choice: Choice::Identify },
-    ]
+    let declared = contact.work.declaration.as_ref().map_or(Identity::Pending, |declaration| declaration.identity);
+    let row = |identity| {
+        let row = Row::plain(super::speech::identity(identity).into(), Order::declare(identity)).current(identity == declared);
+        if identity == Identity::Pending { row.noted(tr!("Nobody says"), theme::WEAK) } else { row }
+    };
+    let identify = Row { value: tr!("Identify…").into(), note: tr!("Name, note, flight plan").into(), note_color: theme::WEAK, is_current: false, choice: Choice::Identify };
+    Identity::ALL.into_iter().map(row).chain([identify]).collect()
 }
 
 /// The menu that is open, if any; a choice or a click elsewhere closes it.

@@ -7,6 +7,7 @@ use crate::control::draw;
 use egui::{Sense, Stroke, Ui, pos2};
 use i18n::tr;
 use scope::label::{LabelKind, LabelSize};
+use scope::symbol::SymbolSet;
 use scope::theme::ThemeName;
 use std::borrow::Cow;
 use ui::icons::icon;
@@ -30,7 +31,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 }
 
 fn built_in_name(index: usize) -> &'static str {
-    [tr!("Night"), tr!("Eurocontrol"), tr!("American terminal")][index]
+    [tr!("Night"), tr!("Eurocontrol"), tr!("American terminal"), tr!("Air defence")][index]
 }
 
 fn profiles(app: &mut App, ui: &mut Ui) {
@@ -94,6 +95,11 @@ fn profiles(app: &mut App, ui: &mut Ui) {
     let place = pieces::named(ui, tr!("Letter size"));
     let size_name = |size: f32| Cow::Owned(i18n::format_decimal(size as f64, usize::from(size.fract() != 0.0)));
     pieces::select(ui, place, tr!("Letter size"), &mut app.profile.label_size, &LABEL_SIZES, size_name);
+    if app.profile.symbols == SymbolSet::Identity {
+        let place = pieces::named(ui, tr!("Hostile"));
+        let color_name = |is_red: bool| Cow::Borrowed(if is_red { tr!("Red") } else { tr!("Orange") });
+        pieces::select(ui, place, tr!("Hostile"), &mut app.profile.is_hostile_red, &[false, true], color_name);
+    }
     ui.add_space(3.0);
 }
 
@@ -125,12 +131,12 @@ fn kinds(app: &mut App, ui: &mut Ui) {
     if !is_open {
         return;
     }
-    for (title, kinds) in [(tr!("In the air"), &LabelKind::IN_THE_AIR[..]), (tr!("On the ground"), &LabelKind::ON_THE_GROUND[..])] {
+    for (title, kinds) in [(tr!("In the air"), LabelKind::in_the_air(app.profile.symbols)), (tr!("On the ground"), &LabelKind::ON_THE_GROUND[..])] {
         list_title(ui, title);
         for &kind in kinds {
             let count = edit::count(app.profile.style(kind).lines(app.labels.size));
             let note = if count == 1 { tr!("1 field").to_string() } else { tr!("{count} fields", count = count) };
-            if list_row(ui, app.labels.kind == kind, Some(sample::color(&app.theme, kind)), kind.label(), &note).clicked() {
+            if list_row(ui, app.labels.kind == kind, Some(sample::color(&app.theme, &app.profile, kind)), kind.label(), &note).clicked() {
                 let size = app.labels.size;
                 super::show_label(app, kind, size);
             }
@@ -150,8 +156,7 @@ fn more_menu(app: &mut App, ui: &mut Ui) {
     let top = ui.cursor().top();
     let left = ui.cursor().left();
     if draw::menu_row(ui, MENU_WIDTH, tr!("Put back as built in"), "", false) {
-        // the built-in profiles are in the order of their themes
-        let built_in = app.labels.built_in[app.profile.theme as usize].style(kind).clone();
+        let built_in = super::origin(app).style(kind).clone();
         *app.profile.style_mut(kind) = built_in;
     }
     ui.painter().line_segment([pos2(left, top), pos2(left + MENU_WIDTH, top)], Stroke::new(1.0_f32, theme::BORDER));

@@ -25,6 +25,7 @@ use pieces::ButtonLook;
 use sample::Sample;
 use scope::Theme;
 use scope::label::{Composed, Field, FieldKind, LabelKind, LabelProfile, LabelSize};
+use scope::symbol::SymbolSet;
 use std::path::PathBuf;
 use ui::dialog::{self, ButtonKind, DialogHeader};
 use ui::icons::icon;
@@ -70,7 +71,7 @@ pub struct State {
     /// Read from the user's file at the first need.
     library: Library,
     is_library_open: bool,
-    built_in: [LabelProfile; 3],
+    built_in: [LabelProfile; 4],
     in_use: InUse,
 
     /// The label being edited.
@@ -201,7 +202,10 @@ fn use_profile(app: &mut App, in_use: InUse) {
     state.redo.clear();
     state.renamed = None;
     let (kind, size) = (state.kind, state.size);
-    show_label(app, kind, size);
+    let in_the_air = LabelKind::in_the_air(app.profile.symbols);
+    let has_kind = in_the_air.contains(&kind) || LabelKind::ON_THE_GROUND.contains(&kind);
+    let usual_kind = if app.profile.symbols == SymbolSet::Identity { LabelKind::Friend } else { LabelKind::Assumed };
+    show_label(app, if has_kind { kind } else { usual_kind }, size);
 }
 
 /// A new profile, not saved yet, the same as the one in use.
@@ -302,10 +306,16 @@ fn undo_or_redo(app: &mut App, is_redo: bool) {
     app.theme = Theme::named(app.profile.theme);
 }
 
+/// The built-in profile that the one in use looks like.
+fn origin(app: &App) -> &LabelProfile {
+    let built_in = &app.labels.built_in;
+    // the others are in the order of their themes
+    if app.profile.symbols == SymbolSet::Identity { &built_in[built_in.len() - 1] } else { &built_in[app.profile.theme as usize] }
+}
+
 /// A field as the built-in profile writes it, with its prefix and its rules.
 fn usual_field(app: &App, shows: FieldKind) -> Field {
-    // the built-in profiles are in the order of their themes
-    let built_in = &app.labels.built_in[app.profile.theme as usize];
+    let built_in = origin(app);
     let same_kind = std::iter::once(built_in.style(app.labels.kind));
     let mut styles = same_kind.chain(&built_in.styles);
     let find = |style: &scope::label::LabelStyle| [&style.normal, &style.extended, &style.reduced].into_iter().find_map(|lines| edit::field(lines, edit::find(lines, shows)?).cloned());
@@ -327,7 +337,7 @@ fn show_label(app: &mut App, kind: LabelKind, size: LabelSize) {
 /// Everything between the information bar and the status bar.
 pub fn show(app: &mut App, ui: &mut Ui) {
     open_library(app);
-    app.labels.sample.follow(app.labels.kind, app.session.as_ref(), app.selected.as_ref());
+    app.labels.sample.follow(app.labels.kind, app.profile.symbols, app.session.as_ref(), app.selected.as_ref());
     let is_typing = ui.ctx().text_edit_focused();
     // any of them, those of the whole window included
     let has_dialog = ui.ctx().memory(|memory| memory.top_modal_layer().is_some());
@@ -387,7 +397,7 @@ fn bar(app: &mut App, ui: &mut Ui) {
         let name = tr!("Copy to Other States…");
         let button = pieces::button(ui, Some(icon!("copy")), if is_narrow { "" } else { name }, ButtonLook::Plain, true, Sense::click());
         if button.on_hover_text(tr!("Give this label to other kinds of flights")).clicked() {
-            let kinds = LabelKind::IN_THE_AIR.into_iter().chain(LabelKind::ON_THE_GROUND);
+            let kinds = LabelKind::in_the_air(app.profile.symbols).iter().copied().chain(LabelKind::ON_THE_GROUND);
             app.labels.copy_dialog = Some(CopyDialog { kinds: kinds.filter(|&kind| kind != app.labels.kind).map(|kind| (kind, false)).collect(), has_all_sizes: false });
         }
     });
@@ -512,7 +522,9 @@ mod tests {
     #[test]
     fn built_in_profiles_are_in_the_order_of_their_themes() {
         let state = State::default();
-        assert!(state.built_in.iter().enumerate().all(|(index, profile)| profile.theme as usize == index));
+        let [of_themes @ .., of_air_defence] = &state.built_in;
+        assert!(of_themes.iter().enumerate().all(|(index, profile)| profile.theme as usize == index && profile.symbols == SymbolSet::Control));
+        assert_eq!(of_air_defence.symbols, SymbolSet::Identity);
         // and the field selected at first is the one of the mock-up
         let lines = state.built_in[0].style(state.kind).lines(state.size);
         assert_eq!(state.selected.and_then(|spot| edit::field(lines, spot)).map(|field| field.shows), Some(FieldKind::ClearedLevel));

@@ -313,7 +313,7 @@ fn write_exercise(session: &Session, path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::practice;
-    use picture::{Chart, Exercise, Order, Subject};
+    use picture::{Chart, Exercise, Identity, Order, Subject};
     use std::io::Cursor;
 
     /// A folder of its own, removed with it.
@@ -396,6 +396,18 @@ mod tests {
         assert!(!path.exists() && path.with_extension(ASIDE).exists());
     }
 
+    /// As the first version of the program wrote them.
+    #[test]
+    fn former_files_are_still_read() {
+        for (written, identity) in [("DeclareHostile", Identity::Hostile), ("DeclareFriend", Identity::Friend), ("DeclareNeutral", Identity::Neutral), ("DeclareUnknown", Identity::Unknown)] {
+            let commands = format!("(commands: [(time_s: 253.0, subject: Track(4014), order: {written})])");
+            let of_session = ron::from_str::<SavedSession>(&commands).unwrap().commands;
+            assert_eq!(of_session, ron::from_str::<Exercise>(&commands).unwrap().commands);
+            let works = picture::Board::new(of_session).works_at(300.0);
+            assert_eq!(works[&Subject::Track(4014)].declaration.as_ref().map(|declaration| declaration.identity), Some(identity));
+        }
+    }
+
     #[test]
     fn an_exercise_is_read_again_beside_a_recording() {
         for typed in ["evening", "evening.ron", "evening.exercise.ron", "evening.acmi"] {
@@ -403,7 +415,7 @@ mod tests {
         }
         let folder = Folder::new("exercise");
         let mut session = Session::new(opened(), 100.0, || {});
-        session.give(&Subject::Track(4001), Order::DeclareHostile);
+        session.give(&Subject::Track(4001), Order::declare(Identity::Hostile));
         let path = folder.0.join("evening.exercise.ron");
         write_exercise(&session, &path).unwrap();
         let read: Exercise = ron::from_str(&fs::read_to_string(&path).unwrap()).unwrap();

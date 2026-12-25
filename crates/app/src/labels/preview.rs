@@ -3,10 +3,11 @@
 use super::drawing::context;
 use super::{Section, pieces, sample};
 use crate::app::App;
-use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Rect, Sense, Stroke, Ui, pos2, vec2};
 use i18n::tr;
-use picture::{Contact, ControlState, Source};
+use picture::Contact;
 use scope::label::{Composed, Ink, LabelSize, Look, compose_lines};
+use scope::symbol::contact_symbol;
 use scope::{Canvas, View};
 use ui::panels::{body_font, fit_text};
 use ui::theme;
@@ -65,7 +66,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 fn draw(app: &App, ui: &Ui, picture: Rect, contact: &Contact, composed: &Composed, look: Look) {
     let theme = &app.theme;
     let label_size = app.profile.label_size;
-    let of_state = sample::color(theme, app.labels.kind);
+    let of_state = sample::color_now(app);
     let color = if look == Look::Conflict { theme.conflict } else { of_state };
     let size = composed.size(label_size);
     let mut view = View { centre: contact.track.position, rect: picture, ..View::default() };
@@ -91,10 +92,11 @@ fn draw(app: &App, ui: &Ui, picture: Rect, contact: &Contact, composed: &Compose
     }
     canvas.line(symbol, symbol + vector, 1.4, color);
     let leader = label.clamp(symbol) - symbol;
-    if composed.line_count() > 0 && leader.length() > 9.0 {
-        canvas.line(symbol + leader.normalized() * 8.0, symbol + leader, 0.9, of_state.gamma_multiply(0.6));
+    let leader_start = app.profile.symbols.around().leader_start;
+    if composed.line_count() > 0 && leader.length() > leader_start + 1.0 {
+        canvas.line(symbol + leader.normalized() * leader_start, symbol + leader, 0.9, of_state.gamma_multiply(0.6));
     }
-    draw_symbol(&mut canvas, contact, symbol, color);
+    contact_symbol(&mut canvas, app.profile.symbols, contact, symbol, color);
     if composed.line_count() > 0 {
         match look {
             Look::Plain => {}
@@ -104,17 +106,4 @@ fn draw(app: &App, ui: &Ui, picture: Rect, contact: &Contact, composed: &Compose
         composed.paint(&mut canvas, &Ink { theme, of_state, look, label_size }, label.min, usize::MAX);
     }
     scope::render::paint(ui.painter(), &view, None, theme, canvas);
-}
-
-/// As `scope::traffic` draws them.
-fn draw_symbol(canvas: &mut Canvas, contact: &Contact, centre: Pos2, color: Color32) {
-    if contact.work.state == ControlState::Hostile {
-        canvas.polyline(&[centre + vec2(-6.0, 3.0), centre + vec2(0.0, -6.0), centre + vec2(6.0, 3.0)], 2.0, color);
-        canvas.disc(centre + vec2(0.0, 1.0), 1.5, color);
-    } else if contact.track.source == Source::Echo {
-        canvas.line(centre + vec2(-5.0, 0.0), centre + vec2(5.0, 0.0), 1.7, color);
-        canvas.line(centre + vec2(0.0, -5.0), centre + vec2(0.0, 5.0), 1.7, color);
-    } else {
-        canvas.disc(centre, 4.0, color);
-    }
 }

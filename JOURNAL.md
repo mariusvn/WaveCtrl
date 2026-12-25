@@ -17,8 +17,9 @@ cargo run --release -p wavectrl -- samples/senaki.acmi --at 300
 
 1. **Contrôle** (F1) : clique le « 180 » de l'étiquette ENFLD11, tire le *symbole* d'un avion blanc pour lui donner un cap, tape `HERKY51 C160` en bas, Ctrl+F pour chercher, Espace pour jouer. L'alerte de conflit vient vers 09:43.
 2. **Approche** (F4) : guide HAWG41 jusqu'au seuil. À 09:47:30, COLT21 fait un **break** à gauche à Kobuleti : circuit vu de dessus, branches, phrases.
-3. **Débriefing** (F5) : le Mi-24P et le Ka-50 qu'aucun radar ne voit, et pourquoi. **Couverture** (F3) : clique dans les montagnes. **Étiquettes** (F2) : tire un champ, `Ctrl+S`.
-4. Puis ouvre un **vrai enregistrement Tacview de DCS** au Caucase : la carte se place toute seule dessus (vérifié avec des coordonnées calculées, pas avec un vrai fichier). C'est ce que j'aimerais le plus que tu essaies.
+3. **Profil militaire** : F2, « Défense aérienne », puis F1.
+4. **Débriefing** (F5) : le Mi-24P et le Ka-50 qu'aucun radar ne voit, et pourquoi. **Couverture** (F3) : clique dans les montagnes. **Étiquettes** (F2) : tire un champ, `Ctrl+S`.
+5. Puis ouvre un **vrai enregistrement Tacview de DCS** au Caucase : la carte se place toute seule dessus (vérifié avec des coordonnées calculées, pas avec un vrai fichier). C'est ce que j'aimerais le plus que tu essaies.
 
 Images dans `docs/progress/`, recherche sur les radars militaires dans `docs/MILITARY.md`. Tes questions à trancher sont juste en dessous.
 
@@ -60,10 +61,14 @@ Each has a choice made meanwhile.
 20. The controller's side is always blue.
 21. A session taken back opens paused where one stopped. Play at once instead?
 
+**Military profile**
+22. A hostile is orange, as `PLAN.md` says, red being kept for alerts. DCS players expect red: it is a choice in the label editor. Which one by default?
+23. The tactical calculations (see the top): do you want them, and how?
+
 ## Platforms
 | System | What was checked |
 |---|---|
-| Linux x86-64 | built, 234 tests, every view looked at, with software Vulkan |
+| Linux x86-64 | built, 239 tests, every view looked at, with software Vulkan |
 | Windows x86-64 | cross-compiled and linked into a complete `wavectrl.exe` (GNU toolchain); never run: Wine does not start on this machine. The icon was left out of that check |
 | macOS ARM | everything compiles; the final link needs Apple's SDK, which only a Mac has |
 
@@ -83,7 +88,8 @@ The graphics card's own time was not measured: this machine has none.
 ## After the roadmap
 **Military overhead breaks** (asked on the way). A flight can come "by the overhead": along the axis at pattern altitude, a hard turn over the runway, downwind, base, final. `picture::pattern` finds the leg from the track alone, and recognises a break nobody announced. Approach shows the pattern from above and its altitude, says the words, and puts straight-ins and breaks in one sequence. Orders: `BL`, `BR`, `SI` in the command line, or the Flight panel. Checked: COLT21 breaks left at Kobuleti at 650 s of the sample, which now lasts 15 minutes; one track is kept through a 3.5 g break, with or without a transponder. Missing: `break_interval_s` is not used yet.
 
-**Military displays** (asked on the way): `docs/MILITARY.md`, with sources and what could not be verified. Built from it: identity apart from control and its symbols. Not built: see the top.
+**Military displays** (asked on the way): `docs/MILITARY.md`, with sources and what could not be verified. Built from it: identity apart from control (pending, unknown, assumed friend, friend, neutral, suspect, hostile), always with who said it; and "Air defence", a fourth label profile with its own symbols, told apart without colour (`docs/progress/air-defence.png`, choose it in F2). The machine alone never says more than pending, friend (a valid mode 4 answer) or assumed friend (a plan of our side matched by its code). The Night profile did not change.
+Not built: sections 6.4 and 6.5 of that document, the tactical calculations. A safety filter stopped the agent that was writing them; nothing was written in their place.
 
 **Two critical reviews** by agents who had not written the code: 48 findings, nearly all fixed. The gravest, that no test saw: a silent echo could take the name of a flight just lost; the last code of a recording was shown from its first second; the wheel could give a clearance by accident; a panel once closed could not be opened again; the talkdown went on for an aircraft no radar saw; a real DCS file opened 700 km from the map.
 

@@ -445,6 +445,7 @@ impl Backdrop {
             obstacles: &[name],
             quiet_areas: &self.quiet_areas,
             variation_deg: self.chart.variation_deg,
+            day_start_s: 0.0,
             bullseye: self.chart.bullseye,
             chart: &self.chart,
             delta_s,

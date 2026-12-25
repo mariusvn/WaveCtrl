@@ -27,7 +27,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             return ui::panels::message(ui, tr!("Click a field of the label to change it"));
         };
         let Some(mut field) = edit::field(app.profile.style(kind).lines(size), spot).cloned() else { return };
-        let of_state = sample::color(&app.theme, kind);
+        let of_state = sample::color_now(app);
         let folded = &mut app.labels.folded;
         if pieces::section(ui, tr!("Field"), field.shows.label(), &mut folded[Section::Field as usize]).1 {
             content(ui, &mut field);
@@ -76,8 +76,9 @@ fn content(ui: &mut Ui, field: &mut Field) {
 /// The conditions that mean something for this field.
 fn conditions_to_show(kind: FieldKind) -> &'static [Visible] {
     match kind {
-        FieldKind::ExitLevel => &Visible::ALL,
+        FieldKind::ExitLevel => &[Visible::Always, Visible::WhenAssigned, Visible::WhenDifferentFromLevel, Visible::WhenAskedOrAgreed],
         FieldKind::ClearedLevel => &[Visible::Always, Visible::WhenAssigned, Visible::WhenDifferentFromLevel],
+        FieldKind::IdentityBasis | FieldKind::Mode4 => &[Visible::Always, Visible::WhenContradicted],
         _ => &[Visible::Always, Visible::WhenAssigned],
     }
 }
@@ -192,12 +193,12 @@ fn also_shown(app: &mut App, ui: &mut Ui, field: &Field) {
     for (column, size) in LabelSize::ALL.into_iter().enumerate() {
         fit_text(ui, pos2(left_of(column) + 7.0, head.center().y), size.label(), body_font(), theme::WEAK, left_of(column + 1) - left_of(column) - 10.0);
     }
-    let is_in_the_air = LabelKind::IN_THE_AIR.contains(&app.labels.kind);
-    let kinds = if is_in_the_air { &LabelKind::IN_THE_AIR[..] } else { &LabelKind::ON_THE_GROUND[..] };
+    let in_the_air = LabelKind::in_the_air(app.profile.symbols);
+    let kinds = if in_the_air.contains(&app.labels.kind) { in_the_air } else { &LabelKind::ON_THE_GROUND[..] };
     for &kind in kinds {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), pieces::ROW_HEIGHT), Sense::hover());
         ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0_f32, theme::BORDER));
-        ui.painter().rect_filled(Rect::from_center_size(pos2(row.left() + 11.0, row.center().y), Vec2::splat(8.0)), 0.0, sample::color(&app.theme, kind));
+        ui.painter().rect_filled(Rect::from_center_size(pos2(row.left() + 11.0, row.center().y), Vec2::splat(8.0)), 0.0, sample::color(&app.theme, &app.profile, kind));
         fit_text(ui, pos2(row.left() + 23.0, row.center().y), kind.label(), body_font(), theme::TEXT, left_of(0) - row.left() - 28.0);
         for (column, size) in LabelSize::ALL.into_iter().enumerate() {
             let place = Rect::from_x_y_ranges(left_of(column)..=left_of(column + 1), row.y_range());

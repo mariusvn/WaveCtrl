@@ -2,6 +2,7 @@
 //! (`docs/mockups/source/Main.html`).
 
 use crate::canvas::{Canvas, text_width};
+use crate::symbol;
 use crate::theme::{Theme, at_brightness};
 use crate::view::View;
 use egui::{Color32, Pos2, Rect, Stroke, vec2};
@@ -20,7 +21,7 @@ pub struct Layers {
     pub rings: bool,
     /// Limits, minimum levels, names of the neighbours.
     pub sectors: bool,
-    /// Points, beacons and airways.
+    /// Points, beacons, airways and the bullseye.
     pub points: bool,
     pub history: bool,
     pub vectors: bool,
@@ -184,6 +185,7 @@ pub fn quiet_areas(areas: &mut Vec<Rect>, view: &View, chart: &Chart, shapes: &M
             let triangle = Rect::from_points(&point_triangle(view.to_screen(point.position)));
             point_name(view, point).into_iter().for_each(|name| add(name.rect().union(triangle)));
         }
+        bullseye_name(view, chart).into_iter().for_each(|name| add(name.rect()));
     }
 }
 
@@ -379,6 +381,12 @@ fn point_name<'a>(view: &View, point: &'a Point) -> Option<Name<'a>> {
     is_drawn.then(|| Name::new(centre + vec2(9.0, 3.0), point.name.as_str(), 11.0))
 }
 
+fn bullseye_name<'a>(view: &View, chart: &'a Chart) -> Option<Name<'a>> {
+    let centre = view.to_screen(chart.bullseye?);
+    let is_drawn = !chart.bullseye_name.is_empty() && view.points_per_nm() > NAMES_FROM && view.is_visible(centre, 60.0);
+    is_drawn.then(|| Name::new(centre + vec2(10.0, 4.0), chart.bullseye_name.as_str(), 11.0))
+}
+
 fn points(canvas: &mut Canvas, view: &View, color: Color32, chart: &Chart) {
     for point in &chart.points {
         let centre = view.to_screen(point.position);
@@ -395,6 +403,15 @@ fn points(canvas: &mut Canvas, view: &View, color: Color32, chart: &Chart) {
         if view.is_visible(centre, 10.0) {
             canvas.ring(centre, 6.0, 1.0, color);
             canvas.ring(centre, 1.5, 1.0, color);
+        }
+    }
+    if let Some(bullseye) = chart.bullseye {
+        let centre = view.to_screen(bullseye);
+        if view.is_visible(centre, 10.0) {
+            symbol::bullseye(canvas, centre, color);
+        }
+        if let Some(name) = bullseye_name(view, chart) {
+            name.draw(canvas, color);
         }
     }
 }

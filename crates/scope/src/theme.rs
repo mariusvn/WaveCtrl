@@ -227,7 +227,6 @@ impl Theme {
             ControlState::Announced => self.announced,
             ControlState::Assumed => self.assumed,
             ControlState::Concerned => self.concerned,
-            ControlState::Hostile => self.hostile,
         }
     }
 }

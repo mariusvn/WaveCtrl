@@ -15,6 +15,8 @@ pub struct Chart {
     /// East is positive: a magnetic bearing is the true one minus this.
     pub variation_deg: f64,
     pub bullseye: Option<Flat>,
+    /// What pilots call it, when it has a name of its own.
+    pub bullseye_name: String,
     /// Closed polygon of the sea.
     pub sea: Vec<Flat>,
     /// The part of it that is a coast, drawn as a line.

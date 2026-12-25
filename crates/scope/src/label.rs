@@ -5,10 +5,12 @@
 
 use crate::canvas::Canvas;
 use crate::font;
+use crate::symbol::{IdentityColors, SymbolSet};
 use crate::theme::{Theme, ThemeName};
 use egui::{Color32, Pos2, Rect, Stroke, Vec2, vec2};
 use i18n::tr;
 use picture::geometry::{MPS_PER_KNOT, bearing_deg, distance_m, distance_nm};
+use picture::identity::{self, Basis, Identity};
 use picture::{Chart, Contact, ControlState, Flat, Source, Subject};
 use serde::{Deserialize, Serialize};
 use std::fmt::{Arguments, Write};
@@ -27,6 +29,11 @@ pub enum LabelKind {
     /// An echo or a code without a flight plan.
     Unknown,
     Hostile,
+    // With the symbols of air defence; so are `Unknown`, pending or not, and `Hostile`.
+    /// Assumed or not.
+    Friend,
+    Neutral,
+    Suspect,
     /// On the ground: kept in the profile for the tower, not used by the radar yet.
     Arrival,
     Departure,
@@ -35,11 +42,30 @@ pub enum LabelKind {
 impl LabelKind {
     pub const IN_THE_AIR: [LabelKind; 6] =
         [LabelKind::NotConcerned, LabelKind::Announced, LabelKind::Assumed, LabelKind::Concerned, LabelKind::Unknown, LabelKind::Hostile];
+    pub const IDENTITIES: [LabelKind; 5] = [LabelKind::Unknown, LabelKind::Friend, LabelKind::Neutral, LabelKind::Suspect, LabelKind::Hostile];
     pub const ON_THE_GROUND: [LabelKind; 2] = [LabelKind::Arrival, LabelKind::Departure];
 
-    pub fn of(contact: &Contact) -> LabelKind {
+    /// Those that the traffic in the air takes with these symbols.
+    pub fn in_the_air(symbols: SymbolSet) -> &'static [LabelKind] {
+        match symbols {
+            SymbolSet::Control => &LabelKind::IN_THE_AIR,
+            SymbolSet::Identity => &LabelKind::IDENTITIES,
+        }
+    }
+
+    pub fn of(contact: &Contact, symbols: SymbolSet) -> LabelKind {
+        let identity = identity::of(contact);
+        if symbols == SymbolSet::Identity {
+            return match identity {
+                Identity::Pending | Identity::Unknown => LabelKind::Unknown,
+                Identity::AssumedFriend | Identity::Friend => LabelKind::Friend,
+                Identity::Neutral => LabelKind::Neutral,
+                Identity::Suspect => LabelKind::Suspect,
+                Identity::Hostile => LabelKind::Hostile,
+            };
+        }
         match contact.work.state {
-            ControlState::Hostile => LabelKind::Hostile,
+            _ if identity == Identity::Hostile => LabelKind::Hostile,
             ControlState::NotConcerned if contact.plan.is_none() => LabelKind::Unknown,
             ControlState::NotConcerned => LabelKind::NotConcerned,
             ControlState::Announced => LabelKind::Announced,
@@ -56,6 +82,9 @@ impl LabelKind {
             LabelKind::Concerned => tr!("Concerned"),
             LabelKind::Unknown => tr!("Unknown"),
             LabelKind::Hostile => tr!("Declared hostile"),
+            LabelKind::Friend => tr!("Friend"),
+            LabelKind::Neutral => tr!("Neutral"),
+            LabelKind::Suspect => tr!("Suspect"),
             LabelKind::Arrival => tr!("Arrival"),
             LabelKind::Departure => tr!("Departure"),
         }
@@ -108,10 +137,16 @@ pub enum FieldKind {
     TimeToPoint,
     RadarSource,
     Alert,
+    /// A valid answer to the encrypted question. No answer proves nothing, and is not written.
+    Mode4,
+    /// Who or what says the identity, and what contradicts it.
+    IdentityBasis,
+    DeclaredCount,
+    DeclaredType,
 }
 
 impl FieldKind {
-    pub const ALL: [FieldKind; 22] = [
+    pub const ALL: [FieldKind; 26] = [
         FieldKind::Callsign,
         FieldKind::NextSector,
         FieldKind::Level,
@@ -134,6 +169,10 @@ impl FieldKind {
         FieldKind::TimeToPoint,
         FieldKind::RadarSource,
         FieldKind::Alert,
+        FieldKind::Mode4,
+        FieldKind::IdentityBasis,
+        FieldKind::DeclaredCount,
+        FieldKind::DeclaredType,
     ];
 
     pub fn label(self) -> &'static str {
@@ -160,6 +199,10 @@ impl FieldKind {
             FieldKind::TimeToPoint => tr!("Time to a point"),
             FieldKind::RadarSource => tr!("Radar source"),
             FieldKind::Alert => tr!("Alert"),
+            FieldKind::Mode4 => tr!("Mode 4"),
+            FieldKind::IdentityBasis => tr!("Source of the identity"),
+            FieldKind::DeclaredCount => tr!("Declared number"),
+            FieldKind::DeclaredType => tr!("Declared type"),
         }
     }
 
@@ -178,7 +221,7 @@ impl FieldKind {
     /// Comes from the last plots: nothing is known of it once the track coasts.
     fn is_measured(self) -> bool {
         use FieldKind::*;
-        matches!(self, Level | ClimbArrow | GroundSpeed | ClimbRate | MagneticHeading | Bullseye | TimeToPoint | RadarSource)
+        matches!(self, Level | ClimbArrow | GroundSpeed | ClimbRate | MagneticHeading | Bullseye | TimeToPoint | RadarSource | Mode4)
     }
 }
 
@@ -192,10 +235,13 @@ pub enum Visible {
     WhenDifferentFromLevel,
     /// Another sector asks for this exit level, or it was agreed and is not the cleared one.
     WhenAskedOrAgreed,
+    /// A machine recognises a friend, and the controller says something else.
+    WhenContradicted,
 }
 
 impl Visible {
-    pub const ALL: [Visible; 4] = [Visible::Always, Visible::WhenAssigned, Visible::WhenDifferentFromLevel, Visible::WhenAskedOrAgreed];
+    pub const ALL: [Visible; 5] =
+        [Visible::Always, Visible::WhenAssigned, Visible::WhenDifferentFromLevel, Visible::WhenAskedOrAgreed, Visible::WhenContradicted];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -203,6 +249,7 @@ impl Visible {
             Visible::WhenAssigned => tr!("When it was given"),
             Visible::WhenDifferentFromLevel => tr!("When it differs from the level"),
             Visible::WhenAskedOrAgreed => tr!("When it is asked or agreed"),
+            Visible::WhenContradicted => tr!("When the identity is contradicted"),
         }
     }
 
@@ -216,6 +263,7 @@ impl Visible {
                 _ => true,
             },
             Visible::WhenAskedOrAgreed => is_exit_level_discussed(contact),
+            Visible::WhenContradicted => is_contradicted(contact),
         }
     }
 }
@@ -227,10 +275,12 @@ pub enum FieldColor {
     Pink,
     Yellow,
     Red,
+    /// That of an assumed flight.
+    White,
 }
 
 impl FieldColor {
-    pub const ALL: [FieldColor; 4] = [FieldColor::OfState, FieldColor::Pink, FieldColor::Yellow, FieldColor::Red];
+    pub const ALL: [FieldColor; 5] = [FieldColor::OfState, FieldColor::Pink, FieldColor::Yellow, FieldColor::Red, FieldColor::White];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -238,6 +288,7 @@ impl FieldColor {
             FieldColor::Pink => tr!("Pink"),
             FieldColor::Yellow => tr!("Yellow"),
             FieldColor::Red => tr!("Red"),
+            FieldColor::White => tr!("White"),
         }
     }
 
@@ -247,6 +298,7 @@ impl FieldColor {
             FieldColor::Pink => theme.negotiation,
             FieldColor::Yellow => theme.caution,
             FieldColor::Red => theme.conflict,
+            FieldColor::White => theme.assumed,
         }
     }
 }
@@ -261,11 +313,21 @@ pub enum Condition {
     Coasting,
     /// 7500, 7600 or 7700.
     EmergencyCode,
+    Assumed,
+    /// As `Visible::WhenContradicted`.
+    Contradicted,
 }
 
 impl Condition {
-    pub const ALL: [Condition; 5] =
-        [Condition::InNegotiation, Condition::NotReachedAfter60s, Condition::TransferredWithoutExitLevel, Condition::Coasting, Condition::EmergencyCode];
+    pub const ALL: [Condition; 7] = [
+        Condition::InNegotiation,
+        Condition::NotReachedAfter60s,
+        Condition::TransferredWithoutExitLevel,
+        Condition::Coasting,
+        Condition::EmergencyCode,
+        Condition::Assumed,
+        Condition::Contradicted,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -274,6 +336,8 @@ impl Condition {
             Condition::TransferredWithoutExitLevel => tr!("Transferred without exit level"),
             Condition::Coasting => tr!("Lost by the radars"),
             Condition::EmergencyCode => tr!("Emergency code"),
+            Condition::Assumed => tr!("Assumed"),
+            Condition::Contradicted => tr!("Identity contradicted"),
         }
     }
 
@@ -286,6 +350,8 @@ impl Condition {
             Condition::TransferredWithoutExitLevel => contact.work.transferred_to.is_some() && contact.exit_level().is_none(),
             Condition::Coasting => contact.track.coasting_s.is_some(),
             Condition::EmergencyCode => emergency(contact).is_some(),
+            Condition::Assumed => contact.work.state == ControlState::Assumed,
+            Condition::Contradicted => is_contradicted(contact),
         }
     }
 }
@@ -460,6 +526,9 @@ pub struct LabelProfile {
     pub theme: ThemeName,
     /// Height of an em, in points.
     pub label_size: f32,
+    pub symbols: SymbolSet,
+    /// With the symbols of air defence. Otherwise orange: red says that something must be done now.
+    pub is_hostile_red: bool,
     pub styles: Vec<LabelStyle>,
 }
 
@@ -470,15 +539,16 @@ impl Default for LabelProfile {
 }
 
 impl LabelProfile {
-    pub fn built_in() -> [LabelProfile; 3] {
-        [LabelProfile::night(), LabelProfile::eurocontrol(), LabelProfile::american_terminal()]
+    /// One for each theme, in their order, then the one of air defence.
+    pub fn built_in() -> [LabelProfile; 4] {
+        [LabelProfile::night(), LabelProfile::eurocontrol(), LabelProfile::american_terminal(), LabelProfile::air_defence()]
     }
 
-    /// Of a file that does not hold this kind: as in the Night profile.
+    /// Of a file that does not hold this kind: as in the Night profile, or in the one of air defence.
     pub fn style(&self, kind: LabelKind) -> &LabelStyle {
-        static NIGHT: OnceLock<LabelProfile> = OnceLock::new();
-        let find = |profile: &'static LabelProfile| profile.styles.iter().find(|style| style.kind == kind);
-        let missing = || find(NIGHT.get_or_init(LabelProfile::night)).expect("the built-in profile has every kind");
+        static USUAL: OnceLock<[LabelProfile; 2]> = OnceLock::new();
+        let usual = || USUAL.get_or_init(|| [LabelProfile::night(), LabelProfile::air_defence()]);
+        let missing = || usual().iter().flat_map(|profile| &profile.styles).find(|style| style.kind == kind).expect("one of the two has every kind");
         self.styles.iter().find(|style| style.kind == kind).unwrap_or_else(missing)
     }
 
@@ -491,9 +561,26 @@ impl LabelProfile {
         &mut self.styles[index]
     }
 
+    /// Of the symbol, the label, the vector and the history of a contact, out of a conflict.
+    pub fn color_of(&self, theme: &Theme, contact: &Contact) -> Color32 {
+        let identity = identity::of(contact);
+        match self.symbols {
+            SymbolSet::Identity => IdentityColors::of(theme, self.is_hostile_red).color(identity),
+            SymbolSet::Control if identity == Identity::Hostile => theme.hostile,
+            SymbolSet::Control => theme.state(contact.work.state),
+        }
+    }
+
     /// The reference: docs/mockups/control.png.
     pub fn night() -> LabelProfile {
-        LabelProfile { name: "Night".into(), theme: ThemeName::Night, label_size: 12.5, styles: styles_of_night() }
+        LabelProfile {
+            name: "Night".into(),
+            theme: ThemeName::Night,
+            label_size: 12.5,
+            symbols: SymbolSet::Control,
+            is_hostile_red: false,
+            styles: styles_of_night(),
+        }
     }
 
     /// Eurocontrol's report EEC 292: the cleared and exit levels of a flight on the frequency are always written.
@@ -524,6 +611,11 @@ impl LabelProfile {
             }
         }
         profile
+    }
+
+    /// Friend or foe: docs/MILITARY.md, 6.
+    pub fn air_defence() -> LabelProfile {
+        LabelProfile { name: "Air defence".into(), symbols: SymbolSet::Identity, styles: styles_of_air_defence(), ..LabelProfile::night() }
     }
 }
 
@@ -598,11 +690,57 @@ fn styles_of_night() -> Vec<LabelStyle> {
     ]
 }
 
+fn styles_of_air_defence() -> Vec<LabelStyle> {
+    use FieldKind::*;
+    let fields = |kinds: &[FieldKind]| kinds.iter().map(|kind| Field::new(*kind)).collect::<Line>();
+    // the colour says the identity: what one controls is told by its name
+    let named = |others: &[FieldKind]| [vec![Field::new(Callsign).bold().rule(Condition::Assumed, FieldColor::White)], fields(others)].concat();
+    let measured = |kinds: &[FieldKind]| [vec![alert()], fields(kinds)].concat();
+    let movement = || measured(&[Level, ClimbArrow, GroundSpeed]);
+    let basis = || Field::new(IdentityBasis).rule(Condition::Contradicted, FieldColor::Yellow);
+    let contradiction = || vec![basis().visible(Visible::WhenContradicted)];
+    let style = |kind, reduced, normal, extended| LabelStyle { kind, at_rest: LabelSize::Normal, reduced, normal, extended };
+    let foe = |kind| {
+        style(
+            kind,
+            vec![named(&[]), measured(&[Level]), contradiction()],
+            vec![named(&[DeclaredCount]), movement(), contradiction()],
+            vec![named(&[DeclaredCount]), movement(), fields(&[MagneticHeading, Bullseye]), fields(&[DeclaredType, RadarSource]), vec![basis()], fields(&[FreeText])],
+        )
+    };
+    let mut styles = vec![
+        style(
+            LabelKind::Unknown,
+            vec![named(&[]), contradiction()],
+            vec![named(&[]), movement(), contradiction()],
+            vec![named(&[DeclaredCount]), movement(), fields(&[MagneticHeading, Bullseye]), fields(&[Squawk, Mode4, RadarSource]), vec![basis()], fields(&[FreeText])],
+        ),
+        style(
+            LabelKind::Friend,
+            vec![named(&[]), measured(&[Level])],
+            vec![named(&[FlightSize]), movement()],
+            vec![named(&[FlightSize]), movement(), fields(&[Type, Squawk, Mode4]), fields(&[MagneticHeading, Bullseye]), vec![basis()], fields(&[FuelState, FreeText])],
+        ),
+        style(
+            LabelKind::Neutral,
+            vec![named(&[]), contradiction()],
+            vec![named(&[]), measured(&[Level]), contradiction()],
+            vec![named(&[]), movement(), fields(&[Squawk, Mode4]), fields(&[MagneticHeading, Bullseye]), vec![basis()], fields(&[FreeText])],
+        ),
+        foe(LabelKind::Suspect),
+        foe(LabelKind::Hostile),
+    ];
+    styles.extend(styles_of_night().into_iter().filter(|style| LabelKind::ON_THE_GROUND.contains(&style.kind)));
+    styles
+}
+
 /// What a label needs besides its contact.
 #[derive(Clone, Copy)]
 pub struct LabelContext<'a> {
     pub time_s: f64,
     pub variation_deg: f64,
+    /// Seconds of the day at the start of the recording.
+    pub day_start_s: f64,
     pub bullseye: Option<Flat>,
     pub chart: &'a Chart,
     /// The other half of the time: fields show what they alternate with.
@@ -766,7 +904,7 @@ pub fn cell_rect(cell: &Cell, line: usize, top_left: Pos2, label_size: f32) -> R
 
 pub fn compose(profile: &LabelProfile, contact: &Contact, size: LabelSize, context: &LabelContext) -> Composed {
     let mut composed = Composed::default();
-    compose_lines(&mut composed, profile.style(LabelKind::of(contact)).lines(size), contact, context);
+    compose_lines(&mut composed, profile.style(LabelKind::of(contact, profile.symbols)).lines(size), contact, context);
     composed
 }
 
@@ -889,7 +1027,8 @@ fn write_value(text: &mut String, kind: FieldKind, contact: &Contact, context: &
         }
         FieldKind::Wake => text.push_str(plan.as_ref().map_or("", |plan| plan.wake.as_str())),
         FieldKind::FlightSize => {
-            if let Some(plan) = plan.as_ref().filter(|plan| plan.aircraft_count > 0) {
+            // one aircraft is what everybody expects
+            if let Some(plan) = plan.as_ref().filter(|plan| plan.aircraft_count > 1) {
                 put(text, format_args!("x{}", plan.aircraft_count));
             }
         }
@@ -935,7 +1074,44 @@ fn write_value(text: &mut String, kind: FieldKind, contact: &Contact, context: &
                 put(text, format_args!("{}CST {coasting_s:.0}s", if emergency.is_empty() { "" } else { " " }));
             }
         }
+        FieldKind::Mode4 => {
+            if track.is_friend {
+                text.push_str(MODE_4);
+            }
+        }
+        FieldKind::IdentityBasis => write_basis(text, contact, context),
+        FieldKind::DeclaredCount => {
+            if let Some(count) = work.declared_count {
+                put(text, format_args!("x{count}"));
+            }
+        }
+        FieldKind::DeclaredType => text.push_str(work.declared_type.as_deref().unwrap_or_default()),
     }
+}
+
+const MODE_4: &str = "M4";
+
+/// "SA 09:41", "M4", "PLAN", or "HAND" for a plan that a controller gave to the echo; then what says a friend when the controller does not.
+fn write_basis(text: &mut String, contact: &Contact, context: &LabelContext) {
+    let written = |basis| match basis {
+        Basis::Nothing | Basis::Declared => "",
+        Basis::Mode4 => MODE_4,
+        Basis::PlanByCode => "PLAN",
+        Basis::PlanByHand => "HAND",
+    };
+    let known = identity::known(contact);
+    text.push_str(written(known.basis));
+    if let Some(declaration) = contact.work.declaration.as_ref().filter(|_| known.basis == Basis::Declared) {
+        let minute = ((context.day_start_s + declaration.time_s) / 60.0).floor().rem_euclid(1440.0) as u32;
+        put(text, format_args!("{}{}{:02}:{:02}", declaration.author, if declaration.author.is_empty() { "" } else { " " }, minute / 60, minute % 60));
+    }
+    if let Some(friend) = known.contradicted_by {
+        put(text, format_args!(" {}", written(friend)));
+    }
+}
+
+fn is_contradicted(contact: &Contact) -> bool {
+    identity::known(contact).contradicted_by.is_some()
 }
 
 /// As `Contact::name`, without allocating.
@@ -943,7 +1119,7 @@ fn write_name(text: &mut String, contact: &Contact) {
     match (&contact.plan, &contact.work.name) {
         (Some(plan), _) => text.push_str(&plan.callsign),
         (None, Some(name)) => text.push_str(name),
-        (None, None) => put(text, format_args!("{}{}", if contact.work.state == ControlState::Hostile { 'H' } else { 'P' }, contact.track.number)),
+        (None, None) => put(text, format_args!("{}{}", if identity::of(contact) == Identity::Hostile { 'H' } else { 'P' }, contact.track.number)),
     }
 }
 
@@ -1030,8 +1206,14 @@ mod tests {
         Contact { plan: Some(Arc::new(plan)), ..contact }
     }
 
+    fn declared(identity: Identity, contact: Contact) -> Contact {
+        // 09:41:50, for a recording that starts at midnight
+        let declaration = picture::identity::Declaration { identity, author: "SA".into(), time_s: 34_910.0 };
+        Contact { work: Work { declaration: Some(declaration), ..contact.work }, ..contact }
+    }
+
     fn written(profile: &LabelProfile, contact: &Contact, size: LabelSize, shows_alternate: bool) -> Vec<String> {
-        let context = LabelContext { time_s: 300.0, variation_deg: 6.0, bullseye: Some([0.0, 0.0]), chart: &Chart::default(), shows_alternate };
+        let context = LabelContext { time_s: 300.0, variation_deg: 6.0, day_start_s: 0.0, bullseye: Some([0.0, 0.0]), chart: &Chart::default(), shows_alternate };
         let composed = compose(profile, contact, size, &context);
         let line = |cells: &[Cell]| {
             let mut line = String::new();
@@ -1077,7 +1259,7 @@ mod tests {
 
         assert_eq!(night(&planned("SPRFD31", "KN", "BANSA", None, contact(Concerned, Some(120), 700.0, 33)), Normal), ["SPRFD31 KN", "120^ BANSA 33"]);
         assert_eq!(night(&planned("RAVEN71", "TW", "", None, contact(NotConcerned, Some(15), 0.0, 9)), Normal), ["RAVEN71 TW", "015"]);
-        assert_eq!(night(&contact(Hostile, Some(240), 0.0, 48), Normal), ["H4041", "240 48"]);
+        assert_eq!(night(&declared(Identity::Hostile, contact(NotConcerned, Some(240), 0.0, 48)), Normal), ["H4041", "240 48"]);
         assert_eq!(night(&contact(NotConcerned, None, 0.0, 30), Normal), ["P4041", "--- 30"]);
     }
 
@@ -1087,8 +1269,33 @@ mod tests {
         sting.track.coasting_s = Some(22.0);
         sting.work.name = Some("STING61".into());
         assert_eq!(night(&sting, Normal), ["STING61", "CST 22s"]);
-        let context = LabelContext { time_s: 0.0, variation_deg: 0.0, bullseye: None, chart: &Chart::default(), shows_alternate: false };
+        let context = LabelContext { time_s: 0.0, variation_deg: 0.0, day_start_s: 0.0, bullseye: None, chart: &Chart::default(), shows_alternate: false };
         assert_eq!(compose(&LabelProfile::night(), &sting, Normal, &context).line(1)[0].color, FieldColor::Yellow);
+    }
+
+    #[test]
+    fn air_defence_says_who_calls_it_hostile_and_what_contradicts_them() {
+        let write = |contact: &Contact, size| written(&LabelProfile::air_defence(), contact, size, false);
+        let mut foe = declared(Identity::Hostile, contact(NotConcerned, Some(240), 0.0, 48));
+        (foe.work.declared_count, foe.work.declared_type) = (Some(2), Some("SU27".into()));
+        assert_eq!(write(&foe, Normal), ["H4041 x2", "240 48"]);
+        assert!(write(&foe, Extended).contains(&"SA 09:41".to_string()) && write(&foe, Extended).iter().any(|line| line.starts_with("SU27")));
+        foe.track.is_friend = true;
+        assert_eq!(write(&foe, Normal), ["H4041 x2", "240 48", "SA 09:41 M4"]);
+        // the same echo without a word from anybody is a friend
+        foe.work = Work::default();
+        assert_eq!((write(&foe, Normal), LabelKind::of(&foe, SymbolSet::Identity)), (vec!["P4041".to_string(), "240 48".into()], LabelKind::Friend));
+        assert!(write(&foe, Extended).iter().any(|line| line.contains("M4")));
+    }
+
+    /// Every kind that a profile can meet has a label of its own.
+    #[test]
+    fn built_in_profiles_have_their_kinds() {
+        for profile in LabelProfile::built_in() {
+            for kind in LabelKind::in_the_air(profile.symbols).iter().chain(&LabelKind::ON_THE_GROUND) {
+                assert!(profile.styles.iter().any(|style| style.kind == *kind), "{} {kind:?}", profile.name);
+            }
+        }
     }
 
     /// Rule 1: an echo has no altitude, name, type or code, and its label says none, whatever the profile and the size.
@@ -1112,7 +1319,7 @@ mod tests {
         assert_eq!(night(&dodge, Normal).len(), 2);
         dodge.work.ask = Some(picture::flight::Ask { sector: "KC".into(), level: 110, since_s: 280.0 });
         assert_eq!(night(&dodge, Normal)[2], "140 110");
-        let context = LabelContext { time_s: 300.0, variation_deg: 0.0, bullseye: None, chart: &Chart::default(), shows_alternate: false };
+        let context = LabelContext { time_s: 300.0, variation_deg: 0.0, day_start_s: 0.0, bullseye: None, chart: &Chart::default(), shows_alternate: false };
         let composed = compose(&LabelProfile::night(), &dodge, Normal, &context);
         assert_eq!(composed.line(2)[1].color, FieldColor::Pink);
         let (cell, rect) = composed.cell_at(Pos2::new(40.0, 42.0), Pos2::ZERO, 12.5).unwrap();

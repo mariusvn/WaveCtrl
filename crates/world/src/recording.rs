@@ -174,8 +174,16 @@ impl Recording {
 
     /// The reference point that this side gives its positions from, when the recording has one.
     pub fn bullseye(&self, side: Side) -> Option<Flat> {
-        let bullseye = self.objects.iter().find(|object| object.side == Some(side) && object.has_tag("Bullseye"))?;
-        bullseye.samples.first().map(|sample| sample.position)
+        self.bullseye_object(side)?.samples.first().map(|sample| sample.position)
+    }
+
+    /// Empty when the recording gives it none.
+    pub fn bullseye_name(&self, side: Side) -> &str {
+        self.bullseye_object(side).map_or("", |bullseye| bullseye.kind.as_str())
+    }
+
+    fn bullseye_object(&self, side: Side) -> Option<&Object> {
+        self.objects.iter().find(|object| object.side == Some(side) && object.has_tag("Bullseye"))
     }
 }
 
@@ -247,6 +255,6 @@ mod tests {
         let of = |id, side| Object { id: ObjectId(id), side: Some(side), tags: vec!["Navaid".into(), "Bullseye".into()], samples: vec![sample(0.0, id as f64, 0.0, 0.0)], ..Object::default() };
         let recording = Recording { objects: vec![aircraft(), of(8, Side::Red), of(9, Side::Blue)], ..Recording::default() };
         assert_eq!(recording.bullseye(Side::Blue), Some([9.0, -9.0]));
-        assert_eq!(recording.bullseye(Side::Neutral), None);
+        assert_eq!((recording.bullseye(Side::Neutral), recording.bullseye_name(Side::Blue)), (None, ""));
     }
 }

@@ -26,7 +26,6 @@
         (name: "OSTIR", position: (-14.66, 3.48)),
         (name: "BANSA", position: (-3.11, -31.31)),
     ],
-    beacons: [(-46.64, 21.60)],
     airways: [("LANOR", "OSTIR"), ("OSTIR", "VEKTA"), ("RIKSO", "VEKTA"), ("VEKTA", "DELVO"), ("OSTIR", "BANSA"), ("BANSA", "TOMIK"), ("TOMIK", "DELVO")],
     sectors: [
         (name: "Senaki Approach", code: "SA", frequency: "132.000", limits: [(-31.09, 30.60), (6.67, 28.80), (31.09, 16.80), (35.54, -11.40), (13.32, -32.40), (-24.44, -31.20), (-48.86, -17.40), (-51.08, 12.60)], name_position: (0.00, -3.45)),

@@ -56,6 +56,7 @@ fn main() {
                 obstacles: &[],
                 quiet_areas: &quiet_areas,
                 variation_deg: 6.0,
+                day_start_s: 0.0,
                 bullseye: None,
                 chart: &chart,
                 delta_s: FRAME_S,

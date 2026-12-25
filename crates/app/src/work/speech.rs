@@ -1,7 +1,19 @@
 //! Orders in plain words: the command line says what it understood, the status bar and Debrief what was done.
 
 use i18n::tr;
-use picture::{Approach, BreakSide, Order};
+use picture::{Approach, BreakSide, Identity, Order};
+
+pub fn identity(identity: Identity) -> &'static str {
+    match identity {
+        Identity::Pending => tr!("Pending"),
+        Identity::Unknown => tr!("Unknown"),
+        Identity::AssumedFriend => tr!("Assumed friend"),
+        Identity::Friend => tr!("Friend"),
+        Identity::Neutral => tr!("Neutral"),
+        Identity::Suspect => tr!("Suspect"),
+        Identity::Hostile => tr!("Hostile"),
+    }
+}
 
 /// "Clear ENFLD11 to flight level 160".
 pub fn describe(name: &str, order: &Order) -> String {
@@ -24,10 +36,17 @@ pub fn describe(name: &str, order: &Order) -> String {
         Order::Ask { sector, level } => tr!("{sector} asks for {name} at flight level {level}", name = name, sector = sector, level = format!("{level:03}")),
         Order::AcceptAsk => tr!("Accept what is asked for {name}", name = name),
         Order::RefuseAsk => tr!("Refuse what is asked for {name}", name = name),
-        Order::DeclareHostile => tr!("Declare {name} hostile", name = name),
-        Order::DeclareFriend => tr!("Declare {name} friend", name = name),
-        Order::DeclareUnknown => tr!("Declare {name} unknown", name = name),
-        Order::DeclareNeutral => tr!("Declare {name} neutral", name = name),
+        Order::Declare { identity: Identity::Pending, .. } => tr!("Take back what was declared of {name}", name = name),
+        Order::Declare { identity: Identity::AssumedFriend, .. } => tr!("Declare {name} assumed friend", name = name),
+        Order::Declare { identity: Identity::Suspect, .. } => tr!("Declare {name} suspect", name = name),
+        Order::DeclareHostile | Order::Declare { identity: Identity::Hostile, .. } => tr!("Declare {name} hostile", name = name),
+        Order::DeclareFriend | Order::Declare { identity: Identity::Friend, .. } => tr!("Declare {name} friend", name = name),
+        Order::DeclareUnknown | Order::Declare { identity: Identity::Unknown, .. } => tr!("Declare {name} unknown", name = name),
+        Order::DeclareNeutral | Order::Declare { identity: Identity::Neutral, .. } => tr!("Declare {name} neutral", name = name),
+        Order::DeclareCount(0) => tr!("Forget the number of {name}", name = name),
+        Order::DeclareCount(count) => tr!("Declare {count} aircraft in {name}", count = count, name = name),
+        Order::DeclareType(kind) if kind.is_empty() => tr!("Forget the type of {name}", name = name),
+        Order::DeclareType(kind) => tr!("Declare {name} to be {kind}", name = name, kind = kind),
         Order::MatchPlan(callsign) => tr!("Match {name} with the plan of {callsign}", name = name, callsign = callsign),
         Order::UnmatchPlan => tr!("Take the flight plan back from {name}", name = name),
         Order::Name(new_name) => tr!("Name {name} {new_name}", name = name, new_name = new_name),
