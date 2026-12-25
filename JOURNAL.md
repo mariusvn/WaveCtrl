@@ -16,7 +16,7 @@ cargo run --release -p wavectrl -- samples/senaki.acmi --at 300
 ```
 
 1. **Contrôle** (F1) : clique le « 180 » de l'étiquette ENFLD11, tire le *symbole* d'un avion blanc pour lui donner un cap, tape `HERKY51 C160` en bas, Ctrl+F pour chercher, Espace pour jouer. L'alerte de conflit vient vers 09:43.
-2. **Approche** (F4) : guide HAWG41 jusqu'au seuil. À 09:47:30, COLT21 fait un **break** à gauche à Kobuleti : circuit vu de dessus, branches, phrases.
+2. **Approche** (F4) : guide HAWG41 jusqu'au seuil. Vers 09:48, COLT21 fait un **break** à gauche à Kobuleti : circuit vu de dessus, branches, phrases.
 3. **Profil militaire** : F2, « Défense aérienne », puis F1.
 4. **Débriefing** (F5) : le Mi-24P et le Ka-50 qu'aucun radar ne voit, et pourquoi. **Couverture** (F3) : clique dans les montagnes. **Étiquettes** (F2) : tire un champ, `Ctrl+S`.
 5. Puis ouvre un **vrai enregistrement Tacview de DCS** au Caucase : la carte se place toute seule dessus (vérifié avec des coordonnées calculées, pas avec un vrai fichier). C'est ce que j'aimerais le plus que tu essaies.
