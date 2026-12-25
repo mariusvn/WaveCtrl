@@ -5,3 +5,13 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[dependencies]
+i18n = { workspace = true }
+picture = { path = "../picture" }
+bytemuck = { version = "1", features = ["derive"] }
+egui = "0.34"
+egui-wgpu = { version = "0.34", default-features = false }
+serde = { version = "1", features = ["derive"] }
+# outlines of the font of the labels, already built for egui_extras
+ttf-parser = "0.25"
+wgpu = { version = "29", default-features = false }
