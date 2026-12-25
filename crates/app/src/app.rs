@@ -96,8 +96,10 @@ pub struct App {
     pub status: Option<(String, bool)>,
     /// Time the processor spent on the last frame.
     pub frame_ms: f32,
-    /// Seconds after the start of the recording to open it at, paused; asked by the command line.
+    /// Seconds after the start of the recording to open it at, paused; asked by the command line, or when it is opened again.
     at_s: Option<f64>,
+    /// Airfields to which the user gave an approach radar, in the recording that is open.
+    declared_radars: Vec<String>,
     script: Option<Script>,
     screenshot: Option<Screenshot>,
 }
@@ -160,6 +162,7 @@ impl App {
             status: None,
             frame_ms: 0.0,
             at_s: args.at_s,
+            declared_radars: Vec::new(),
             script,
             screenshot: args.screenshot.map(Screenshot::new),
         };
@@ -226,11 +229,25 @@ impl App {
     // ---------------- recordings ----------------
 
     pub fn open_file(&mut self, ctx: &egui::Context, path: &Path) {
+        self.declared_radars.clear();
         self.open(ctx, path, true);
+    }
+
+    /// Opens the recording again, where it is, with or without an approach radar at that airfield: no recording says which have one, and
+    /// what the radars see changes from the start.
+    pub fn declare_radar(&mut self, ctx: &egui::Context, airfield: &str, is_there: bool) {
+        let Some((path, time_s)) = self.session.as_ref().map(|session| (session.path.clone(), session.time_s())) else { return };
+        self.declared_radars.retain(|declared| declared != airfield);
+        if is_there {
+            self.declared_radars.push(airfield.to_string());
+        }
+        self.at_s = Some(time_s);
+        self.open(ctx, &path, true);
     }
 
     /// From its beginning; what was done the last time is still in the recent recordings.
     pub fn practise(&mut self, ctx: &egui::Context) {
+        self.declared_radars.clear();
         self.open(ctx, &practice::path(), false);
     }
 
@@ -247,8 +264,10 @@ impl App {
         self.status = Some((tr!("Opening {file}…", file = path.file_name().unwrap_or_default().to_string_lossy()), false));
         // for the recording of the command line only
         let asked_s = self.at_s.take();
+        let declared_radars = self.declared_radars.clone();
         std::thread::spawn(move || {
             let ready = session::open(&path, &chart).map(|mut opened| {
+                opened.declare_radars(&declared_radars);
                 if let Some(reader) = &reader {
                     reader.take_back(&mut opened);
                 }
@@ -663,6 +682,7 @@ impl App {
                 ui.add_space(4.0);
                 ui.label(tr!("Free software under the MIT licence."));
                 ui.label(tr!("The labels use B612 Mono, under the SIL Open Font License."));
+                ui.label(tr!("The mountains and coasts of the theatres are produced using Copernicus WorldDEM-90 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved. Airfields: OurAirports. The file NOTICE says more."));
                 ui.hyperlink_to("github.com/mariusvn/WaveCtrl", "https://github.com/mariusvn/WaveCtrl");
             });
             dialog::footer(ui, |ui| dialog::button(ui, tr!("Close"), ButtonKind::Plain, true).clicked())
@@ -680,6 +700,10 @@ impl eframe::App for App {
         self.receive_recording();
         if let Some(session) = &mut self.session {
             session.update();
+            // the runway in use may have changed
+            if !Arc::ptr_eq(&self.chart, &session.chart) {
+                self.chart = session.chart.clone();
+            }
             session.explain(self.mode == Mode::Debrief);
             self.keeper.follow(session);
         }

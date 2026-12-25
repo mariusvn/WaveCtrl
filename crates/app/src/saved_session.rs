@@ -1004,7 +1004,9 @@ mod tests {
         let mut former = Session::new(opened(), 100.0, || {});
         former.give(&subject, Order::Heading(Some(70)));
         former.give(&subject, Order::Speed(Some(250)));
-        let mut session = Session::new(Opened { saved: former.to_save(), ..opened() }, 100.0, || {});
+        let mut again = opened();
+        again.saved = former.to_save();
+        let mut session = Session::new(again, 100.0, || {});
         former.undo();
         former.give(&subject, Order::Heading(Some(80)));
         former.give(&subject, Order::Heading(Some(70)));

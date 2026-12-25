@@ -45,7 +45,12 @@ What you do on a recording is saved, and the recording opens next time where you
 
 <!-- theatres -->
 
-Today the program has one map: western Georgia, in DCS's Caucasus. Elsewhere the traffic is shown around your radars, without airfields or sectors. Mountains come from a `.terrain` file beside the recording ([format](FORMATS.md#terrain-file)); without it, the status bar says "No terrain: relief hides nothing", and the radars see as over a flat sea.
+The program holds twelve theatres of DCS: Caucasus, Persian Gulf, Nevada, Syria, Normandy with the Channel, Marianas, Sinai, Kola, Afghanistan, Iraq, South Atlantic and Germany. A recording opens over the right one by itself, around the airfield your side uses, with its coast, airfields, runways and mountains. The status bar says "Terrain: Copernicus, 500 m cells".
+
+- **Mountains hide aircraft.** They are the real ones, one height every 500 to 800 m, not those of DCS: a ridge may hide a little more or a little less. A `.terrain` file beside the recording comes first ([format](FORMATS.md#terrain-file)). Outside these theatres, the status bar says "No terrain: relief hides nothing", and the radars see as over a flat sea.
+- **Runway in use.** The longest one at first, then the one on which the radars see traffic land, or the one that faces the wind when an exercise gives it. Choose another in the information bar or in the settings of Approach: it then stays.
+- **Radars of airfields.** A recording does not say which airfields have one, so none has. In the settings of Approach, **Radar** gives an approach radar of 60 NM to the airfield shown; the recording is opened again with it. Without any radar on your side, the scope stays empty.
+- Real theatres have no sectors, points or airways: they exist only in the practice exercise, over western Georgia.
 
 ### Follow a mission while it is flown
 

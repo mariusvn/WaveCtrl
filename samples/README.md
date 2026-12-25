@@ -11,4 +11,9 @@ All invented, terrain included, over the real coordinates of western Georgia. Ma
 - `senaki.sight.csv`: once a minute, the lowest altitude three radars see above each aircraft. Terrain and the curve of the Earth only: no range,
   echo or speed. Steps of one cell along the ray, bilinear heights: `lowest_visible` in `tools/make_samples.py`.
 
-The airfield radars (Senaki and Kobuleti: 2D, with transponder, 60 NM, 4.8 s) are not objects of the recording: they are declared by the program.
+The sample keeps this chart (`crates/app/data/georgia.ron`) and this terrain, invented sectors included. The program knows it by its flat map, which
+counts from the origin of that chart: any other recording gets the real theatre it happens in (`crates/app/data/theatres`, made by
+`tools/make_theatres.py`), without sectors, and its mountains unless a `.terrain` comes with it.
+
+The airfield radars (Senaki and Kobuleti: 2D, with transponder, 60 NM, 4.8 s) are not objects of the recording: they are declared by the program. A real theatre
+declares none: nothing says which airfields have one, and the user gives them in Approach.

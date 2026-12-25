@@ -46,8 +46,8 @@ authors = ["mariusvn"]
 before-packaging-command = "cargo build --release -p wavectrl"
 out-dir = "../../target/packages"
 binaries = [{ path = "wavectrl", main = true }]
-# the licence of the font of the labels goes with it
-resources = ["../../LICENSE", { src = "../scope/assets/fonts/OFL.txt", target = "OFL.txt" }]
+# the licence of the font of the labels and the notices of the theatres go with it
+resources = ["../../LICENSE", "../../NOTICE", { src = "../scope/assets/fonts/OFL.txt", target = "OFL.txt" }]
 icons = ["../../assets/wavectrl.ico", "../../assets/wavectrl-32.png", "../../assets/wavectrl-128.png", "../../assets/wavectrl-256.png"]
 
 # "-" is an ad-hoc signature. Without one, macOS calls a downloaded program "damaged" and never opens it.

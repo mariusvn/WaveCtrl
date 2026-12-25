@@ -88,8 +88,8 @@ pub struct State {
     /// Index in `sequence`.
     followed: Option<usize>,
     trails: Vec<Trail>,
-    /// What the trails were measured against: airfield and glide path.
-    measured_against: (usize, f64),
+    /// What the trails were measured against: airfield, heading of its runway, and glide path.
+    measured_against: (usize, f64, f64),
     talkdown: Talkdown,
     /// Instead of the talkdown, for a flight that comes by the overhead.
     overhead: OverheadTalk,
@@ -171,8 +171,9 @@ impl State {
             self.settings.decision_altitude_ft = None;
         }
         let Some(path) = self.path(app) else { return };
-        if self.measured_against != (self.airfield, path.glide_path_deg) {
-            self.measured_against = (self.airfield, path.glide_path_deg);
+        let measured_against = (self.airfield, path.airfield.runway.true_heading_deg, path.glide_path_deg);
+        if self.measured_against != measured_against {
+            self.measured_against = measured_against;
             self.sequence.clear();
             self.trails.clear();
             self.talked_down = None;

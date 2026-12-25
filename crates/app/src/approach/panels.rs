@@ -220,6 +220,10 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
     let contact = app.approach.followed().and_then(|inbound| contacts.iter().find(|contact| inbound.is_of(contact)));
     let coming = contact.filter(|contact| path.is_bound_here(contact)).map(|contact| (contact.subject(), contact.name(), contact.approach()));
     let usual_side = path.airfield.pattern.side;
+    let ends: Vec<String> = if path.airfield.other_runways.is_empty() { Vec::new() } else { path.airfield.runway_ends().map(|(_, runway)| runway.name.clone()).collect() };
+    let airfield_name = path.airfield.name.clone();
+    let radar = app.session.as_ref().map(|session| (session.has_radar(&airfield_name), session.is_live()));
+    let (mut chosen_end, mut wanted_radar) = (None, None);
     let settings = &mut app.approach.settings;
     let degrees = |deg: f64| format!("{}°", i18n::format_decimal(deg, 1));
     ui.add_space(5.0);
@@ -231,6 +235,33 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             ui.selectable_value(&mut settings.airfield, Some(index), runway.as_str());
         }
     });
+    // a real airfield: each of its runways has two ends, and nobody said whether it has a radar
+    if let Some(in_use) = ends.first() {
+        let place = value_place(ui, tr!("In use"));
+        choice(ui, place, "runway-end", in_use, |ui| {
+            for end in &ends {
+                if ui.selectable_label(end == in_use, end.as_str()).clicked() {
+                    chosen_end = Some(end.clone());
+                }
+            }
+        });
+        if let Some((has_radar, is_live)) = radar {
+            let place = value_place(ui, tr!("Radar"));
+            let words = |has_radar: bool| if has_radar { tr!("Approach radar, 60 NM") } else { tr!("None known") };
+            if is_live {
+                fit_text(ui, place.left_center(), words(has_radar), body_font(), theme::TEXT, place.width());
+            } else {
+                choice(ui, place, "airfield-radar", words(has_radar), |ui| {
+                    for possible in [false, true] {
+                        let response = ui.selectable_label(possible == has_radar, words(possible));
+                        if response.on_hover_text(tr!("A recording does not say which airfields have a radar. The one you add here sees as our model does; the recording is then opened again.")).clicked() {
+                            wanted_radar = Some(possible);
+                        }
+                    }
+                });
+            }
+        }
+    }
     if let Some(typed) = field(ui, tr!("Glide path"), degrees(glide_path_deg)) {
         settings.glide_path_deg = Some(typed[0].clamp(1.5, 10.0));
     }
@@ -272,6 +303,15 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             ui.selectable_value(&mut settings.phraseology, possible, words(possible));
         }
     });
+    if let (Some(end), Some(session)) = (chosen_end, &mut app.session) {
+        // those typed were for the other one
+        (settings.glide_path_deg, settings.decision_altitude_ft) = (None, None);
+        session.use_runway(app.approach.airfield, &end);
+    }
+    if let Some(is_there) = wanted_radar {
+        let ctx = ui.ctx().clone();
+        app.declare_radar(&ctx, &airfield_name, is_there);
+    }
     if let Some((subject, name, approach)) = coming {
         let place = value_place(ui, &name);
         let mut chosen = approach;

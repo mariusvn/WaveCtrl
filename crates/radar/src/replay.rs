@@ -33,8 +33,8 @@ const THIN_EVERY_S: f64 = 60.0;
 const SEED: u64 = 0x5761_7665_4374_726c;
 /// Radars do not turn together: the golden angle spreads their beams, however many they are.
 const PHASE_STEP_DEG: f64 = 137.507_764;
-/// On its wheels, an aircraft is not hidden: it is parked.
-const PARKED_HEIGHT_M: f64 = 10.0;
+/// On its wheels, an aircraft is not hidden: it is parked. The ground that we know may be some metres under that of the simulator.
+const PARKED_HEIGHT_M: f64 = 20.0;
 const PARKED_SPEED_KT: f64 = 5.0;
 
 /// An aircraft that no radar of the side detects. This is the truth: it is for Debrief alone, and goes in no `Picture`.

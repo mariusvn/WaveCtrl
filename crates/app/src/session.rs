@@ -3,20 +3,24 @@
 use crate::player::{Mission, Moment, Player};
 use crate::practice;
 use crate::saved_session::{self, SavedSession};
+use crate::theatres;
 use i18n::tr;
 use picture::geometry::{METRES_PER_NM, distance_m};
+use picture::chart::AirfieldRadar;
 use picture::{Board, Chart, Command, Conflict, Contact, Exercise, Flat, FlightPlan, Order, Picture, Placement, Subject, Work};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use world::{Side, Terrain, World};
+use world::{Recording, Side, Terrain, World};
 
 /// The position held where the chart has no sector to give: it is shown as it is, and no sector has this code.
 const NO_POSITION: &str = "—";
 /// From the origin, the scope still finds the traffic by itself.
 const NEAR_CHART_M: f64 = 100.0 * METRES_PER_NM;
+/// Of an approach radar that the user declares: as those of the sample.
+const DECLARED_MAST_M: f64 = 25.0;
 /// Without any order, the moment where one stopped is worth keeping from there on.
 const WORTH_KEEPING_S: f64 = 60.0;
 
@@ -41,8 +45,14 @@ pub struct Opened {
     pub is_on_chart: bool,
     /// The chart where this recording has it; an empty one elsewhere.
     pub chart: Arc<Chart>,
+    /// Where the side works, on the chart of a real theatre: the scope opens there.
+    centre: Option<Flat>,
+    /// Of the airfields of the chart, by their index: the wind of the exercise chose their runway.
+    decided_runways: Vec<usize>,
     pub exercise: Exercise,
     pub relief: Option<scope::Relief>,
+    /// Metres between two heights, when the terrain is that of a theatre of the program and not of a file.
+    theatre_cell_m: Option<f64>,
     /// Lines of the recording that could not be read.
     pub damaged_lines: usize,
     /// What was done with this recording the last time: `saved_session::Reader` fills it.
@@ -63,11 +73,15 @@ pub struct Session {
     numbering: String,
     pub player: Player,
     pub relief: Option<scope::Relief>,
+    theatre_cell_m: Option<f64>,
     pub damaged_lines: usize,
     /// Otherwise its places, its coordinates and its bullseye mean nothing here.
     pub is_on_chart: bool,
-    /// Where this recording has it.
+    /// Where this recording has it, with the runways in use.
     pub chart: Arc<Chart>,
+    centre: Option<Flat>,
+    /// Airfields whose runway the wind or the user chose: the traffic does not change it.
+    decided_runways: Vec<usize>,
     pub exercise: Exercise,
     pub plans: Vec<Arc<FlightPlan>>,
     /// The commands of the exercise and those of the user.
@@ -142,23 +156,45 @@ pub fn open(path: &Path, chart: &Chart) -> Result<Opened, String> {
 
 pub fn build(files: Files, chart: &Chart, side: Side) -> Result<Opened, String> {
     let could_not_read = |extension: &str, error: String| format!("{}: {error}", beside(&files.path, extension).display());
-    let terrain = match &files.terrain {
-        Some(bytes) => Terrain::parse(bytes).map_err(|e| could_not_read("terrain", e))?,
-        None => Terrain::flat(),
-    };
     let mut exercise: Exercise = match &files.exercise {
         Some(text) => ron::from_str(text).map_err(|e| could_not_read("exercise.ron", e.to_string()))?,
         None => Exercise::default(),
     };
     let recording = files.recording.recording;
-    let placement = Placement::of(chart, &recording.anchors);
-    let is_on_chart = placement.is_some();
-    // nothing of a chart of elsewhere holds here
-    let mut placed = placement.map_or_else(Chart::default, |placement| Chart { placement: placement.clone(), ..placement.placed(chart) });
+    // a map that counts from the origin of our own chart was drawn over it, invented sectors included: the sample. Any other is a real one.
+    let is_invented = Placement::of(chart, &recording.anchors).is_some_and(|placement| placement.is_same_map());
+    let theatre = if is_invented { None } else { theatres::locate(&recording, side) };
+    let terrain = match (&files.terrain, &theatre) {
+        (Some(bytes), _) => Terrain::parse(bytes).map_err(|e| could_not_read("terrain", e))?,
+        (None, Some(theatre)) => theatre.terrain(),
+        (None, None) => Terrain::flat(),
+    };
+    let theatre_cell_m = theatre.as_ref().filter(|_| files.terrain.is_none()).map(|theatre| theatre.cell_m);
+    let is_on_chart = is_invented || theatre.is_some();
+    let centre = theatre.as_ref().map(|theatre| theatre.centre);
+    let mut placed = match theatre {
+        Some(theatre) => theatre.chart,
+        None if is_invented => chart.clone(),
+        // nothing of a chart of elsewhere holds here
+        None => Chart::default(),
+    };
     if let Some(bullseye) = recording.bullseye(side) {
         (placed.bullseye, placed.bullseye_name) = (Some(bullseye), recording.bullseye_name(side).to_string());
     }
-    placed.variation_deg = exercise.variation_deg.unwrap_or(placed.variation_deg);
+    if let Some(variation_deg) = exercise.variation_deg {
+        // from true north, as everybody writes it; the north of the flat map is another one
+        let here = centre.map_or([0.0, 0.0], |centre| placed.placement.on_chart(centre));
+        placed.variation_deg = variation_deg + placed.placement.turn_deg(here);
+    }
+    let mut decided_runways = Vec::new();
+    for weather in &exercise.weather {
+        let Some(index) = placed.airfields.iter().position(|airfield| airfield.name == weather.airfield) else { continue };
+        // pilots are given a magnetic wind
+        let wind = (f64::from(weather.wind_from_deg) + placed.variation_deg, f64::from(weather.wind_kt));
+        let name = placed.airfields[index].runway_for(Some(wind), &[]).to_string();
+        placed.airfields[index].use_runway(&name);
+        decided_runways.push(index);
+    }
     if exercise.position.is_empty() {
         exercise.position = placed.sectors.first().map_or(NO_POSITION, |sector| sector.code.as_str()).to_string();
     }
@@ -175,9 +211,12 @@ pub fn build(files: Files, chart: &Chart, side: Side) -> Result<Opened, String> 
         key: files.key,
         numbering: saved_session::numbering_of(&world),
         relief: relief_of(&world.terrain),
+        theatre_cell_m,
         world: Arc::new(world),
         is_on_chart,
         chart: Arc::new(placed),
+        centre,
+        decided_runways,
         exercise,
         damaged_lines: files.recording.damage_count,
         saved: None,
@@ -193,7 +232,7 @@ pub fn relief_of(terrain: &Terrain) -> Option<scope::Relief> {
 }
 
 /// In the middle of `places`, whatever a few strays do.
-fn median(places: impl Iterator<Item = Flat>) -> Option<Flat> {
+pub fn median(places: impl Iterator<Item = Flat>) -> Option<Flat> {
     let (mut easts, mut norths): (Vec<f64>, Vec<f64>) = places.map(|[east, north]| (east, north)).unzip();
     let middle = |values: &mut Vec<f64>| {
         values.sort_by(f64::total_cmp);
@@ -203,6 +242,22 @@ fn median(places: impl Iterator<Item = Flat>) -> Option<Flat> {
 }
 
 impl Opened {
+    /// Gives an approach radar to these airfields of the chart, by their names. A recording does not say which airfields have one, so none
+    /// has until the user says so: a radar that the mission does not have would show aircraft that no controller of it sees.
+    /// Call it before what was done with the recording is taken back: the tracks get other numbers.
+    pub fn declare_radars(&mut self, airfields: &[String]) {
+        let stations = &self.world.stations;
+        let wanted = self.chart.airfields.iter().filter(|airfield| airfields.contains(&airfield.name) && !stations.iter().any(|station| station.name == airfield.name));
+        let declared: Vec<AirfieldRadar> = wanted.map(|airfield| AirfieldRadar { name: airfield.name.clone(), position: airfield.position, mast_m: DECLARED_MAST_M }).collect();
+        if declared.is_empty() {
+            return;
+        }
+        let world = Arc::make_mut(&mut self.world);
+        let carried = std::mem::replace(&mut world.stations, radar::stations(&Recording::default(), &declared, self.side));
+        world.stations.extend(carried);
+        self.numbering = saved_session::numbering_of(world);
+    }
+
     /// Where one stopped the last time; none at the very end, where nothing is left to do.
     pub fn resumes_at_s(&self) -> Option<f64> {
         let last_s = self.world.recording.duration_s - 1.0;
@@ -216,6 +271,9 @@ impl Opened {
         }
         if self.damaged_lines > 0 {
             return Some((tr!("{count} damaged lines were skipped", count = self.damaged_lines), true));
+        }
+        if self.world.stations.is_empty() && self.centre.is_some() {
+            return Some((tr!("No radar of your side in this recording: the scope stays empty. Approach can give one to an airfield, in its settings").to_string(), true));
         }
         if self.world.stations.is_empty() {
             return Some((tr!("No radar of your side in this recording: the scope stays empty").to_string(), true));
@@ -265,9 +323,12 @@ impl Session {
             moment: player.moment(),
             player,
             relief: opened.relief,
+            theatre_cell_m: opened.theatre_cell_m,
             damaged_lines: opened.damaged_lines,
             is_on_chart: opened.is_on_chart,
             chart: opened.chart,
+            centre: opened.centre,
+            decided_runways: opened.decided_runways,
             explains: false,
             plans: opened.exercise.plans.iter().cloned().map(Arc::new).collect(),
             board,
@@ -314,11 +375,51 @@ impl Session {
     }
 
     fn follow(&mut self) {
+        self.follow_runways();
         self.works = self.board.works_at(self.moment.picture.time_s);
         self.contacts = picture::flight::contacts(&self.moment.picture, &self.plans, &self.works);
         self.conflicts = picture::conflict::find(&self.contacts, &self.chart.airfields);
         // an alert that ended may come back: it must be seen again
         self.acknowledged.retain(|pair| self.conflicts.iter().any(|conflict| conflict.between == *pair));
+    }
+
+    /// Where nobody chose the runway, the traffic seen landing does; it stays in use until some lands otherwise.
+    fn follow_runways(&mut self) {
+        let tracks = &self.moment.picture.tracks;
+        let is_free = |index: &usize| !self.decided_runways.contains(index);
+        let changed_to = |index: usize| {
+            let airfield = &self.chart.airfields[index];
+            airfield.runway_of_traffic(tracks).filter(|name| *name != airfield.runway.name).map(|name| (index, name.to_string()))
+        };
+        let changes: Vec<(usize, String)> = (0..self.chart.airfields.len()).filter(is_free).filter_map(changed_to).collect();
+        if !changes.is_empty() {
+            let chart = Arc::make_mut(&mut self.chart);
+            for (index, name) in changes {
+                chart.airfields[index].use_runway(&name);
+            }
+        }
+    }
+
+    /// The user puts an end in use, for an airfield of the chart by its index. It stays until they choose another one.
+    pub fn use_runway(&mut self, airfield: usize, name: &str) {
+        if airfield >= self.chart.airfields.len() {
+            return;
+        }
+        Arc::make_mut(&mut self.chart).airfields[airfield].use_runway(name);
+        if !self.decided_runways.contains(&airfield) {
+            self.decided_runways.push(airfield);
+        }
+        self.follow();
+    }
+
+    /// Whether that airfield has a radar, of the chart or declared by the user.
+    pub fn has_radar(&self, airfield: &str) -> bool {
+        self.moment.picture.radars.iter().any(|radar| radar.name == airfield)
+    }
+
+    /// Where the mountains come from, when it is the program itself.
+    pub fn terrain_text(&self) -> Option<String> {
+        self.theatre_cell_m.map(|cell_m| tr!("Terrain: Copernicus, {cell} m cells", cell = cell_m))
     }
 
     /// Seconds since the start of the recording.
@@ -476,12 +577,11 @@ impl Session {
         self.opening_message.take()
     }
 
-    /// Where the scope should look when the traffic is far from the chart: around what the radars see now, else around the radars
-    /// themselves. None: the chart's own place.
+    /// Where the scope should look: at the airfield of the side in a real theatre; without a chart, around what the radars see now, else
+    /// around the radars themselves. None: the chart's own place.
     pub fn suggested_centre(&self) -> Option<Flat> {
         if self.is_on_chart {
-            let placement = &self.chart.placement;
-            return (!placement.is_same_map()).then(|| placement.on_map([0.0, 0.0]));
+            return self.centre;
         }
         let picture = self.picture();
         let seen = median(picture.tracks.iter().map(|track| track.position)).or_else(|| median(picture.radars.iter().map(|radar| radar.position)));
@@ -580,6 +680,59 @@ mod tests {
         let centre = session.suggested_centre().unwrap();
         assert!(distance_m(centre, [650_000.0, -280_000.0]) < 60_000.0, "{centre:?}");
         assert_eq!(session.exercise_now().position, "");
+    }
+
+    /// Four places of the Caucasus as DCS counts them: an early warning radar in the plain of Senaki, two trucks far away, and two aircraft
+    /// over Svaneti, one of them behind the mountains.
+    const DCS: &str = "FileType=text/acmi/tacview\nFileVersion=2.2\n0,ReferenceTime=2016-06-01T09:00:00Z\n#0\n\
+        1,T=42.06|42.24|14|0|0|0|648279.61|-281770.78|0,Type=Ground+Static+AntiAircraft,Name=55G6 EWR,Color=Blue\n\
+        2,T=41.2|43.0|0|0|0|0|569008.30|-204557.87|0,Type=Ground+Vehicle,Name=Ural,Color=Red\n\
+        3,T=44.0|42.7|1500|0|0|0|801849.97|-211556.14|0,Type=Ground+Vehicle,Name=Ural,Color=Red\n\
+        4,T=42.7|42.9|3200|0|0|90|692663.73|-202529.23|90,Type=Air+FixedWing,Name=Su-25,Color=Red\n\
+        5,T=42.7|42.9|7000|0|0|90|692663.73|-202529.23|90,Type=Air+FixedWing,Name=Su-27,Color=Red\n#60\n";
+
+    #[test]
+    fn a_recording_of_dcs_opens_over_its_theatre() {
+        let mut opened = open_alone("caucasus", DCS.as_bytes());
+        assert!(opened.is_on_chart && opened.relief.is_some() && opened.chart.sectors.is_empty() && opened.exercise.position == NO_POSITION);
+        assert_eq!((opened.chart.name.as_str(), opened.chart.airfields[0].name.as_str()), ("Caucasus", "Senaki"));
+        assert!(opened.chart.airfield_radars.is_empty() && opened.world.stations.len() == 1);
+
+        let terrain = &opened.world.terrain;
+        let antenna = radar::antenna_at(&opened.world, &opened.world.stations[0], 0.0).unwrap();
+        let sight = radar::lowest_visible(terrain, antenna.position, antenna.altitude_m, [692_663.73, -202_529.23]);
+        // over ground at some 2,800 m, a ridge hides up to some 3,700 m
+        assert!((3300.0..4300.0).contains(&sight.lowest_visible_m) && sight.ridge.is_some(), "{sight:?}");
+
+        let numbering = opened.numbering.clone();
+        opened.declare_radars(&["Senaki".to_string(), "Nowhere".to_string()]);
+        assert_eq!((opened.world.stations.len(), opened.world.stations[0].name.as_str()), (2, "Senaki"));
+        assert_ne!(opened.numbering, numbering);
+
+        let mut session = Session::new(opened, 0.0, || {});
+        assert!(session.has_radar("Senaki") && !session.has_radar("Kutaisi"));
+        assert_eq!(session.suggested_centre(), Some(session.chart.airfields[0].position));
+        assert_eq!(session.terrain_text().as_deref(), Some("Terrain: Copernicus, 500 m cells"));
+        // each end has a name, and the one the user chose stays
+        assert_eq!(session.chart.airfields[0].runway.name, "09");
+        session.use_runway(0, "27");
+        assert_eq!(session.chart.airfields[0].runway.name, "27");
+    }
+
+    /// An exercise says 6.5 degrees, as a chart does. The north of the map of DCS is 6.1 degrees away from the true one at Senaki.
+    #[test]
+    fn the_variation_of_an_exercise_counts_from_true_north() {
+        let files = Files {
+            path: PathBuf::from("caucasus.acmi"),
+            key: String::new(),
+            recording: feed::parse(DCS.as_bytes()).unwrap(),
+            terrain: None,
+            exercise: Some("(variation_deg: Some(6.5), weather: [(airfield: \"Senaki\", wind_from_deg: 260, wind_kt: 10, qnh_hpa: 1013, is_new: false)])".into()),
+        };
+        let opened = build(files, &chart(), Side::Blue).unwrap();
+        assert!((opened.chart.variation_deg - 0.39).abs() < 0.05, "{}", opened.chart.variation_deg);
+        // the wind comes from the west
+        assert_eq!((opened.chart.airfields[0].runway.name.as_str(), opened.decided_runways.as_slice()), ("27", [0].as_slice()));
     }
 
     #[test]

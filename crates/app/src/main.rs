@@ -22,6 +22,7 @@ mod preferences;
 mod saved_session;
 mod scope_area;
 mod session;
+mod theatres;
 mod title_bar;
 mod views;
 mod welcome;

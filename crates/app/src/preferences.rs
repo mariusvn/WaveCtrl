@@ -58,9 +58,14 @@ impl Preferences {
         self.interface_size = INTERFACE_SIZES.into_iter().rev().find(|&size| size < self.interface_size).unwrap_or(self.interface_size);
     }
 
-    /// The direction that "north up" puts up, in degrees from the north of the flat map: that of DCS is not the true one everywhere.
+    /// The direction that "north up" puts up, in degrees from the north of the flat map: that of DCS is not the true one everywhere. As the
+    /// variation, it is that of the first airfield, where one works.
     pub fn north_deg(&self, chart: &Chart) -> f64 {
-        if self.is_north_magnetic { chart.variation_deg } else { chart.placement.turn_deg([0.0, 0.0]) }
+        if self.is_north_magnetic {
+            return chart.variation_deg;
+        }
+        let here = chart.airfields.first().map_or([0.0, 0.0], |airfield| chart.placement.on_chart(airfield.position));
+        chart.placement.turn_deg(here)
     }
 
     /// The colours of the scope, for this user and these layers.

@@ -75,7 +75,7 @@ Longitude and latitude are in degrees, altitude in metres above the sea, U and V
 
 Names, types, pilots and sides of aircraft never reach the controller's screen. Debrief alone shows the types of those that no radar saw.
 
-The controller is always on the blue side. **A recording without a blue radar shows an empty scope**, unless it lies on a chart that has airfield radars. The `Name` of a radar must be one of the `kinds` of `radars.ron`: `55G6 EWR`, `1L13 EWR`, `FPS-117`, `E-3A`, `A-50`, `E-2C`, `Hawk sr`, `Patriot str`, `Stennis`…
+The controller is always on the blue side. **A recording without a blue radar shows an empty scope**, unless an airfield is given a radar in the settings of Approach. The `Name` of a radar must be one of the `kinds` of `radars.ron`: `55G6 EWR`, `1L13 EWR`, `FPS-117`, `E-3A`, `A-50`, `E-2C`, `Hawk sr`, `Patriot str`, `Stennis`…
 
 ## Terrain file
 
@@ -204,7 +204,7 @@ What you do on a recording is kept in `sessions/<name>-<size>-<hash>.ron`, in th
 
 ## Chart
 
-The charts are inside the program: changing one means building it again. The one there today is `crates/app/data/georgia.ron`; the types are in `crates/picture/src/chart.rs`. Positions are **nautical miles** east and north of the origin, at one minute of latitude for a mile. When it opens a recording, the program places the chart on the flat map by means of the places that the recording gives both ways.
+The charts are inside the program: changing one means building it again. `crates/app/data/georgia.ron` is that of the sample, sectors included. `crates/app/data/theatres/*.ron` are the real theatres, each with a picture of its heights, made by `tools/make_theatres.py`. The types are in `crates/picture/src/chart.rs`. Positions are **nautical miles** east and north of the origin, at one minute of latitude for a mile. When it opens a recording, the program places the chart on the flat map by means of the places that the recording gives both ways.
 
 | Field | Content |
 |---|---|
@@ -212,8 +212,8 @@ The charts are inside the program: changing one means building it again. The one
 | `origin_latitude`, `origin_longitude` | of the origin, in degrees |
 | `variation_deg` | magnetic variation, positive to the east |
 | `bullseye`, `bullseye_name` | used when the recording has no blue bullseye |
-| `sea`, `coast` | a closed polygon, and the part of it drawn as a line |
-| `airfields` | name, code, position, elevation, one runway (name, true heading, length, glide path, decision altitude) and its overhead pattern (height above the field, side, distance of the initial point, seconds between two breaks) |
+| `sea`, `coast` | closed polygons without islands inside, and the parts of them drawn as lines |
+| `airfields` | name, code, position, elevation, the runway in use (name, true heading, length, glide path, decision altitude), `other_runways` (the middle and the same for each other end; optional) and its overhead pattern (height above the field, side, distance of the initial point, seconds between two breaks) |
 | `points`, `beacons`, `airways` | named points, beacons without a name, pairs of names of points |
 | `sectors` | name, code of two letters, frequency, limits, place of the name. The first one is the default position. A neighbour has empty limits; one whose name is at `(0.0, 0.0)` is not drawn |
 | `minimum_areas` | lowest level, limits, place of the number |

@@ -40,6 +40,8 @@ const LOW_SHARE: f64 = 0.6;
 const HIGH_SHARE: f64 = 1.5;
 /// A flight without a plan is bound for the runway it was cleared to only this near.
 const NEAR_NM: f64 = 30.0;
+/// Nobody lands from farther than this, by the final or by the initial point.
+const LANDING_WITHIN_NM: f64 = 25.0;
 
 /// In the order they are flown.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -383,6 +385,10 @@ pub struct Landing {
 /// As far as one look tells: a flight that nobody cleared for the overhead is not recognised once it has turned.
 pub fn landing(airfields: &[Airfield], contact: &Contact) -> Option<Landing> {
     airfields.iter().enumerate().find_map(|(index, airfield)| {
+        // a real theatre has a hundred of them
+        if geometry::distance_nm(airfield.position, contact.track.position) > LANDING_WITHIN_NM {
+            return None;
+        }
         if place(airfield, &contact.track, cleared_side(airfield, contact), None).is_some_and(|place| place.leg >= Leg::Initial) {
             return Some(Landing { airfield: index, is_in_pattern: true });
         }

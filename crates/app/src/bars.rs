@@ -85,6 +85,7 @@ pub fn information(app: &mut App, ui: &mut Ui) {
         cells.add(ui, "position", tr!("Position"), None, &position);
     }
     weather(app, ui, &mut cells);
+    home_runway(app, ui, &mut cells);
     radar_picture(app, ui, &mut cells);
     if app.session.is_some() {
         let model = [ui.painter().layout_no_wrap(tr!("Our model").to_string(), draw::body(), draw::VALUE)];
@@ -139,6 +140,40 @@ fn radar_picture(app: &App, ui: &mut Ui, cells: &mut Cells) {
     for (id, title, value, is_caution) in counts {
         let value = draw::figures(ui, &value, draw::body(), if is_caution { theme::WARN } else { draw::VALUE });
         cells.add(ui, id, title, None, &[value]);
+    }
+}
+
+/// Runway in use of the airfield one works from, when no weather came for it. A click chooses another end.
+fn home_runway(app: &mut App, ui: &mut Ui, cells: &mut Cells) {
+    let Some(session) = &app.session else { return };
+    // the first one: the nearest to the side
+    let Some(airfield) = app.chart.airfields.first().filter(|airfield| !airfield.other_runways.is_empty()) else { return };
+    if session.exercise.weather.iter().any(|weather| weather.airfield == airfield.name) {
+        return;
+    }
+    let runway = draw::figures(ui, &airfield.runway.name, theme::semibold(12.0), draw::BRIGHT);
+    let Some(response) = cells.add(ui, "home-runway", &airfield.name, None, &[runway]) else { return };
+    let text = tr!("Runway {runway} in use", runway = airfield.runway.name);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{}: {text}", airfield.name)));
+    let mut chosen = None;
+    draw::popup(&response).show(|ui| {
+        const WIDTH: f32 = 170.0;
+        draw::menu_title(ui, WIDTH, tr!("Runway in use"));
+        for (_, runway) in airfield.runway_ends() {
+            let length = tr!("{length} ft", length = format!("{:.0}", runway.length_ft));
+            if draw::menu_row(ui, WIDTH, &runway.name, &length, runway.name == airfield.runway.name) {
+                chosen = Some(runway.name.clone());
+                ui.close();
+            }
+        }
+    });
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.on_hover_ui(|ui| {
+        ui.label(text);
+        ui.label(tr!("The traffic seen landing changes it, until you choose one"));
+    });
+    if let (Some(name), Some(session)) = (chosen, &mut app.session) {
+        session.use_runway(0, &name);
     }
 }
 
@@ -297,7 +332,7 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     // the time of a frame at the right end, and the last message in between
     let frame_time = tr!("{time} ms a frame", time = i18n::format_decimal(app.frame_ms as f64, 1));
     let frame_rect = draw::put(ui, egui::pos2(bar.right() - 10.0, bar.center().y), Align2::RIGHT_CENTER, draw::figures(ui, &frame_time, draw::small(), theme::STATUS_TEXT));
-    let message_right = no_terrain(app, ui, cells.left + 10.0, frame_rect.left() - 20.0, bar.center().y);
+    let message_right = terrain_notice(app, ui, cells.left + 10.0, frame_rect.left() - 20.0, bar.center().y);
     let message_right = shows_truth(app, ui, cells.left + 10.0, message_right, bar.center().y);
     let damaged_lines = app.session.as_ref().map_or(0, |session| session.damaged_lines);
     let (message, color) = match &app.status {
@@ -320,10 +355,24 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Said as long as it is true: the scope then shows what mountains would hide. Returns what is left for the message, on its left.
-fn no_terrain(app: &App, ui: &mut Ui, left: f32, right: f32, middle: f32) -> f32 {
-    let Some(session) = app.session.as_ref().filter(|session| session.relief.is_none()) else { return right };
+/// Whose mountains hide aircraft, when no file came with the recording; without any, the scope shows what mountains would hide. Returns
+/// what is left for the message, on its left.
+fn terrain_notice(app: &App, ui: &mut Ui, left: f32, right: f32, middle: f32) -> f32 {
+    let Some(session) = app.session.as_ref() else { return right };
     if right - left < 40.0 {
+        return right;
+    }
+    if let Some(text) = session.terrain_text() {
+        let rect = draw::put(ui, egui::pos2(right, middle), Align2::RIGHT_CENTER, draw::cut(ui, &text, draw::small(), theme::STATUS_TEXT, right - left));
+        let response = ui.interact(rect, ui.id().with("terrain"), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
+        response.on_hover_ui(|ui| {
+            ui.set_max_width(300.0);
+            ui.label(tr!("The mountains are the real ones, not those of DCS: a ridge may hide a little more or a little less. A file beside the recording would come first: {file}", file = session.terrain_name()));
+        });
+        return rect.left() - 20.0;
+    }
+    if session.relief.is_some() {
         return right;
     }
     let galley = draw::cut(ui, tr!("No terrain: relief hides nothing"), draw::small(), theme::WARN, right - left);
@@ -337,7 +386,7 @@ fn no_terrain(app: &App, ui: &mut Ui, left: f32, right: f32, middle: f32) -> f32
     rect.left() - 20.0
 }
 
-/// Debrief is the only view that shows what no radar gave: it is said as long as it does. As `no_terrain`.
+/// Debrief is the only view that shows what no radar gave: it is said as long as it does. As `terrain_notice`.
 fn shows_truth(app: &App, ui: &mut Ui, left: f32, right: f32, middle: f32) -> f32 {
     if app.session.is_none() || app.mode != Mode::Debrief || !crate::debrief::shows_unseen(app) || right - left < 40.0 {
         return right;
