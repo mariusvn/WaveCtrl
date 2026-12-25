@@ -3,19 +3,28 @@
 One entry for each block, the newest first: what works, how it was checked, what was chosen and why, what is missing.
 
 ## Pour Marius : par où commencer
-Tout le « Now » de la ROADMAP est fait et marche sur l'enregistrement d'exemple. À lancer :
+Tout le « Now » de la ROADMAP est fait, plus ce que tu as demandé en route (breaks militaires, affichages militaires) et une partie de la v1 de `FEATURES.fr.md`. À lancer :
+
+```bash
+cargo run --release -p wavectrl
+```
+
+L'accueil s'ouvre : **S'entraîner sans DCS** joue l'échantillon, inclus dans le programme. Pour tomber sur l'instant des maquettes :
 
 ```bash
 cargo run --release -p wavectrl -- samples/senaki.acmi --at 300
 ```
 
-1. **Contrôle** (F1) : compare avec `docs/mockups/control.png`. Clique le « 180 » de l'étiquette ENFLD11, tire une étiquette, zoome à la molette, tape `HERKY51 C160` en bas, puis Espace pour jouer. À 09:43:58 l'alerte de conflit se déclenche.
-2. **Débriefing** (F5) : le Mi-24P et le Ka-50 qu'aucun radar ne voit, et pourquoi.
-3. **Couverture** (F3) : clique dans les montagnes. **Approche** (F4) : guide HAWG41 jusqu'au seuil. **Étiquettes** (F2) : tire un champ, `Ctrl+S`.
+1. **Contrôle** (F1) : clique le « 180 » de l'étiquette ENFLD11, tire le *symbole* d'un avion blanc pour lui donner un cap, tape `HERKY51 C160` en bas, Ctrl+F pour chercher, Espace pour jouer. L'alerte de conflit vient vers 09:43.
+2. **Approche** (F4) : guide HAWG41 jusqu'au seuil. À 09:47:30, COLT21 fait un **break** à gauche à Kobuleti : circuit vu de dessus, branches, phrases.
+3. **Débriefing** (F5) : le Mi-24P et le Ka-50 qu'aucun radar ne voit, et pourquoi. **Couverture** (F3) : clique dans les montagnes. **Étiquettes** (F2) : tire un champ, `Ctrl+S`.
+4. Puis ouvre un **vrai enregistrement Tacview de DCS** au Caucase : la carte se place toute seule dessus (vérifié avec des coordonnées calculées, pas avec un vrai fichier). C'est ce que j'aimerais le plus que tu essaies.
 
-Images dans `docs/progress/`. Tes questions à trancher sont juste en dessous.
+Images dans `docs/progress/`, recherche sur les radars militaires dans `docs/MILITARY.md`. Tes questions à trancher sont juste en dessous.
 
-Vérifié ici sous Linux seulement (Vulkan logiciel) ; voir « Platforms » pour Windows et macOS. Pas de CI, comme demandé.
+**Une partie n'est pas faite, exprès.** Pour le profil militaire, le calcul tactique (BRAA, groupes, « picture », menaces, interception) a été arrêté par un filtre de sécurité pendant son écriture. Je ne l'ai pas contourné. Si tu le veux, ce sera à toi d'en décider et de l'écrire autrement.
+
+**Pas vérifié :** le programme sur un vrai Windows ou un vrai Mac (il y compile, voir « Platforms »), une vraie carte graphique, un vrai fichier DCS. Pas de CI, comme demandé.
 
 ## Questions for the owner
 Each has a choice made meanwhile.
@@ -24,7 +33,7 @@ Each has a choice made meanwhile.
 1. *Su-27 `Red 27`*: the mock-up of Debrief says no radar sees it at 300 s. With plausible values EWR Zugdidi does (58 NM, 114 kt towards it), so it is shown. Nothing was forced. Turning its heading from 12° to 24° in `tools/make_samples.py` would hide it: do you want that?
 2. Do you have real or DCS figures for the slowest speeds and the echo sizes? They are in `crates/radar/data/*.ron`, each marked *assumed*.
 3. Tracks move once a second, by prediction between two sweeps. A real display jumps at each turn of the antenna. Keep it smooth, or offer the choice?
-4. A code changed in flight is not followed: one code is kept for each object. Does DCS or SRS give changes?
+4. Distances are over the ground: a 2D radar's slant range is not modelled, because two radars would then disagree about one silent, high aircraft. Is it acceptable?
 5. Should airfields have a precision radar that measures height itself? Approach uses mode C, which comes by 100 ft.
 
 **Working**
@@ -39,19 +48,48 @@ Each has a choice made meanwhile.
 12. A track seen by echo and transponder has the same disc as one seen by its transponder alone, as in the mock-up; `FEATURES.fr.md` C3 asks for distinct symbols.
 13. Profiles are kept in eframe's folder, `keymap.txt` in Casing's: on Linux they are two folders.
 
+**Overhead breaks**
+14. Two miles are kept between a flight in the pattern and one on the final. Is it right?
+15. The side of the break is a guess at Senaki, Batumi, Kutaisi and Sukhumi (right); Kobuleti breaks left, towards the sea. In `crates/app/data/georgia.ron`.
+16. When two aircraft break five seconds apart, the second one has no code of its own: it is an echo. Should it get a name, "COLT21 number two"?
+
+**Real DCS files**
+17. The magnetic variation of the chart is 6.5° east, assumed. The sample overrides it with 0, as the mock-ups count from true north.
+18. A recording has no flight plan: its flights are tracks. A plan can be given by hand (right click, Identify). Would you rather have plans made from the group names of the mission, once the exporter exists?
+19. An aircraft that changes to 7700 loses its callsign on the scope, since plans are matched by code. The alert box recalls it. Keep the plan in that case?
+20. The controller's side is always blue.
+21. A session taken back opens paused where one stopped. Play at once instead?
+
 ## Platforms
-The code has no path for one system without its equivalent, except three small ones: system fonts on Linux (`fonts.rs`), the title bar, which macOS keeps its own (`title_bar.rs`), and the icon and console of the Windows program.
+| System | What was checked |
+|---|---|
+| Linux x86-64 | built, 234 tests, every view looked at, with software Vulkan |
+| Windows x86-64 | cross-compiled and linked into a complete `wavectrl.exe` (GNU toolchain); never run: Wine does not start on this machine. The icon was left out of that check |
+| macOS ARM | everything compiles; the final link needs Apple's SDK, which only a Mac has |
+
+The code differs from one system to another in three small places only: system fonts on Linux (`fonts.rs`), the title bar, which macOS keeps its own (`title_bar.rs`), and the icon and console of the Windows program. `crates/app/Cargo.toml` holds what `cargo packager` needs for the installers; none was made.
 
 ## Speed, measured here
 | What | Target (PLAN 2) | Measured |
 |---|---|---|
-| 500 aircraft with labels, 2560 × 1440, all on one screen, CPU of a frame | 144 images a second (6.9 ms) | 0.58 ms median, 1.1 ms worst (`cargo run --release -p scope --example bench_traffic`) |
+| 500 aircraft with labels, 2560 × 1440, all on one screen, CPU of a frame | 144 images a second (6.9 ms) | 0.78 ms median, 1.0 ms worst (`cargo run --release -p scope --example bench_traffic`) |
 | Paused recording | near 0 % CPU | 0 ms of CPU in 10 s |
 | Reading 94 MB of ACMI | an hour in under 2 s | 0.54 s |
-| An hour, 100 aircraft, 6 radars: whole replay | | 2.1 s, computed ahead in the background |
-| A jump to any moment of that hour | under 100 ms | 19 ms |
+| An hour, 100 aircraft, 6 radars: whole replay | | 2.3 s, computed ahead in the background |
+| A jump to any moment of that hour | under 100 ms | 22 ms |
 
 The graphics card's own time was not measured: this machine has none.
+
+## After the roadmap
+**Military overhead breaks** (asked on the way). A flight can come "by the overhead": along the axis at pattern altitude, a hard turn over the runway, downwind, base, final. `picture::pattern` finds the leg from the track alone, and recognises a break nobody announced. Approach shows the pattern from above and its altitude, says the words, and puts straight-ins and breaks in one sequence. Orders: `BL`, `BR`, `SI` in the command line, or the Flight panel. Checked: COLT21 breaks left at Kobuleti at 650 s of the sample, which now lasts 15 minutes; one track is kept through a 3.5 g break, with or without a transponder. Missing: `break_interval_s` is not used yet.
+
+**Military displays** (asked on the way): `docs/MILITARY.md`, with sources and what could not be verified. Built from it: identity apart from control and its symbols. Not built: see the top.
+
+**Two critical reviews** by agents who had not written the code: 48 findings, nearly all fixed. The gravest, that no test saw: a silent echo could take the name of a flight just lost; the last code of a recording was shown from its first second; the wheel could give a clearance by accident; a panel once closed could not be opened again; the talkdown went on for an aircraft no radar saw; a real DCS file opened 700 km from the map.
+
+**Features of v1 added**: welcome card and practice without any file; what you do on a recording is kept and given back; saved views (Ctrl+1…9); brightness of each layer, length of vectors and history; size of the interface; colours for colour-blind eyes; heading given by dragging the aircraft, direct by dropping it on a point; global search; identification and flight plan by hand; alerts 7500, 7600, 7700 and duplicate codes, with their history; several measures.
+
+**How the work was done**: `docs/progress/plan.md`.
 
 ## B1. Label editor
 Works: every state and size, 22 fields, drag, insert, remove, rules, clicks, three previews with the real renderer, undo, three built-in profiles with their themes, the user's in one `profiles.ron`.

@@ -12,19 +12,30 @@ gantt
     Shared types, chart, exercise      :crit, done, types, 15:56, 5m
     Session, player, application       :crit, done, session, after types, 7m
     A7 tools, menus, command line      :done, a7, after session, 4m
-    Integration, tests, pictures       :crit, integration, 16:15, 60m
+    Integration, tests, pictures       :crit, done, integration, 16:20, 25m
+    Second integration                 :crit, done, second, 16:55, 20m
     section Truth to picture
     A1 world, terrain, ACMI            :done, a1, after types, 8m
-    A2 and A3 model, tracks, replay    :crit, a23, after types, 20m
+    A2 and A3 model, tracks, replay    :crit, done, a23, after types, 19m
+    Review of the radars, rule 1       :done, r1, 16:42, 6m
+    Fixes, placing charts on DCS maps  :crit, done, f1, after r1, 18m
     section Scope
-    A4 renderer, font, relief, map     :crit, a4, after types, 20m
-    A5 traffic and labels              :crit, a5, after types, 20m
+    A4 renderer, font, relief, map     :crit, done, a4, after types, 15m
+    A5 traffic and labels              :crit, done, a5, after types, 23m
+    Saved views, layers, colours       :done, v1, 16:42, 13m
     section Window
-    A6 bars, panels, floating windows  :a6, after session, 20m
-    B4 precision approach              :b4, after a1, 20m
-    B1 label editor, profiles, themes  :b1, after a5, 25m
-    B2 debrief                         :b2, after a23, 25m
-    B3 coverage                        :b3, after a23, 25m
+    A6 bars, panels, floating windows  :done, a6, after session, 16m
+    B4 precision approach              :done, b4, after a1, 15m
+    Military overhead breaks           :done, breaks, 16:46, 20m
+    B1 label editor, profiles, themes  :done, b1, 16:21, 15m
+    B2 debrief                         :done, b2, 16:12, 3m
+    B3 coverage                        :done, b3, 16:14, 2m
+    Review of the scope and the window :done, r2, 16:42, 8m
+    Fixes                              :done, f2, after r2, 16m
+    Vectoring, search, alerts          :done, v2, 16:42, 15m
+    Welcome, saved sessions, practice  :done, v3, 16:42, 11m
+    Research, military displays        :done, mil, 16:55, 8m
+    Identity symbols, air defence      :mil2, 17:10, 15m
 ```
 
 Critical path: shared types, then the slowest of model, renderer and labels, then integration. B1 waits for the labels, B2 and B3 for the
