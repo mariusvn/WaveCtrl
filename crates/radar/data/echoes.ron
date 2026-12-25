@@ -1,0 +1,62 @@
+// Size of the echo of each type, in square metres, seen from the nose, the side and the tail (crates/radar/src/model.rs). Every value is
+// "assumed": an order of magnitude for a loaded aircraft, not checked yet. Replace the word by the source once a value is checked.
+(
+    types: [
+        // Light fighters
+        (kinds: ["F-16C_50", "F-16C bl.50", "F-16C bl.52d", "F-16A", "F-16A MLU"], echo: (nose_m2: 1.5, side_m2: 8.0, tail_m2: 3.0)), // assumed
+        (kinds: ["FA-18C_hornet", "F/A-18C", "F/A-18A"], echo: (nose_m2: 2.0, side_m2: 12.0, tail_m2: 5.0)), // assumed
+        (kinds: ["M-2000C", "Mirage 2000-5"], echo: (nose_m2: 2.0, side_m2: 15.0, tail_m2: 4.0)), // assumed
+        (kinds: ["Mirage-F1CE", "Mirage-F1BE", "Mirage-F1EE", "Mirage-F1M-EE", "Mirage-F1C"], echo: (nose_m2: 3.0, side_m2: 14.0, tail_m2: 5.0)), // assumed
+        (kinds: ["JF-17"], echo: (nose_m2: 2.0, side_m2: 10.0, tail_m2: 4.0)), // assumed
+        (kinds: ["MiG-29A", "MiG-29S", "MiG-29G", "MiG-29 Fulcrum"], echo: (nose_m2: 4.0, side_m2: 15.0, tail_m2: 5.0)), // assumed
+        (kinds: ["MiG-21Bis"], echo: (nose_m2: 3.0, side_m2: 12.0, tail_m2: 4.0)), // assumed
+        (kinds: ["MiG-15bis", "MiG-15bis_FC", "F-86F Sabre", "F-86F_FC", "MiG-19P"], echo: (nose_m2: 3.0, side_m2: 10.0, tail_m2: 4.0)), // assumed
+        (kinds: ["F-5E", "F-5E-3", "F-5E-3_FC"], echo: (nose_m2: 2.0, side_m2: 8.0, tail_m2: 3.0)), // assumed
+        // Large fighters
+        (kinds: ["Su-27", "Su-33", "J-11A", "Su-30", "Su-34"], echo: (nose_m2: 10.0, side_m2: 30.0, tail_m2: 12.0)), // assumed
+        (kinds: ["F-15C", "F-15E", "F-15ESE"], echo: (nose_m2: 10.0, side_m2: 40.0, tail_m2: 12.0)), // assumed
+        (kinds: ["F-14A", "F-14A-135-GR", "F-14A-135-GR-Early", "F-14B"], echo: (nose_m2: 8.0, side_m2: 40.0, tail_m2: 12.0)), // assumed
+        (kinds: ["MiG-25PD", "MiG-25RBT", "MiG-31"], echo: (nose_m2: 15.0, side_m2: 50.0, tail_m2: 20.0)), // assumed
+        (kinds: ["F-4E", "F-4E-45MC"], echo: (nose_m2: 8.0, side_m2: 35.0, tail_m2: 12.0)), // assumed
+        (kinds: ["MiG-23MLD", "MiG-27K"], echo: (nose_m2: 5.0, side_m2: 20.0, tail_m2: 7.0)), // assumed
+        // Attack
+        (kinds: ["A-10A", "A-10C", "A-10C_2"], echo: (nose_m2: 15.0, side_m2: 40.0, tail_m2: 15.0)), // assumed
+        (kinds: ["AV8BNA"], echo: (nose_m2: 4.0, side_m2: 15.0, tail_m2: 6.0)), // assumed
+        (kinds: ["AJS37"], echo: (nose_m2: 3.0, side_m2: 14.0, tail_m2: 5.0)), // assumed
+        (kinds: ["Su-24M", "Su-24MR"], echo: (nose_m2: 8.0, side_m2: 35.0, tail_m2: 12.0)), // assumed
+        (kinds: ["Su-17M4"], echo: (nose_m2: 5.0, side_m2: 20.0, tail_m2: 7.0)), // assumed
+        (kinds: ["Su-25", "Su-25T", "Su-25TM"], echo: (nose_m2: 8.0, side_m2: 22.0, tail_m2: 10.0)), // assumed
+        (kinds: ["Tornado GR4", "Tornado IDS"], echo: (nose_m2: 8.0, side_m2: 30.0, tail_m2: 10.0)), // assumed
+        (kinds: ["A-4E-C", "A-6E"], echo: (nose_m2: 5.0, side_m2: 15.0, tail_m2: 6.0)), // assumed
+        // Hidden by its shape
+        (kinds: ["F-117A"], echo: (nose_m2: 0.03, side_m2: 0.3, tail_m2: 0.05)), // assumed
+        // Trainers and light aircraft
+        (kinds: ["L-39C", "L-39ZA", "C-101CC", "C-101EB", "Hawk", "MB-339A", "MB-339APAN"], echo: (nose_m2: 2.0, side_m2: 8.0, tail_m2: 3.0)), // assumed
+        (kinds: ["Yak-52", "Christen Eagle II", "TF-51D", "P-51D", "P-51D-30-NA", "P-47D-30", "P-47D-40", "SpitfireLFMkIX", "SpitfireLFMkIXCW", "Bf-109K-4", "FW-190A8", "FW-190D9", "I-16", "MosquitoFBMkVI", "F4U-1D"], echo: (nose_m2: 2.0, side_m2: 5.0, tail_m2: 2.0)), // assumed
+        // Transports, tankers, radar aircraft
+        (kinds: ["C-130", "C-130J-30", "KC130", "KC130J", "Hercules"], echo: (nose_m2: 40.0, side_m2: 100.0, tail_m2: 40.0)), // assumed
+        (kinds: ["C-27J", "An-26B", "An-30M", "Yak-40"], echo: (nose_m2: 25.0, side_m2: 70.0, tail_m2: 25.0)), // assumed
+        (kinds: ["C-17A", "IL-76MD", "IL-78M"], echo: (nose_m2: 60.0, side_m2: 160.0, tail_m2: 60.0)), // assumed
+        (kinds: ["KC-135", "KC135MPRS", "E-3A", "A-50", "KJ-2000"], echo: (nose_m2: 60.0, side_m2: 150.0, tail_m2: 60.0)), // assumed
+        (kinds: ["E-2C", "E-2D", "S-3B", "S-3B Tanker"], echo: (nose_m2: 20.0, side_m2: 50.0, tail_m2: 20.0)), // assumed
+        // Bombers
+        (kinds: ["B-52H", "Tu-95MS", "Tu-142"], echo: (nose_m2: 80.0, side_m2: 200.0, tail_m2: 80.0)), // assumed
+        (kinds: ["Tu-22M3", "Tu-160", "B-1B"], echo: (nose_m2: 15.0, side_m2: 60.0, tail_m2: 20.0)), // assumed
+        // Helicopters: the blades answer whatever the aspect
+        (kinds: ["UH-60A", "UH-60L", "SH-60B"], echo: (nose_m2: 5.0, side_m2: 15.0, tail_m2: 5.0)), // assumed
+        (kinds: ["UH-1H", "SA342L", "SA342M", "SA342Mistral", "SA342Minigun", "OH-58D", "OH58D"], echo: (nose_m2: 3.0, side_m2: 9.0, tail_m2: 3.0)), // assumed
+        (kinds: ["AH-64A", "AH-64D", "AH-64D_BLK_II", "AH-1W"], echo: (nose_m2: 5.0, side_m2: 14.0, tail_m2: 5.0)), // assumed
+        (kinds: ["Ka-50", "Ka-50_3", "Ka-27"], echo: (nose_m2: 6.0, side_m2: 18.0, tail_m2: 6.0)), // assumed
+        (kinds: ["Mi-24P", "Mi-24V", "Mi-28N"], echo: (nose_m2: 10.0, side_m2: 25.0, tail_m2: 10.0)), // assumed
+        (kinds: ["Mi-8MT", "CH-47D", "CH-47Fbl1", "CH-53E"], echo: (nose_m2: 12.0, side_m2: 35.0, tail_m2: 12.0)), // assumed
+        (kinds: ["Mi-26"], echo: (nose_m2: 25.0, side_m2: 70.0, tail_m2: 25.0)), // assumed
+        // Drones
+        (kinds: ["MQ-9 Reaper", "RQ-1A Predator", "WingLoong-I"], echo: (nose_m2: 0.5, side_m2: 2.0, tail_m2: 0.5)), // assumed
+    ],
+    // types that are not listed above, by what the recording says of them
+    fighter: (nose_m2: 4.0, side_m2: 15.0, tail_m2: 5.0), // assumed
+    heavy: (nose_m2: 40.0, side_m2: 100.0, tail_m2: 40.0), // assumed
+    light: (nose_m2: 2.0, side_m2: 5.0, tail_m2: 2.0), // assumed
+    helicopter: (nose_m2: 5.0, side_m2: 15.0, tail_m2: 5.0), // assumed
+    drone: (nose_m2: 0.5, side_m2: 2.0, tail_m2: 0.5), // assumed
+)

@@ -5,3 +5,11 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[dependencies]
+picture = { path = "../picture" }
+world = { path = "../world" }
+ron = "0.12"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+feed = { path = "../feed" }

@@ -1,0 +1,313 @@
+// What our model knows of each radar (PLAN.md, 4; crates/radar/src/model.rs). "assumed": an order of magnitude, chosen to be plausible
+// and not checked yet, neither against DCS nor against a document. Replace the word by the source once a value is checked.
+//
+// - kinds: names of the DCS types it stands for ("Approach" is declared by the program, not a type of DCS); shown_as: said to the controller.
+// - echo_range_nm: beyond it nothing is looked for. An echo of reference_echo_m2 is just seen at that range; a smaller one is seen closer,
+//   with the fourth root of its size.
+// - lowest and highest elevation: from the horizontal of the antenna. Above the highest one is the blind cone.
+// - ceiling_ft: above the sea, for echoes only. The transponder's answer has its own range and no ceiling.
+// - mast_m: height of the antenna above the ground, for radars that are objects of the recording and do not fly.
+// - slowest_kt: radial speed over the ground under which the filter takes an echo for the ground. An airborne radar looks down at roads,
+//   so its filter is set above their traffic.
+// - resolution: two echoes closer than both values are one. error: one standard deviation.
+[
+    // Airfield radar, primary and secondary
+    (
+        kinds: ["Approach"],
+        shown_as: "approach radar",
+        turn_s: 4.8, // mock-ups
+        echo_range_nm: 60.0, reference_echo_m2: 2.0, ceiling_ft: 25000.0, // mock-ups; reference echo: assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 45.0, // lowest: assumed; highest: mock-ups
+        transponder_range_nm: Some(120.0), has_mode_4: true, measures_altitude: false, // mock-ups; mode 4: assumed
+        mast_m: 25.0, is_airborne: false, // assumed
+        slowest_kt: 40.0, // assumed
+        resolution_m: 230.0, resolution_deg: 1.5, // assumed
+        error_range_m: 50.0, error_bearing_deg: 0.08, error_altitude_ft: 0.0, // assumed
+    ),
+    // Early warning, metric waves: far, coarse, and no transponder
+    (
+        kinds: ["55G6 EWR"],
+        shown_as: "55G6",
+        turn_s: 10.0, // assumed
+        echo_range_nm: 215.0, reference_echo_m2: 5.0, ceiling_ft: 100000.0, // range: mock-ups; the rest: assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 30.0, // assumed
+        transponder_range_nm: None, has_mode_4: false, measures_altitude: false, // assumed
+        mast_m: 45.0, is_airborne: false, // assumed
+        slowest_kt: 45.0, // assumed
+        resolution_m: 500.0, resolution_deg: 2.5, // assumed
+        error_range_m: 150.0, error_bearing_deg: 0.2, error_altitude_ft: 0.0, // assumed
+    ),
+    // Early warning, metric waves
+    (
+        kinds: ["1L13 EWR"],
+        shown_as: "1L13",
+        turn_s: 10.0, // assumed
+        echo_range_nm: 160.0, reference_echo_m2: 5.0, ceiling_ft: 90000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 30.0, // assumed
+        transponder_range_nm: None, has_mode_4: false, measures_altitude: false, // assumed
+        mast_m: 30.0, is_airborne: false, // assumed
+        slowest_kt: 45.0, // assumed
+        resolution_m: 600.0, resolution_deg: 3.0, // assumed
+        error_range_m: 200.0, error_bearing_deg: 0.25, error_altitude_ft: 0.0, // assumed
+    ),
+    // Early warning, 3D
+    (
+        kinds: ["FPS-117", "FPS-117 Dome"],
+        shown_as: "FPS-117",
+        turn_s: 12.0, // assumed
+        echo_range_nm: 250.0, reference_echo_m2: 4.0, ceiling_ft: 100000.0, // assumed
+        lowest_elevation_deg: -6.0, highest_elevation_deg: 20.0, // assumed
+        transponder_range_nm: Some(250.0), has_mode_4: true, measures_altitude: true, // assumed
+        mast_m: 20.0, is_airborne: false, // assumed
+        slowest_kt: 40.0, // assumed
+        resolution_m: 300.0, resolution_deg: 1.8, // assumed
+        error_range_m: 100.0, error_bearing_deg: 0.15, error_altitude_ft: 1500.0, // assumed
+    ),
+    // Airborne: the antenna is the aircraft itself
+    (
+        kinds: ["E-3A"],
+        shown_as: "E-3A",
+        turn_s: 10.0, // assumed
+        echo_range_nm: 250.0, reference_echo_m2: 3.0, ceiling_ft: 100000.0, // range: mock-ups; the rest: assumed
+        lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
+        transponder_range_nm: Some(250.0), has_mode_4: true, measures_altitude: true, // assumed
+        mast_m: 0.0, is_airborne: true, // assumed
+        slowest_kt: 90.0, // assumed
+        resolution_m: 300.0, resolution_deg: 1.0, // assumed
+        error_range_m: 150.0, error_bearing_deg: 0.15, error_altitude_ft: 400.0, // assumed
+    ),
+    // Airborne
+    (
+        kinds: ["A-50"],
+        shown_as: "A-50",
+        turn_s: 10.0, // assumed
+        echo_range_nm: 215.0, reference_echo_m2: 4.0, ceiling_ft: 100000.0, // assumed
+        lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
+        transponder_range_nm: Some(200.0), has_mode_4: true, measures_altitude: true, // assumed
+        mast_m: 0.0, is_airborne: true, // assumed
+        slowest_kt: 95.0, // assumed
+        resolution_m: 400.0, resolution_deg: 1.2, // assumed
+        error_range_m: 200.0, error_bearing_deg: 0.2, error_altitude_ft: 700.0, // assumed
+    ),
+    // Airborne
+    (
+        kinds: ["KJ-2000"],
+        shown_as: "KJ-2000",
+        turn_s: 10.0, // assumed
+        echo_range_nm: 230.0, reference_echo_m2: 3.0, ceiling_ft: 100000.0, // assumed
+        lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
+        transponder_range_nm: Some(220.0), has_mode_4: true, measures_altitude: true, // assumed
+        mast_m: 0.0, is_airborne: true, // assumed
+        slowest_kt: 90.0, // assumed
+        resolution_m: 300.0, resolution_deg: 1.2, // assumed
+        error_range_m: 150.0, error_bearing_deg: 0.18, error_altitude_ft: 500.0, // assumed
+    ),
+    // Airborne; its height finding is rough
+    (
+        kinds: ["E-2C", "E-2D"],
+        shown_as: "E-2",
+        turn_s: 10.0, // assumed
+        echo_range_nm: 220.0, reference_echo_m2: 4.0, ceiling_ft: 100000.0, // assumed
+        lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
+        transponder_range_nm: Some(220.0), has_mode_4: true, measures_altitude: true, // assumed
+        mast_m: 0.0, is_airborne: true, // assumed
+        slowest_kt: 85.0, // assumed
+        resolution_m: 400.0, resolution_deg: 1.5, // assumed
+        error_range_m: 200.0, error_bearing_deg: 0.25, error_altitude_ft: 1000.0, // assumed
+    ),
+    // Search radar of the S-300PS, 3D
+    (
+        kinds: ["S-300PS 64H6E sr"],
+        shown_as: "64H6",
+        turn_s: 12.0, // assumed
+        echo_range_nm: 160.0, reference_echo_m2: 2.0, ceiling_ft: 100000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 27.0, // assumed
+        transponder_range_nm: None, has_mode_4: false, measures_altitude: true, // assumed
+        mast_m: 12.0, is_airborne: false, // assumed
+        slowest_kt: 50.0, // assumed
+        resolution_m: 300.0, resolution_deg: 1.5, // assumed
+        error_range_m: 100.0, error_bearing_deg: 0.15, error_altitude_ft: 800.0, // assumed
+    ),
+    // Low-altitude search radar of the S-300PS, on its tower
+    (
+        kinds: ["S-300PS 40B6MD sr"],
+        shown_as: "40B6MD",
+        turn_s: 5.0, // assumed
+        echo_range_nm: 65.0, reference_echo_m2: 1.0, ceiling_ft: 30000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 30.0, // assumed
+        transponder_range_nm: None, has_mode_4: false, measures_altitude: false, // assumed
+        mast_m: 38.0, is_airborne: false, // assumed
+        slowest_kt: 50.0, // assumed
+        resolution_m: 250.0, resolution_deg: 1.2, // assumed
+        error_range_m: 100.0, error_bearing_deg: 0.15, error_altitude_ft: 0.0, // assumed
+    ),
+    // Search radar of the Buk, 3D
+    (
+        kinds: ["SA-11 Buk SR 9S18M1"],
+        shown_as: "9S18M1",
+        turn_s: 6.0, // assumed
+        echo_range_nm: 55.0, reference_echo_m2: 1.5, ceiling_ft: 80000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 40.0, // assumed
+        transponder_range_nm: None, has_mode_4: false, measures_altitude: true, // assumed
+        mast_m: 8.0, is_airborne: false, // assumed
+        slowest_kt: 50.0, // assumed
+        resolution_m: 300.0, resolution_deg: 1.5, // assumed
+        error_range_m: 120.0, error_bearing_deg: 0.2, error_altitude_ft: 800.0, // assumed
+    ),
+    // Search radar of the S-200
+    (
+        kinds: ["RLS_19J6"],
+        shown_as: "19J6",
+        turn_s: 10.0, // assumed
+        echo_range_nm: 100.0, reference_echo_m2: 2.0, ceiling_ft: 100000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 30.0, // assumed
+        transponder_range_nm: None, has_mode_4: false, measures_altitude: true, // assumed
+        mast_m: 10.0, is_airborne: false, // assumed
+        slowest_kt: 50.0, // assumed
+        resolution_m: 350.0, resolution_deg: 1.5, // assumed
+        error_range_m: 150.0, error_bearing_deg: 0.2, error_altitude_ft: 1000.0, // assumed
+    ),
+    // Search radar of the S-125, 2D
+    (
+        kinds: ["p-19 s-125 sr"],
+        shown_as: "P-19",
+        turn_s: 6.0, // assumed
+        echo_range_nm: 85.0, reference_echo_m2: 4.0, ceiling_ft: 30000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 30.0, // assumed
+        transponder_range_nm: None, has_mode_4: false, measures_altitude: false, // assumed
+        mast_m: 8.0, is_airborne: false, // assumed
+        slowest_kt: 45.0, // assumed
+        resolution_m: 500.0, resolution_deg: 3.0, // assumed
+        error_range_m: 250.0, error_bearing_deg: 0.4, error_altitude_ft: 0.0, // assumed
+    ),
+    // Radar of the Kub
+    (
+        kinds: ["Kub 1S91 str"],
+        shown_as: "1S91",
+        turn_s: 4.0, // assumed
+        echo_range_nm: 38.0, reference_echo_m2: 2.0, ceiling_ft: 40000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 40.0, // assumed
+        transponder_range_nm: None, has_mode_4: false, measures_altitude: false, // assumed
+        mast_m: 5.0, is_airborne: false, // assumed
+        slowest_kt: 45.0, // assumed
+        resolution_m: 300.0, resolution_deg: 1.5, // assumed
+        error_range_m: 120.0, error_bearing_deg: 0.25, error_altitude_ft: 0.0, // assumed
+    ),
+    // Radar of short-range batteries
+    (
+        kinds: ["Dog Ear radar"],
+        shown_as: "Dog Ear",
+        turn_s: 4.0, // assumed
+        echo_range_nm: 19.0, reference_echo_m2: 2.0, ceiling_ft: 16000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 40.0, // assumed
+        transponder_range_nm: None, has_mode_4: false, measures_altitude: false, // assumed
+        mast_m: 6.0, is_airborne: false, // assumed
+        slowest_kt: 40.0, // assumed
+        resolution_m: 300.0, resolution_deg: 3.0, // assumed
+        error_range_m: 150.0, error_bearing_deg: 0.4, error_altitude_ft: 0.0, // assumed
+    ),
+    // Search radar of the Hawk, 2D
+    (
+        kinds: ["Hawk sr"],
+        shown_as: "MPQ-50",
+        turn_s: 3.0, // assumed
+        echo_range_nm: 54.0, reference_echo_m2: 2.0, ceiling_ft: 45000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 40.0, // assumed
+        transponder_range_nm: Some(65.0), has_mode_4: true, measures_altitude: false, // assumed
+        mast_m: 6.0, is_airborne: false, // assumed
+        slowest_kt: 45.0, // assumed
+        resolution_m: 300.0, resolution_deg: 2.0, // assumed
+        error_range_m: 120.0, error_bearing_deg: 0.3, error_altitude_ft: 0.0, // assumed
+    ),
+    // Low-altitude search radar of the Hawk
+    (
+        kinds: ["Hawk cwar"],
+        shown_as: "MPQ-55",
+        turn_s: 3.0, // assumed
+        echo_range_nm: 38.0, reference_echo_m2: 2.0, ceiling_ft: 15000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 15.0, // assumed
+        transponder_range_nm: None, has_mode_4: false, measures_altitude: false, // assumed
+        mast_m: 5.0, is_airborne: false, // assumed
+        slowest_kt: 40.0, // assumed
+        resolution_m: 300.0, resolution_deg: 1.5, // assumed
+        error_range_m: 120.0, error_bearing_deg: 0.25, error_altitude_ft: 0.0, // assumed
+    ),
+    // Patriot: it watches a sector without turning, taken here as a turn all around
+    (
+        kinds: ["Patriot str"],
+        shown_as: "MPQ-53",
+        turn_s: 4.0, // assumed
+        echo_range_nm: 86.0, reference_echo_m2: 1.0, ceiling_ft: 80000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 82.0, // assumed
+        transponder_range_nm: Some(86.0), has_mode_4: true, measures_altitude: true, // assumed
+        mast_m: 6.0, is_airborne: false, // assumed
+        slowest_kt: 40.0, // assumed
+        resolution_m: 150.0, resolution_deg: 1.0, // assumed
+        error_range_m: 60.0, error_bearing_deg: 0.1, error_altitude_ft: 300.0, // assumed
+    ),
+    // Radar of the NASAMS, 3D
+    (
+        kinds: ["NASAMS_Radar_MPQ64F1"],
+        shown_as: "MPQ-64",
+        turn_s: 2.4, // assumed
+        echo_range_nm: 40.0, reference_echo_m2: 1.5, ceiling_ft: 50000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 55.0, // assumed
+        transponder_range_nm: Some(40.0), has_mode_4: true, measures_altitude: true, // assumed
+        mast_m: 8.0, is_airborne: false, // assumed
+        slowest_kt: 40.0, // assumed
+        resolution_m: 150.0, resolution_deg: 1.5, // assumed
+        error_range_m: 60.0, error_bearing_deg: 0.15, error_altitude_ft: 400.0, // assumed
+    ),
+    // Radar of the Roland
+    (
+        kinds: ["Roland Radar"],
+        shown_as: "Roland",
+        turn_s: 2.4, // assumed
+        echo_range_nm: 19.0, reference_echo_m2: 2.0, ceiling_ft: 20000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 30.0, // assumed
+        transponder_range_nm: None, has_mode_4: false, measures_altitude: false, // assumed
+        mast_m: 8.0, is_airborne: false, // assumed
+        slowest_kt: 40.0, // assumed
+        resolution_m: 250.0, resolution_deg: 2.0, // assumed
+        error_range_m: 100.0, error_bearing_deg: 0.25, error_altitude_ft: 0.0, // assumed
+    ),
+    // Radar of the HQ-7
+    (
+        kinds: ["HQ-7_STR_SP"],
+        shown_as: "HQ-7",
+        turn_s: 2.4, // assumed
+        echo_range_nm: 16.0, reference_echo_m2: 2.0, ceiling_ft: 20000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 40.0, // assumed
+        transponder_range_nm: None, has_mode_4: false, measures_altitude: false, // assumed
+        mast_m: 4.0, is_airborne: false, // assumed
+        slowest_kt: 40.0, // assumed
+        resolution_m: 250.0, resolution_deg: 2.0, // assumed
+        error_range_m: 100.0, error_bearing_deg: 0.25, error_altitude_ft: 0.0, // assumed
+    ),
+    // Aircraft carriers and assault ships
+    (
+        kinds: ["Stennis", "CVN_71", "CVN_72", "CVN_73", "CVN_75", "LHA_Tarawa", "VINSON", "Forrestal"],
+        shown_as: "carrier radar",
+        turn_s: 4.8, // assumed
+        echo_range_nm: 200.0, reference_echo_m2: 3.0, ceiling_ft: 100000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 45.0, // assumed
+        transponder_range_nm: Some(200.0), has_mode_4: true, measures_altitude: true, // assumed
+        mast_m: 45.0, is_airborne: false, // assumed
+        slowest_kt: 45.0, // assumed
+        resolution_m: 300.0, resolution_deg: 1.5, // assumed
+        error_range_m: 120.0, error_bearing_deg: 0.15, error_altitude_ft: 900.0, // assumed
+    ),
+    // Aegis ships; the beam does not turn, taken here as a turn all around
+    (
+        kinds: ["TICONDEROG", "USS_Arleigh_Burke_IIa"],
+        shown_as: "SPY-1",
+        turn_s: 4.0, // assumed
+        echo_range_nm: 170.0, reference_echo_m2: 1.0, ceiling_ft: 100000.0, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 85.0, // assumed
+        transponder_range_nm: Some(170.0), has_mode_4: true, measures_altitude: true, // assumed
+        mast_m: 18.0, is_airborne: false, // assumed
+        slowest_kt: 40.0, // assumed
+        resolution_m: 150.0, resolution_deg: 1.0, // assumed
+        error_range_m: 60.0, error_bearing_deg: 0.1, error_altitude_ft: 300.0, // assumed
+    ),
+]
