@@ -1,0 +1,109 @@
+// Release builds are a Windows GUI program: no console window opens with them (debug builds keep theirs).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod action;
+mod app;
+mod fonts;
+mod french;
+mod title_bar;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use ui::startup;
+
+/// From the `VERSION` file at the root of the repository (bumped at each release).
+const VERSION: &str = include_str!("../../../VERSION").trim_ascii();
+
+#[derive(Default)]
+pub struct Args {
+    /// The recording to open.
+    recording: Option<PathBuf>,
+    /// Seconds after its start to show it at, paused (visual checks).
+    at_s: Option<f64>,
+    /// Draw the window, save a PNG of it and quit (visual checks).
+    screenshot: Option<PathBuf>,
+    /// Synthetic input (see `ui::automation`).
+    script: Option<String>,
+    /// Actions to run at start (names of keymap.txt).
+    exec: Vec<String>,
+    size: Option<[f32; 2]>,
+    language: Option<i18n::Language>,
+}
+
+const USAGE: &str = "usage: wavectrl [recording.acmi] [--at seconds] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action]";
+
+fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut args = Args::default();
+    while let Some(word) = words.next() {
+        let mut value = || words.next().ok_or(format!("{word}: value expected"));
+        match word.as_str() {
+            "--at" => args.at_s = Some(value()?.parse().ok().filter(|seconds: &f64| seconds.is_finite() && *seconds >= 0.0).ok_or("--at 300")?),
+            "--screenshot" => args.screenshot = Some(value()?.into()),
+            "--script" => args.script = Some(value()?),
+            "--exec" => args.exec = value()?.split(',').map(str::to_string).collect(),
+            "--lang" => args.language = Some(i18n::Language::from_code(&value()?).ok_or("--lang en|fr")?),
+            "--size" => {
+                let size = value()?;
+                let (width, height) = size.split_once('x').ok_or("--size 1600x960")?;
+                args.size = Some([width.parse().map_err(|_| "--size: bad width")?, height.parse().map_err(|_| "--size: bad height")?]);
+            }
+            option if option.starts_with('-') => return Err(format!("unknown option {option}")),
+            _ if args.recording.is_some() => return Err("only one recording".into()),
+            _ => args.recording = Some(word.into()),
+        }
+    }
+    Ok(args)
+}
+
+fn main() -> std::process::ExitCode {
+    // started from a terminal: print there; started from the Start menu: nothing to attach to
+    #[cfg(all(windows, not(debug_assertions)))]
+    // SAFETY: plain Win32 call without pointers
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
+    env_logger::init();
+    osm::set_program(osm::Program { name: "wavectrl", version: VERSION, description: "Air traffic control for DCS and other simulators" });
+    i18n::add_french(french::CATALOGS);
+    let args = parse_args(std::env::args().skip(1)).unwrap_or_else(|e| {
+        eprintln!("wavectrl: {e}\n{USAGE}");
+        std::process::exit(2);
+    });
+    let automated = args.screenshot.is_some() || args.script.is_some();
+    let settings: HashMap<String, String> = if automated { Default::default() } else { startup::saved_settings() };
+    let saved_language = settings.get("language").and_then(|code| i18n::Language::from_code(code));
+    // before any text is drawn, the native loading card included; the first call wins
+    i18n::set_language(args.language.or(saved_language).unwrap_or_default());
+    let window = startup::MainWindow {
+        icon: include_bytes!("../../../assets/wavectrl-256.png"),
+        logo: title_bar::LOGO,
+        size: args.size.unwrap_or([1600.0, 960.0]),
+        min_size: [960.0, 600.0],
+        splash: !automated,
+        automated,
+    };
+    let mut options = startup::options(window, &settings);
+    options.viewport = options.viewport.with_decorations(!title_bar::IS_OURS);
+    match eframe::run_native("wavectrl", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, args))))) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("wavectrl: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_command_line() {
+        let parse = |line: &str| parse_args(line.split_whitespace().map(str::to_string));
+        let args = parse("a.acmi --at 300 --size 1600x960 --lang fr --exec ShowDebrief,HidePanels").unwrap();
+        assert_eq!((args.at_s, args.size, args.language, args.exec.len()), (Some(300.0), Some([1600.0, 960.0]), Some(i18n::Language::French), 2));
+        for wrong in ["--size 1600", "--lang xx", "--screenshot", "a.acmi b.acmi", "--word", "--at -1", "--at NaN"] {
+            assert!(parse(wrong).is_err(), "{wrong}");
+        }
+    }
+}
