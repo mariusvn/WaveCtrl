@@ -6,13 +6,23 @@ license = "MIT"
 publish = false
 
 [dependencies]
+feed = { path = "../feed" }
 i18n = { workspace = true }
 osm = { workspace = true }
+picture = { path = "../picture" }
+radar = { path = "../radar" }
+scope = { path = "../scope" }
 ui = { workspace = true }
+world = { path = "../world" }
 eframe = { version = "0.34", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "persistence", "x11", "wayland"] }
 egui = "0.34"
 egui_extras = { version = "0.34", default-features = false, features = ["svg"] }
 env_logger = "0.11"
+image = { version = "0.25", default-features = false, features = ["png"] }
+log = "0.4"
+rfd = "0.16"
+ron = "0.12"
+serde = { version = "1", features = ["derive"] }
 
 # build.rs runs it only when building for Windows, but must compile on every host
 [build-dependencies]

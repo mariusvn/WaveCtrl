@@ -1,0 +1,343 @@
+//! The information bar under the title, the tool palette on the left, the status bar.
+
+use crate::action::Action;
+use crate::app::App;
+use crate::control::draw::{self, own_icon};
+use crate::control::floating::FloatingWindow;
+use crate::control::playback;
+use crate::mode::{Mode, Panel};
+use egui::{Align2, Color32, Galley, ImageSource, Rect, Response, Sense, Stroke, Ui, Vec2};
+use i18n::tr;
+use picture::{Chart, geometry};
+use std::sync::Arc;
+use ui::icons::{self, icon};
+use ui::keymap::Action as _;
+use ui::theme;
+
+pub const INFORMATION_HEIGHT: f32 = 44.0;
+
+// ---------------- information bar ----------------
+
+/// Side by side, a title over a value each; those that do not fit are left out.
+struct Cells {
+    bar: Rect,
+    left: f32,
+    right_limit: f32,
+}
+
+impl Cells {
+    const MARGIN: f32 = 14.0;
+    const VALUE_GAP: f32 = 7.0;
+
+    /// None when there is no room for it.
+    fn add(&mut self, ui: &mut Ui, id: impl std::hash::Hash, title: &str, icon: Option<ImageSource<'static>>, values: &[Arc<Galley>]) -> Option<Response> {
+        let title = ui.painter().layout_no_wrap(title.to_string(), draw::small(), theme::WEAK);
+        let icon_width = if icon.is_some() { 20.0 } else { 0.0 };
+        let values_width = icon_width + values.iter().map(|value| value.size().x).sum::<f32>() + Self::VALUE_GAP * values.len().saturating_sub(1) as f32;
+        let width = (title.size().x.max(values_width) + 2.0 * Self::MARGIN).ceil();
+        if self.left + width > self.right_limit {
+            return None;
+        }
+        let rect = Rect::from_x_y_ranges(self.left..=self.left + width, self.bar.y_range());
+        self.left = rect.right();
+        let response = ui.interact(rect, ui.id().with(id), Sense::click());
+        ui.painter().vline(rect.right() - 0.5, rect.top()..=rect.bottom() - 1.0, Stroke::new(1.0_f32, theme::BORDER));
+        let mut left = rect.left() + Self::MARGIN;
+        draw::put(ui, egui::pos2(left, rect.top() + 14.0), Align2::LEFT_CENTER, title);
+        let middle = rect.top() + 29.0;
+        if let Some(icon) = icon {
+            icons::paint(ui, icon, egui::pos2(left + 7.0, middle), 14.0, draw::VALUE);
+            left += icon_width;
+        }
+        for value in values {
+            left = draw::put(ui, egui::pos2(left, middle), Align2::LEFT_CENTER, value.clone()).right() + Self::VALUE_GAP;
+        }
+        Some(response)
+    }
+}
+
+pub fn information(app: &mut App, ui: &mut Ui) {
+    if let Some(session) = &app.session {
+        app.control.follow(session);
+    }
+    let bar = ui.max_rect();
+    draw::underline(ui, bar);
+    let tabs_left = tabs(app, ui, bar);
+    // Debrief has its own, larger one
+    let has_playback = app.session.is_some() && !(app.mode == Mode::Debrief && app.arrangements[Mode::Debrief as usize].state(Panel::Timeline as usize).open);
+    const PLAYBACK_MARGIN: f32 = 14.0;
+    let playback_width = if has_playback { playback::LEAST_WIDTH + 2.0 * PLAYBACK_MARGIN } else { 0.0 };
+
+    let time = app.session.as_ref().map_or_else(|| "--:--:--".to_string(), |session| session.clock(session.time_s()));
+    let clock = draw::figures(ui, &time, theme::semibold(21.0), draw::BRIGHT);
+    let clock_width = (clock.size().x + 32.0).ceil();
+    draw::put(ui, egui::pos2(bar.left() + 16.0, bar.center().y - 0.5), Align2::LEFT_CENTER, clock);
+    ui.painter().vline(bar.left() + clock_width - 0.5, bar.top()..=bar.bottom() - 1.0, Stroke::new(1.0_f32, theme::BORDER));
+    let mut cells = Cells { bar, left: bar.left() + clock_width, right_limit: tabs_left - 14.0 - playback_width };
+
+    let position = crate::control::sector_name(&app.chart, app.own_sector());
+    let position = [ui.painter().layout_no_wrap(position.to_string(), draw::body(), draw::VALUE)];
+    cells.add(ui, "position", tr!("Position"), None, &position);
+    weather(app, ui, &mut cells);
+    if app.session.is_some() {
+        let model = [ui.painter().layout_no_wrap(tr!("Our model").to_string(), draw::body(), draw::VALUE)];
+        if let Some(response) = cells.add(ui, "detection", tr!("Detection"), Some(own_icon!("radar")), &model) {
+            response.on_hover_ui(|ui| {
+                ui.set_max_width(300.0);
+                ui.label(tr!("What the radars see is computed here: a recording does not say what DCS showed."));
+            });
+        }
+    }
+    if has_playback {
+        playback::show(app, ui, Rect::from_x_y_ranges(cells.left + PLAYBACK_MARGIN..=tabs_left - PLAYBACK_MARGIN, bar.y_range()));
+    }
+}
+
+/// Runway in use, wind and pressure of the airfields. A new pressure stays amber until it is clicked.
+fn weather(app: &mut App, ui: &mut Ui, cells: &mut Cells) {
+    let mut read = None;
+    let Some(session) = &app.session else { return };
+    for (i, weather) in session.exercise.weather.iter().enumerate() {
+        let runway = app.chart.airfields.iter().find(|airfield| airfield.name == weather.airfield).map_or("", |airfield| airfield.runway.name.as_str());
+        let wind = format!("{:03}/{:02}", weather.wind_from_deg, weather.wind_kt);
+        let pressure = if weather.is_new { tr!("Q{pressure} new", pressure = weather.qnh_hpa) } else { format!("Q{}", weather.qnh_hpa) };
+        let values = [
+            draw::figures(ui, runway, theme::semibold(12.0), draw::BRIGHT),
+            draw::figures(ui, &wind, draw::body(), theme::TEXT),
+            draw::figures(ui, &pressure, draw::body(), if weather.is_new { theme::WARN } else { theme::TEXT }),
+        ];
+        let Some(response) = cells.add(ui, ("weather", i), &weather.airfield, None, &values) else { continue };
+        if response.clicked() {
+            read = Some(i);
+        }
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, weather.is_new, format!("{} {runway} {wind} {pressure}", weather.airfield)));
+        let response = if weather.is_new { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
+        response.on_hover_ui(|ui| {
+            ui.label(tr!("Runway {runway} in use", runway = runway));
+            ui.label(tr!("Wind from {direction}° at {speed} kt", direction = format!("{:03}", weather.wind_from_deg), speed = weather.wind_kt));
+            ui.label(tr!("QNH {pressure} hPa", pressure = weather.qnh_hpa));
+            if weather.is_new {
+                ui.colored_label(theme::WARN, tr!("Click once you have read it"));
+            }
+        });
+    }
+    if let (Some(i), Some(session)) = (read, &mut app.session) {
+        session.exercise.weather[i].is_new = false;
+    }
+}
+
+/// The five views; returns where they begin.
+fn tabs(app: &mut App, ui: &mut Ui, bar: Rect) -> f32 {
+    let segments = Mode::ALL.map(|mode| draw::Segment { text: mode.label(), is_on: mode == app.mode, fill_on: theme::SEL_BG, tooltip: "" });
+    let (rect, clicked) = draw::segments(ui, egui::pos2(bar.right() - 14.0, bar.center().y - 0.5), ui.id().with("tabs"), &segments);
+    if let Some(chosen) = clicked {
+        app.mode = Mode::ALL[chosen];
+        ui.ctx().request_repaint();
+    }
+    rect.left()
+}
+
+// ---------------- status bar ----------------
+
+/// "N42 31.4 E041 44.9".
+fn coordinates_text([latitude, longitude]: [f64; 2]) -> String {
+    let degrees_and_minutes = |degrees: f64| {
+        // in tenths of a minute first: 59.96 minutes are the next degree
+        let tenths = (degrees.abs() * 600.0).round() as u32;
+        (tenths / 600, tenths % 600 / 10, tenths % 10)
+    };
+    let (north, north_minutes, north_tenths) = degrees_and_minutes(latitude);
+    let (east, east_minutes, east_tenths) = degrees_and_minutes(longitude);
+    let letters = [if latitude < 0.0 { 'S' } else { 'N' }, if longitude < 0.0 { 'W' } else { 'E' }];
+    format!("{}{north:02} {north_minutes:02}.{north_tenths} {}{east:03} {east_minutes:02}.{east_tenths}", letters[0], letters[1])
+}
+
+/// The airfield the position is named after, else the first of the chart.
+fn home_airfield<'a>(chart: &'a Chart, own_sector: &str) -> Option<&'a picture::chart::Airfield> {
+    let sector_name = chart.sector(own_sector).map(|sector| sector.name.as_str()).unwrap_or_default();
+    chart.airfields.iter().find(|airfield| sector_name.starts_with(&airfield.name)).or(chart.airfields.first())
+}
+
+/// A cell of the status bar and the line on its right.
+struct StatusCells {
+    bar: Rect,
+    left: f32,
+}
+
+impl StatusCells {
+    fn add(&mut self, ui: &mut Ui, width: f32, icon: Option<ImageSource<'static>>, text: &str, tooltip: Option<&str>) -> Response {
+        let rect = Rect::from_x_y_ranges(self.left..=(self.left + width).round(), self.bar.y_range());
+        self.left = rect.right();
+        let response = ui.interact(rect, ui.id().with(("status", self.left as i32)), if tooltip.is_some() { Sense::click() } else { Sense::hover() });
+        if tooltip.is_some() && response.hovered() {
+            ui.painter().rect_filled(rect, 0.0, theme::HOVER);
+        }
+        let mut left = rect.left() + 10.0;
+        if let Some(icon) = icon {
+            icons::paint(ui, icon, egui::pos2(left + 6.0, rect.center().y), 12.0, theme::STATUS_TEXT);
+            left += 18.0;
+        }
+        let painter = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(3.0, 0.0)).intersect(ui.clip_rect()));
+        let galley = draw::figures(ui, text, draw::small(), theme::STATUS_TEXT);
+        painter.galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::STATUS_TEXT);
+        ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0_f32, theme::BORDER));
+        response.widget_info(|| egui::WidgetInfo::labeled(if tooltip.is_some() { egui::WidgetType::Button } else { egui::WidgetType::Label }, true, text));
+        match tooltip {
+            Some(tooltip) => response.on_hover_text(tooltip),
+            None => response,
+        }
+    }
+
+    /// As wide as `longest`: the cell keeps its width whatever it says.
+    fn add_fixed(&mut self, ui: &mut Ui, longest: &str, text: &str) {
+        let width = draw::figures(ui, longest, draw::small(), theme::STATUS_TEXT).size().x + 20.0;
+        self.add(ui, width, None, text, None);
+    }
+}
+
+pub fn status(app: &mut App, ui: &mut Ui) {
+    let bar = ui.max_rect();
+    ui.painter().hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0_f32, Color32::from_rgb(0x24, 0x27, 0x2b)));
+    let mut cells = StatusCells { bar, left: bar.left() };
+    // under the mouse; the centre of the scope when it is elsewhere
+    let has_scope = matches!(app.mode, Mode::Control | Mode::Debrief);
+    let pointer = ui.ctx().pointer_hover_pos().filter(|&pointer| has_scope && app.view.rect.contains(pointer));
+    let place = pointer.map_or(app.view.centre, |pointer| app.view.to_flat(pointer));
+    let variation_deg = app.chart.variation_deg;
+    cells.add(ui, 150.0, None, &coordinates_text(app.chart.latitude_longitude(place)), None);
+    if let Some(airfield) = home_airfield(&app.chart, app.own_sector()) {
+        cells.add_fixed(ui, &format!("{} 000/00.0", airfield.name), &format!("{} {}", airfield.name, geometry::bearing_and_range_text(airfield.position, place, variation_deg)));
+    }
+    if let Some(bullseye) = app.chart.bullseye {
+        let place_text = geometry::bearing_and_range_text(bullseye, place, variation_deg);
+        cells.add_fixed(ui, &tr!("Bullseye {place}", place = "000/00.0"), &tr!("Bullseye {place}", place = place_text));
+    }
+    let range_nm = app.view.rect.height() / 2.0 / app.view.points_per_nm();
+    let range = if range_nm < 10.0 { i18n::format_decimal(range_nm as f64, 1) } else { format!("{}", range_nm.floor()) };
+    cells.add_fixed(ui, &tr!("Range {range} NM", range = "000"), &tr!("Range {range} NM", range = range));
+    if let Some(session) = &app.session {
+        let file = session.path.file_name().unwrap_or_default().to_string_lossy();
+        let (icon, text) = if session.moment.is_playing {
+            (own_icon!("play"), tr!("{file}, playing {speed}×", file = file, speed = session.moment.speed))
+        } else {
+            (own_icon!("pause"), tr!("{file}, paused", file = file))
+        };
+        if cells.add(ui, 190.0, Some(icon), &text, Some(tr!("Play or Pause"))).clicked() {
+            app.pending.push(Action::PlayPause);
+        }
+        let controllers = session.exercise.controllers.len();
+        if controllers > 0 {
+            let text = if controllers == 1 { tr!("1 controller").to_string() } else { tr!("{count} controllers", count = controllers) };
+            let width = draw::figures(ui, &text, draw::small(), theme::STATUS_TEXT).size().x + 20.0;
+            if cells.add(ui, width, None, &text, Some(tr!("Show the controllers"))).clicked() {
+                app.arrangements[Mode::Control as usize].show(Panel::Controllers as usize);
+                app.panels_hidden = false;
+                app.mode = Mode::Control;
+            }
+        }
+    }
+    // the time of a frame at the right end, and the last message in between
+    let frame_time = tr!("{time} ms a frame", time = i18n::format_decimal(app.frame_ms as f64, 1));
+    let frame_rect = draw::put(ui, egui::pos2(bar.right() - 10.0, bar.center().y), Align2::RIGHT_CENTER, draw::figures(ui, &frame_time, draw::small(), theme::STATUS_TEXT));
+    let damaged_lines = app.session.as_ref().map_or(0, |session| session.damaged_lines);
+    let (message, color) = match &app.status {
+        Some((message, true)) => (message.clone(), theme::ERROR),
+        Some((message, false)) => (message.clone(), theme::STATUS_TEXT),
+        None if damaged_lines > 0 => (tr!("{count} damaged lines were skipped", count = damaged_lines), theme::WARN),
+        None => return,
+    };
+    let left = cells.left + 10.0;
+    let room = frame_rect.left() - 20.0 - left;
+    if room > 40.0 {
+        let galley = draw::cut(ui, &message, draw::small(), color, room);
+        let is_cut = galley.elided;
+        let rect = draw::put(ui, egui::pos2(left, bar.center().y), Align2::LEFT_CENTER, galley);
+        let response = ui.interact(rect, ui.id().with("status-message"), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &message));
+        if is_cut {
+            response.on_hover_text(message);
+        }
+    }
+}
+
+// ---------------- tool palette ----------------
+
+/// The strip on the left of the scope: tools, layers, search.
+pub fn tool_palette(app: &mut App, ui: &mut Ui) {
+    const BUTTON: f32 = 28.0;
+    egui::Panel::left("tools").exact_size(36.0).resizable(false).show_separator_line(false).frame(egui::Frame::NONE.fill(theme::BAR)).show_inside(ui, |ui| {
+        let strip = ui.max_rect();
+        ui.painter().vline(strip.right() - 0.5, strip.y_range(), Stroke::new(1.0_f32, theme::BORDER));
+        let mut top = strip.top() + 4.0;
+        let mut place = || {
+            let rect = Rect::from_min_size(egui::pos2(strip.left() + 4.0, top), Vec2::splat(BUTTON));
+            top += BUTTON + 2.0;
+            rect
+        };
+        let tools = [(Action::ToolSelect, icon!("select")), (Action::ToolMeasure, icon!("measure")), (Action::ToolSeparation, own_icon!("separation")), (Action::ToolCircle, own_icon!("circle"))];
+        for (tool, icon) in tools {
+            tool_button(app, ui, place(), tool, icon);
+        }
+        // a line between the tools and the rest
+        let separator = place();
+        ui.painter().hline(separator.left() + 4.0..=separator.right() - 4.0, separator.top() + 3.5, Stroke::new(1.0_f32, theme::GROUP_SEP));
+        let raise = Vec2::new(0.0, -21.0);
+        let layers = icons::button_at(ui, place().translate(raise), ui.id().with("layers"), icon!("layers"), tr!("Layers"), true, false);
+        draw::popup(&layers).align(egui::RectAlign::RIGHT_START).gap(6.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| layers_menu(app, ui));
+        tool_button(app, ui, place().translate(raise), Action::CommandPalette, icon!("search"));
+    });
+}
+
+fn tool_button(app: &mut App, ui: &mut Ui, rect: Rect, action: Action, icon: ImageSource<'static>) {
+    let keys = app.keymap.text(ui.ctx(), action);
+    let tooltip = if keys.is_empty() { action.label().to_string() } else { tr!("{name} ({keys})", name = action.label(), keys = keys) };
+    if icons::button_at(ui, rect, ui.id().with(("tool", action as usize)), icon, &tooltip, true, app.is_on(action)).clicked() {
+        app.pending.push(action);
+    }
+}
+
+/// What the scope shows; it stays open while one tries.
+fn layers_menu(app: &mut App, ui: &mut Ui) {
+    const WIDTH: f32 = 190.0;
+    draw::menu_title(ui, WIDTH, tr!("Layers"));
+    let map = [Action::ToggleRelief, Action::ToggleRings, Action::ToggleSectors, Action::TogglePoints];
+    let traffic = [Action::ToggleHistory, Action::ToggleVectors];
+    for action in map.into_iter().chain(traffic) {
+        if check_row(ui, WIDTH, action.label(), app.is_on(action)) {
+            app.pending.push(action);
+        }
+    }
+    if app.mode == Mode::Control {
+        draw::menu_title(ui, WIDTH, tr!("Windows"));
+        for (window, name) in [(FloatingWindow::SectorInbound, tr!("Sector inbound")), (FloatingWindow::Final, tr!("Final from the side"))] {
+            if check_row(ui, WIDTH, name, app.control.floating.is_open(window)) {
+                app.control.floating.toggle(window);
+            }
+        }
+    }
+}
+
+/// A line that switches something; returns whether it was clicked.
+fn check_row(ui: &mut Ui, width: f32, text: &str, is_on: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, theme::HOVER);
+    }
+    if is_on {
+        icons::paint(ui, icon!("check"), egui::pos2(rect.left() + 16.0, rect.center().y), 12.0, theme::SEL_ICON);
+    }
+    draw::put(ui, egui::pos2(rect.left() + 30.0, rect.center().y), Align2::LEFT_CENTER, draw::cut(ui, text, draw::body(), if is_on { theme::TEXT } else { theme::WEAK }, width - 38.0));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, is_on, text));
+    response.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coordinates_are_in_degrees_and_minutes() {
+        assert_eq!(coordinates_text([42.0 + 31.4 / 60.0, 41.0 + 44.9 / 60.0]), "N42 31.4 E041 44.9");
+        assert_eq!(coordinates_text([-(1.0 + 59.97 / 60.0), -0.5]), "S02 00.0 W000 30.0");
+    }
+}

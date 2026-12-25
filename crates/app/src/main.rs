@@ -3,9 +3,22 @@
 
 mod action;
 mod app;
+mod approach;
+mod bars;
+mod control;
+mod coverage;
+mod debrief;
 mod fonts;
 mod french;
+mod labels;
+mod mode;
+mod panels;
+mod player;
+mod scope_area;
+mod session;
 mod title_bar;
+mod widgets;
+mod work;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

@@ -1,0 +1,267 @@
+//! The selected flight or echo: what is known of it, what it was told, and the orders one gives most.
+
+use super::draw::{self, ButtonKind, Segment};
+use crate::app::App;
+use crate::session::Session;
+use crate::widgets::GOOD;
+use crate::work::{Menu, MenuKind};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use i18n::tr;
+use picture::{Chart, Contact, ControlState, FlightPlan, Order, Source, Subject, Track, Work};
+use scope::Theme;
+use ui::icons::icon;
+use ui::theme;
+
+const LABEL_WIDTH: f32 = 92.0;
+/// A slower climb or descent is the error of the measure.
+const LEVEL_FLIGHT_FPM: f64 = 300.0;
+
+enum Asked {
+    Order(Order),
+    /// The same menus as those of the labels, opened at the click.
+    Menu(MenuKind, Pos2),
+}
+
+pub fn panel(app: &mut App, ui: &mut Ui) {
+    let Some(session) = &app.session else { return ui::panels::message(ui, tr!("No recording is open")) };
+    let Some(subject) = &app.selected else { return ui::panels::message(ui, tr!("Click an aircraft or its label")) };
+    let contact = super::find_contact(&session.contacts, subject);
+    let plan = match (contact, subject) {
+        (Some(contact), _) => contact.plan.as_deref(),
+        (None, Subject::Callsign(callsign)) => session.plans.iter().map(|plan| &**plan).find(|plan| plan.callsign == *callsign),
+        (None, Subject::Track(_)) => None,
+    };
+    let untouched = Work::default();
+    let work = contact.map(|contact| &contact.work).or(session.works.get(subject)).unwrap_or(&untouched);
+    let asked = match (plan, contact) {
+        (Some(plan), _) => flight(ui, &app.chart, &app.theme, plan, contact, work),
+        (None, Some(contact)) => echo(ui, session, &app.theme, contact),
+        (None, None) => return ui::panels::message(ui, tr!("No radar sees it any more")),
+    };
+    let subject = subject.clone();
+    match asked {
+        Some(Asked::Order(order)) => crate::work::give(app, &subject, order),
+        Some(Asked::Menu(kind, at)) => app.work.menu = Some(Menu { subject, kind, at }),
+        None => {}
+    }
+}
+
+fn flight(ui: &mut Ui, chart: &Chart, theme: &Theme, plan: &FlightPlan, contact: Option<&Contact>, work: &Work) -> Option<Asked> {
+    let count = super::aircraft_text(plan.aircraft_count.max(1) as usize);
+    let (state, state_color) = state_text(work, theme);
+    header(ui, &plan.callsign, &plan.aircraft_type, &count, state, state_color);
+    let unknown = || ("---".to_string(), String::new(), theme::WEAK);
+    pair(ui, tr!("Route"), &tr!("{from} to {to}", from = plan.from, to = plan.to), "", theme::WEAK);
+    let code = plan.code.map_or_else(|| "---".to_string(), |code| format!("{code:04}"));
+    match contact.map(|contact| contact.track.coasting_s) {
+        Some(None) => pair(ui, tr!("Squawk"), &code, tr!("matches"), GOOD),
+        Some(Some(coasting_s)) => pair(ui, tr!("Squawk"), &code, &tr!("no answer for {seconds} s", seconds = coasting_s as u32), theme::WARN),
+        None => pair(ui, tr!("Squawk"), &code, tr!("not on the radar"), theme::WEAK),
+    }
+    let (level, trend, trend_color) = contact.map_or_else(unknown, |contact| level_now(&contact.track));
+    pair(ui, tr!("Level now"), &level, &trend, trend_color);
+    ui.add_space(6.0);
+    let is_assumed = work.state == ControlState::Assumed;
+    let menu = clearances(ui, work, is_assumed && contact.is_some());
+    let order = buttons(ui, chart, plan, work.state);
+    menu.or(order.map(Asked::Order))
+}
+
+fn echo(ui: &mut Ui, session: &Session, theme: &Theme, contact: &Contact) -> Option<Asked> {
+    let track = &contact.track;
+    let (what, state) = (
+        match track.source {
+            Source::Echo => tr!("Echo only"),
+            Source::Transponder => tr!("Transponder only"),
+            Source::Both => tr!("Echo and transponder"),
+        },
+        contact.work.state,
+    );
+    let is_hostile = state == ControlState::Hostile;
+    let is_friend = contact.work.is_declared_friend;
+    let (state_name, state_color) = if is_hostile { (tr!("Hostile"), theme.hostile) } else if is_friend { (tr!("Friend"), GOOD) } else { (tr!("Unknown"), theme::WEAK) };
+    header(ui, &contact.name(), what, "", state_name, state_color);
+    match track.coasting_s {
+        Some(coasting_s) => pair(ui, tr!("Seen by"), tr!("nobody"), &tr!("for {seconds} s", seconds = coasting_s as u32), theme::WARN),
+        None => {
+            let radars: Vec<&str> = track.seen_by.iter().filter_map(|&radar| session.picture().radars.get(radar)).map(|radar| radar.name.as_str()).collect();
+            pair(ui, tr!("Seen by"), &list_text(&radars), "", theme::WEAK);
+        }
+    }
+    match track.code {
+        Some(code) if session.plans.iter().any(|plan| plan.code == Some(code)) => pair(ui, tr!("Squawk"), &format!("{code:04}"), tr!("also given by another aircraft"), theme::WARN),
+        Some(code) => pair(ui, tr!("Squawk"), &format!("{code:04}"), tr!("no flight plan"), theme::WEAK),
+        None => pair(ui, tr!("Squawk"), "---", tr!("no answer"), theme::WEAK),
+    }
+    if track.is_friend {
+        pair(ui, tr!("Mode 4"), tr!("valid"), tr!("a friend"), GOOD);
+    }
+    let (level, trend, trend_color) = level_now(track);
+    pair(ui, tr!("Level now"), &level, &trend, trend_color);
+    ui.add_space(6.0);
+    let (rect, _) = draw::row(ui, 36.0, Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, theme::BORDER));
+    draw::put(ui, egui::pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, draw::cut(ui, tr!("Declare it"), draw::body(), theme::WEAK, 100.0));
+    let choice = |text, is_on| Segment { text, is_on, fill_on: theme::SEL_BG, tooltip: "" };
+    let choices = [choice(tr!("Unknown"), !is_hostile && !is_friend), choice(tr!("Friend"), !is_hostile && is_friend), choice(tr!("Hostile"), is_hostile)];
+    let (_, clicked) = draw::segments(ui, egui::pos2(rect.right() - 8.0, rect.center().y), ui.id().with("declare"), &choices);
+    let orders = [Order::DeclareUnknown, Order::DeclareFriend, Order::DeclareHostile];
+    clicked.filter(|&choice| !choices[choice].is_on).and_then(|choice| orders.into_iter().nth(choice)).map(Asked::Order)
+}
+
+fn state_text(work: &Work, theme: &Theme) -> (&'static str, Color32) {
+    match work.state {
+        ControlState::NotConcerned => (tr!("Not concerned"), theme::WEAK),
+        ControlState::Announced => (tr!("Announced"), theme.announced),
+        ControlState::Assumed => (tr!("Assumed"), GOOD),
+        ControlState::Concerned if work.transferred_to.is_some() => (tr!("Transferred"), theme.concerned),
+        ControlState::Concerned => (tr!("In view"), theme.concerned),
+        ControlState::Hostile => (tr!("Hostile"), theme.hostile),
+    }
+}
+
+/// "180", and "climbing, 1,200 ft/min".
+fn level_now(track: &Track) -> (String, String, Color32) {
+    let Some(level) = track.flight_level() else { return ("---".into(), tr!("not measured").into(), theme::WEAK) };
+    let rate_fpm = track.climb_fpm.filter(|climb_fpm| climb_fpm.abs() >= LEVEL_FLIGHT_FPM).map(|climb_fpm| (climb_fpm / 100.0).round() as i64 * 100);
+    let trend = match rate_fpm {
+        Some(rate @ 0..) => tr!("climbing, {rate} ft/min", rate = i18n::group_digits(rate)),
+        Some(rate) => tr!("descending, {rate} ft/min", rate = i18n::group_digits(-rate)),
+        None => String::new(),
+    };
+    (format!("{level:03}"), trend, theme::WEAK)
+}
+
+/// "Senaki, Kobuleti and EWR Zugdidi".
+fn list_text(names: &[&str]) -> String {
+    match names {
+        [] => "---".into(),
+        [only] => only.to_string(),
+        [first @ .., last] => tr!("{first} and {last}", first = first.join(", "), last = last),
+    }
+}
+
+fn header(ui: &mut Ui, name: &str, kind: &str, note: &str, state: &str, state_color: Color32) {
+    let (rect, _) = draw::row(ui, 34.0, Sense::hover());
+    let middle = rect.center().y;
+    let state_rect = draw::put(ui, egui::pos2(rect.right() - 8.0, middle), Align2::RIGHT_CENTER, draw::cut(ui, state, draw::body(), state_color, 140.0));
+    let mut left = rect.left() + 8.0;
+    for (text, font, color) in [(name, theme::semibold(16.0), draw::BRIGHT), (kind, draw::body(), theme::TEXT), (note, draw::body(), theme::WEAK)] {
+        let room = state_rect.left() - 10.0 - left;
+        if !text.is_empty() && room > 16.0 {
+            left = draw::put(ui, egui::pos2(left, middle), Align2::LEFT_CENTER, draw::cut(ui, text, font, color, room)).right() + 10.0;
+        }
+    }
+}
+
+/// A line "Squawk  4201 matches".
+fn pair(ui: &mut Ui, label: &str, value: &str, note: &str, note_color: Color32) {
+    let (rect, _) = draw::row(ui, 21.0, Sense::hover());
+    let middle = rect.center().y;
+    draw::put(ui, egui::pos2(rect.left() + 8.0, middle), Align2::LEFT_CENTER, draw::cut(ui, label, draw::body(), theme::WEAK, LABEL_WIDTH));
+    let left = rect.left() + 8.0 + LABEL_WIDTH + 8.0;
+    let room = rect.right() - 8.0 - left;
+    let value = if note.is_empty() { draw::cut(ui, value, draw::body(), theme::TEXT, room) } else { draw::figures(ui, value, draw::body(), theme::TEXT) };
+    let value_rect = draw::put(ui, egui::pos2(left, middle), Align2::LEFT_CENTER, value);
+    if !note.is_empty() {
+        draw::put(ui, egui::pos2(value_rect.right() + 5.0, middle), Align2::LEFT_CENTER, draw::cut(ui, note, draw::body(), note_color, left + room - value_rect.right() - 5.0));
+    }
+}
+
+/// The four fields: what the flight was cleared to. A click opens the menu that changes it.
+fn clearances(ui: &mut Ui, work: &Work, can_change: bool) -> Option<Asked> {
+    const GAP: f32 = 6.0;
+    let (rect, _) = draw::row(ui, 54.0, Sense::hover());
+    let none = || "---".to_string();
+    let fields = [
+        (tr!("Level"), work.cleared_level.map_or_else(none, |level| format!("{level:03}")), MenuKind::Level),
+        (tr!("Heading"), work.heading.map_or_else(none, |heading| format!("{heading:03}")), MenuKind::Heading),
+        (tr!("Speed"), work.speed.map_or_else(none, |speed| speed.to_string()), MenuKind::Speed),
+        (tr!("Direct"), work.direct.clone().unwrap_or_else(none), MenuKind::Direct),
+    ];
+    let width = (rect.width() - 16.0 - 3.0 * GAP) / 4.0;
+    let mut asked = None;
+    for (i, (label, value, kind)) in fields.into_iter().enumerate() {
+        let left = rect.left() + 8.0 + (width + GAP) * i as f32;
+        draw::put(ui, egui::pos2(left, rect.top() + 9.0), Align2::LEFT_CENTER, draw::cut(ui, label, draw::small(), theme::WEAK, width));
+        let field = Rect::from_min_size(egui::pos2(left, rect.top() + 20.0), Vec2::new(width, 24.0));
+        let response = ui.interact(field, ui.id().with(("clearance", i)), if can_change { Sense::click() } else { Sense::hover() });
+        let line = if can_change && (response.hovered() || response.has_focus()) { theme::SEL_BORDER } else { draw::FIELD_LINE };
+        ui.painter().rect(field, 2.0, draw::FIELD, Stroke::new(1.0_f32, line), StrokeKind::Inside);
+        let color = if can_change { draw::VALUE } else { theme::WEAK };
+        draw::put(ui, egui::pos2(left + 7.0, field.center().y), Align2::LEFT_CENTER, value_text(ui, &value, color, width - 12.0));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, can_change, format!("{label} {value}")));
+        if response.clicked() {
+            asked = Some(Asked::Menu(kind, response.interact_pointer_pos().unwrap_or(field.left_center())));
+        }
+        if !can_change {
+            response.on_hover_text(tr!("Assume the flight to give it orders"));
+        }
+    }
+    asked
+}
+
+fn value_text(ui: &Ui, value: &str, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let font = FontId::proportional(12.0);
+    // a name may be long, figures never are
+    if value.bytes().all(|byte| byte.is_ascii_digit()) { draw::figures(ui, value, font, color) } else { draw::cut(ui, value, font, color, width) }
+}
+
+fn buttons(ui: &mut Ui, chart: &Chart, plan: &FlightPlan, state: ControlState) -> Option<Order> {
+    let mut order = None;
+    let (rect, _) = draw::row(ui, 34.0, Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, theme::BORDER));
+    let line = rect.shrink2(Vec2::new(6.0, 5.0));
+    let mut line = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    line.spacing_mut().item_spacing.x = 4.0;
+    if state != ControlState::Assumed {
+        if draw::button(&mut line, tr!("Assume"), ButtonKind::Primary, 160.0).clicked() {
+            order = Some(Order::Assume);
+        }
+        let (second, second_order) = if state == ControlState::NotConcerned { (tr!("Keep in View"), Order::Concern) } else { (tr!("Release"), Order::Release) };
+        if draw::button(&mut line, second, ButtonKind::Plain, 130.0).clicked() {
+            order = Some(second_order);
+        }
+        return order;
+    }
+    let next = Some(plan.next_sector.as_str()).filter(|code| !code.is_empty());
+    if let Some(code) = next
+        && draw::button(&mut line, &tr!("Transfer to {sector}", sector = super::sector_name(chart, code)), ButtonKind::Primary, rect.width() - 120.0).clicked()
+    {
+        order = Some(Order::Transfer(code.to_string()));
+    }
+    if draw::button(&mut line, tr!("Release"), ButtonKind::Plain, 80.0).clicked() {
+        order = Some(Order::Release);
+    }
+    let more_rect = Rect::from_center_size(egui::pos2(rect.right() - 18.0, rect.center().y), Vec2::splat(24.0));
+    let more = ui::icons::button_at(ui, more_rect, ui.id().with("more-transfers"), icon!("more"), tr!("Transfer to another sector"), true, false);
+    let menu = draw::popup(&more).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+        draw::menu_title(ui, 220.0, tr!("Transfer to another sector"));
+        let mut chosen = None;
+        for sector in chart.sectors.iter().filter(|sector| Some(sector.code.as_str()) != next && sector.limits.is_empty()) {
+            if draw::menu_row(ui, 220.0, &sector.name, &sector.frequency, false) {
+                chosen = Some(Order::Transfer(sector.code.clone()));
+            }
+        }
+        chosen
+    });
+    order.or(menu.and_then(|menu| menu.inner))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn radars_are_listed_as_one_says_them() {
+        assert_eq!((list_text(&["Kobuleti"]), list_text(&["Senaki", "Kobuleti", "EWR Zugdidi"])), ("Kobuleti".to_string(), "Senaki, Kobuleti and EWR Zugdidi".to_string()));
+    }
+
+    #[test]
+    fn a_level_without_a_measure_is_not_invented() {
+        let track = Track { altitude_ft: Some(4320.0), climb_fpm: Some(-1180.0), ..Track::default() };
+        assert_eq!(level_now(&track).0, "043");
+        assert_eq!(level_now(&track).1, "descending, 1,200 ft/min");
+        assert_eq!(level_now(&Track::default()).0, "---");
+    }
+}

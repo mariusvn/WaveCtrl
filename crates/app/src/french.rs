@@ -3,9 +3,26 @@
 use i18n::Entries;
 
 mod actions;
+mod approach;
+mod control;
+mod coverage;
+mod debrief;
+mod editor;
+mod labels;
 mod window;
+mod work;
 
-pub const CATALOGS: &[Entries] = &[actions::ENTRIES, window::ENTRIES];
+pub const CATALOGS: &[Entries] = &[
+    actions::ENTRIES,
+    approach::ENTRIES,
+    control::ENTRIES,
+    coverage::ENTRIES,
+    debrief::ENTRIES,
+    editor::ENTRIES,
+    labels::ENTRIES,
+    window::ENTRIES,
+    work::ENTRIES,
+];
 
 #[cfg(test)]
 mod tests {

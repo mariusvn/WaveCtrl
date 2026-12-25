@@ -10,6 +10,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Rotate Left", "Tourner à gauche"),
     ("Rotate Right", "Tourner à droite"),
     ("Hide Panels", "Masquer les panneaux"),
+    ("Sector Inbound", "Arrivées dans le secteur"),
+    ("Final from the Side", "Finale vue de côté"),
     ("Control", "Contrôle"),
     ("Labels", "Étiquettes"),
     ("Coverage", "Couverture"),

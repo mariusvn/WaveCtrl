@@ -1,0 +1,148 @@
+//! The five views of the window, one tab each, and the panels of each one.
+
+use i18n::tr;
+use ui::panels::{Dock, PanelState, Panels};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Control,
+    Labels,
+    Coverage,
+    Approach,
+    Debrief,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 5] = [Mode::Control, Mode::Labels, Mode::Coverage, Mode::Approach, Mode::Debrief];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Control => tr!("Control"),
+            Mode::Labels => tr!("Labels"),
+            Mode::Coverage => tr!("Coverage"),
+            Mode::Approach => tr!("Approach"),
+            Mode::Debrief => tr!("Debrief"),
+        }
+    }
+
+    /// Widths of the right and left columns and height of the bottom band, as in the mock-ups.
+    fn sizes(self) -> [f32; 3] {
+        match self {
+            Mode::Control => [320.0, 250.0, 200.0],
+            Mode::Labels => [400.0, 250.0, 200.0],
+            Mode::Coverage => [380.0, 250.0, 221.0],
+            Mode::Approach => [344.0, 250.0, 193.0],
+            Mode::Debrief => [380.0, 250.0, 172.0],
+        }
+    }
+
+    /// Which panels it opens, where, and their greatest height.
+    fn place(self, panel: Panel) -> Option<(Dock, f32)> {
+        use Panel::*;
+        let in_column = |height| Some((Dock::Right, height));
+        match (self, panel) {
+            (Mode::Control, Flight) => in_column(260.0),
+            (Mode::Control | Mode::Approach, Radio) => in_column(240.0),
+            (Mode::Control, Coordination) => in_column(200.0),
+            (Mode::Control, Radars) => in_column(200.0),
+            (Mode::Control, Controllers) => in_column(240.0),
+            (Mode::Coverage, Detection) => in_column(130.0),
+            (Mode::Coverage, CoverageRadars) => in_column(200.0),
+            (Mode::Coverage, ChosenPoint) => in_column(170.0),
+            (Mode::Coverage, RadarDetails) => in_column(180.0),
+            (Mode::Coverage, Answers) => in_column(180.0),
+            (Mode::Coverage, LineOfSight) => Some((Dock::Bottom, 221.0)),
+            (Mode::Approach, SayNow) => in_column(230.0),
+            (Mode::Approach, Sequence) => in_column(180.0),
+            (Mode::Approach, ApproachSettings) => in_column(240.0),
+            (Mode::Approach, BrokenOff) => in_column(100.0),
+            (Mode::Approach, Spacing) => Some((Dock::Bottom, 193.0)),
+            (Mode::Debrief, Unseen) => in_column(170.0),
+            (Mode::Debrief, Why) => in_column(230.0),
+            (Mode::Debrief, Check) => in_column(130.0),
+            (Mode::Debrief, Done) => in_column(400.0),
+            (Mode::Debrief, Timeline) => Some((Dock::Bottom, 172.0)),
+            _ => None,
+        }
+    }
+
+    pub fn panels(self) -> Panels {
+        let state = |&panel: &Panel| match self.place(panel) {
+            Some((dock, height)) => PanelState::new(true, dock, height),
+            None => PanelState::new(false, Dock::Right, 200.0),
+        };
+        Panels::new(Panel::ALL.iter().map(state).collect(), self.sizes())
+    }
+}
+
+/// `panel as usize` is its `PanelId`, also in the saved settings: new panels go at the end.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Panel {
+    // Control
+    Flight,
+    SayNow,
+    Sequence,
+    Radio,
+    Coordination,
+    Radars,
+    Controllers,
+    // Coverage
+    Detection,
+    CoverageRadars,
+    ChosenPoint,
+    RadarDetails,
+    Answers,
+    LineOfSight,
+    // Approach
+    ApproachSettings,
+    BrokenOff,
+    Spacing,
+    // Debrief
+    Unseen,
+    Why,
+    Check,
+    Done,
+    Timeline,
+}
+
+impl Panel {
+    pub const ALL: [Panel; 21] = [
+        Panel::Flight, Panel::SayNow, Panel::Sequence, Panel::Radio, Panel::Coordination, Panel::Radars, Panel::Controllers, Panel::Detection, Panel::CoverageRadars, Panel::ChosenPoint,
+        Panel::RadarDetails, Panel::Answers, Panel::LineOfSight, Panel::ApproachSettings, Panel::BrokenOff, Panel::Spacing, Panel::Unseen, Panel::Why, Panel::Check, Panel::Done, Panel::Timeline,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Panel::Flight => tr!("Flight"),
+            Panel::Radio => tr!("Radio"),
+            Panel::Coordination => tr!("Coordination"),
+            Panel::Radars | Panel::CoverageRadars => tr!("Radars"),
+            Panel::Controllers => tr!("Controllers"),
+            Panel::Detection => tr!("Detection"),
+            Panel::ChosenPoint => tr!("Chosen point"),
+            Panel::RadarDetails => tr!("Radar"),
+            Panel::Answers => tr!("What an answer tells you"),
+            Panel::LineOfSight => tr!("Line of sight"),
+            Panel::SayNow => tr!("Say now"),
+            Panel::Sequence => tr!("Sequence"),
+            Panel::ApproachSettings => tr!("Settings"),
+            Panel::BrokenOff => tr!("If the approach is broken off"),
+            Panel::Spacing => tr!("Spacing on final"),
+            Panel::Unseen => tr!("Not seen by any radar"),
+            Panel::Why => tr!("Why"),
+            Panel::Check => tr!("Check against DCS"),
+            Panel::Done => tr!("What you did"),
+            Panel::Timeline => tr!("Recording"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panels_are_listed_in_the_order_of_their_numbers() {
+        assert!(Panel::ALL.iter().enumerate().all(|(i, &panel)| panel as usize == i));
+    }
+}
