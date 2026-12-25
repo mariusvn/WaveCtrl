@@ -13,6 +13,8 @@ mod french;
 mod labels;
 mod mode;
 mod panels;
+#[cfg(test)]
+mod played;
 mod player;
 mod scope_area;
 mod session;
