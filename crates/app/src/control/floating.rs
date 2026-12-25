@@ -1,5 +1,6 @@
-//! The windows over the scope: who will enter the sector, the final from the side, and the conflict alert.
+//! The windows over the scope: who will enter the sector, the final from the side, the alerts, the measures.
 
+use super::alerts::{self, Alerts};
 use super::draw::{self, own_icon};
 use crate::action::Action;
 use crate::app::App;
@@ -20,6 +21,8 @@ use ui::theme;
 pub enum FloatingWindow {
     SectorInbound,
     Final,
+    /// Those of now and those that ended.
+    Alerts,
 }
 
 /// Where a window is, from its own corner of the scope: it follows it when the main window changes size.
@@ -39,6 +42,9 @@ impl Placement {
 pub struct Floating {
     inbound: Placement,
     final_approach: Placement,
+    alerts: Placement,
+    /// The list of the measures shows itself when there are several.
+    measures: Placement,
     /// How far ahead the list of the sector looks.
     horizon_min: u32,
     /// Index in the chart of the airfield whose final the user wants; none: where the traffic is.
@@ -49,7 +55,7 @@ pub struct Floating {
 
 impl Default for Floating {
     fn default() -> Floating {
-        Floating { inbound: Placement::at(Vec2::splat(8.0)), final_approach: Placement::at(Vec2::new(8.0, -8.0)), horizon_min: 15, chosen_airfield: None, shown_airfield: 0, seen: Seen::default() }
+        Floating { inbound: Placement::at(Vec2::splat(8.0)), final_approach: Placement::at(Vec2::new(8.0, -8.0)), alerts: Placement { is_open: false, ..Placement::at(Vec2::new(0.0, 8.0)) }, measures: Placement::at(Vec2::splat(-8.0)), horizon_min: 15, chosen_airfield: None, shown_airfield: 0, seen: Seen::default() }
     }
 }
 
@@ -58,6 +64,7 @@ impl Floating {
         match window {
             FloatingWindow::SectorInbound => &mut self.inbound,
             FloatingWindow::Final => &mut self.final_approach,
+            FloatingWindow::Alerts => &mut self.alerts,
         }
     }
 
@@ -65,6 +72,7 @@ impl Floating {
         match window {
             FloatingWindow::SectorInbound => self.inbound.is_open,
             FloatingWindow::Final => self.final_approach.is_open,
+            FloatingWindow::Alerts => self.alerts.is_open,
         }
     }
 
@@ -115,40 +123,112 @@ struct Seen {
 pub fn show(app: &mut App, ctx: &egui::Context, scope: Rect) {
     // taken out while the rest of the app is read
     let mut floating = std::mem::take(&mut app.control.floating);
-    let mut chosen = None;
+    let mut alerts = std::mem::take(&mut app.control.alerts);
+    let mut pointed = Pointed::default();
+    let mut removed_measures = None;
+    app.work.pointed_measure = None;
+    if app.work.measures.len() < SEVERAL_MEASURES {
+        floating.measures.is_open = true;
+    }
     if let Some(session) = &app.session {
         floating.follow(session, &app.chart, app.own_sector(), &app.theme);
         if !app.panels_hidden {
             if floating.inbound.is_open {
-                let (rect, clicked) = sector_inbound(&mut floating, ctx, scope, app.selected.as_ref());
+                let (rect, there) = sector_inbound(&mut floating, ctx, scope, app.selected.as_ref(), app.hovered.as_ref());
                 app.obstacles.push(rect);
-                chosen = clicked;
+                pointed = there;
             }
             if floating.final_approach.is_open && !app.chart.airfields.is_empty() {
-                let (rect, clicked) = final_approach(&mut floating, ctx, scope, &app.chart, &app.theme, app.selected.as_ref());
+                let (rect, there) = final_approach(&mut floating, ctx, scope, &app.chart, &app.theme, app.selected.as_ref(), app.hovered.as_ref());
                 app.obstacles.push(rect);
-                chosen = clicked.or(chosen);
+                pointed = there.or(pointed);
+            }
+            if floating.alerts.is_open {
+                let (rect, there) = alerts_window(&mut floating.alerts, &mut alerts, ctx, scope, app.selected.as_ref(), app.hovered.as_ref());
+                app.obstacles.push(rect);
+                pointed = there.or(pointed);
+            }
+            if floating.measures.is_open && app.work.measures.len() >= SEVERAL_MEASURES {
+                let (rect, on_measure) = measure_list(&mut floating.measures, ctx, scope, &crate::work::measure::lines(app));
+                app.obstacles.push(rect);
+                (app.work.pointed_measure, removed_measures) = on_measure;
             }
         }
-        if let Some((rect, clicked, is_acknowledged)) = conflict_alert(ctx, scope, session, &app.theme) {
-            app.obstacles.push(rect);
-            chosen = clicked.or(chosen);
-            if is_acknowledged {
+        // under one another in the corner, the most urgent on top
+        let mut corner = scope.right_top() + Vec2::new(-8.0, 8.0);
+        if let Some(answer) = alerts::conflict_box(ctx, scope, corner, session, &app.theme) {
+            app.obstacles.push(answer.rect);
+            corner.y = answer.rect.bottom() + 8.0;
+            if answer.is_acknowledged {
                 app.pending.push(Action::AcknowledgeConflict);
             }
+            floating.alerts.is_open |= answer.asks_history;
+            pointed = answer.pointed.or(pointed);
+        }
+        if let Some(answer) = alerts::emergency_box(ctx, scope, corner, &alerts, &app.theme) {
+            app.obstacles.push(answer.rect);
+            if answer.is_acknowledged {
+                alerts.acknowledge();
+                ctx.request_repaint();
+            }
+            floating.alerts.is_open |= answer.asks_history;
+            pointed = answer.pointed.or(pointed);
         }
     }
-    if chosen.is_some() {
-        app.selected = chosen;
+    if pointed.clicked.is_some() {
+        app.selected = pointed.clicked;
+    }
+    if pointed.hovered.is_some() {
+        app.control.hovered_in_list = pointed.hovered;
+    }
+    if removed_measures.is_some() {
+        // their list is drawn already
+        ctx.request_repaint();
+    }
+    match removed_measures {
+        Some(Removed::One(index)) => drop(app.work.measures.remove(index)),
+        Some(Removed::All) => app.work.measures.clear(),
+        None => {}
     }
     app.control.floating = floating;
+    app.control.alerts = alerts;
+}
+
+/// The flight that a window has under the mouse, and the one that was clicked in it.
+#[derive(Default)]
+pub struct Pointed {
+    pub clicked: Option<Subject>,
+    pub hovered: Option<Subject>,
+}
+
+impl Pointed {
+    fn or(self, before: Pointed) -> Pointed {
+        Pointed { clicked: self.clicked.or(before.clicked), hovered: self.hovered.or(before.hovered) }
+    }
+}
+
+/// Place of a line of a table with a heading, drawn at the top of `place`.
+fn row_rect(place: Rect, row: usize) -> Rect {
+    Rect::from_min_size(place.min + Vec2::new(0.0, widgets::ROW_HEIGHT * (row + 1) as f32), Vec2::new(place.width(), widgets::ROW_HEIGHT))
+}
+
+/// The line under the mouse, among the `count` of a table drawn at the top of `place`.
+fn row_under_mouse(ui: &Ui, place: Rect, count: usize) -> Option<usize> {
+    (0..count).find(|&row| ui.rect_contains_pointer(row_rect(place, row)))
+}
+
+/// Under a table that is drawn next: the line of the flight that the mouse shows on the scope.
+fn mark_row(ui: &Ui, place: Rect, row: Option<usize>) {
+    if let Some(row) = row {
+        ui.painter().rect_filled(row_rect(place, row), 0.0, theme::HOVER);
+    }
 }
 
 // ---------------- window ----------------
 
 const STRIP_HEIGHT: f32 = 24.0;
 
-fn shadow() -> egui::Shadow {
+pub(super) fn shadow() -> egui::Shadow {
     egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(115) }
 }
 
@@ -291,7 +371,7 @@ fn inbound(plans: &[Arc<FlightPlan>], works: &HashMap<Subject, Work>, contacts: 
     flights.into_iter().map(|(_, flight)| flight).collect()
 }
 
-fn sector_inbound(floating: &mut Floating, ctx: &egui::Context, scope: Rect, selected: Option<&Subject>) -> (Rect, Option<Subject>) {
+fn sector_inbound(floating: &mut Floating, ctx: &egui::Context, scope: Rect, selected: Option<&Subject>, hovered: Option<&Subject>) -> (Rect, Pointed) {
     const WIDTH: f32 = 388.0;
     let Floating { inbound: placement, horizon_min, seen, .. } = floating;
     let hidden = seen.inbound.len() - seen.inbound_rows.len();
@@ -306,23 +386,107 @@ fn sector_inbound(floating: &mut Floating, ctx: &egui::Context, scope: Rect, sel
             }
         }
     };
-    let (rect, clicked) = window(ctx, scope, placement, looks, settings, |ui, place| {
+    let row_of = |subject: Option<&Subject>| {
+        let Some(Subject::Callsign(callsign)) = subject else { return None };
+        seen.inbound.iter().take(ROWS_SHOWN).position(|flight| flight.callsign == *callsign)
+    };
+    let (rect, rows) = window(ctx, scope, placement, looks, settings, |ui, place| {
+        mark_row(ui, place, row_of(hovered));
         let mut table_ui = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(egui::Layout::top_down(egui::Align::Min)));
         table_ui.spacing_mut().item_spacing = Vec2::ZERO;
         // the places of the mock-up, in points
         let columns =
             [Column::left(tr!("Callsign"), 96.0), Column::left(tr!("Type"), 53.0), Column::left(tr!("Entry"), 69.0), Column::left(tr!("Time"), 60.0), Column::right(tr!("Level"), 56.0), Column::left(tr!("From"), 54.0)];
-        let selected_row = selected.and_then(|subject| seen.inbound.iter().take(ROWS_SHOWN).position(|flight| matches!(subject, Subject::Callsign(callsign) if *callsign == flight.callsign)));
-        let clicked = widgets::table(&mut table_ui, &columns, &seen.inbound_rows, selected_row);
+        let clicked = widgets::table(&mut table_ui, &columns, &seen.inbound_rows, row_of(selected));
         if seen.inbound_rows.is_empty() {
             ui::panels::message(&mut table_ui, tr!("Nobody is announced"));
         } else if hidden > 0 {
             ui::panels::message(&mut table_ui, &tr!("and {count} more", count = hidden));
         }
-        clicked
+        [clicked, row_under_mouse(ui, place, seen.inbound_rows.len())]
     });
-    let chosen = clicked.flatten().map(|row| Subject::Callsign(seen.inbound[row].callsign.clone()));
-    (rect, chosen)
+    let [clicked, hovered] = rows.unwrap_or_default().map(|row| row.map(|row| Subject::Callsign(seen.inbound[row].callsign.clone())));
+    (rect, Pointed { clicked, hovered })
+}
+
+// ---------------- alerts ----------------
+
+fn alerts_window(placement: &mut Placement, alerts: &mut Alerts, ctx: &egui::Context, scope: Rect, selected: Option<&Subject>, hovered: Option<&Subject>) -> (Rect, Pointed) {
+    let lines = 1 + alerts.rows().len().max(1);
+    let note = match alerts.current_count() {
+        0 => tr!("none now").to_string(),
+        count => tr!("{count} now", count = count),
+    };
+    let looks = Looks { id: "alerts", title: tr!("Alerts"), note: &note, corner: Align2::CENTER_TOP, size: Vec2::new(430.0, widgets::ROW_HEIGHT * lines as f32) };
+    let mut forgets = false;
+    let settings = |ui: &mut Ui| {
+        draw::menu_title(ui, 190.0, tr!("Alerts"));
+        forgets = draw::menu_row(ui, 190.0, tr!("Forget those that ended"), "", false);
+    };
+    let (rect, rows) = window(ctx, scope, placement, looks, settings, |ui, place| {
+        mark_row(ui, place, hovered.and_then(|subject| alerts.row_of(subject)));
+        let mut table_ui = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(egui::Layout::top_down(egui::Align::Min)));
+        table_ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let columns = [Column::left(tr!("Since"), 68.0), Column::left(tr!("Alert"), 146.0), Column::left(tr!("Aircraft"), 136.0), Column::left(tr!("State"), 80.0)];
+        let clicked = widgets::table(&mut table_ui, &columns, alerts.rows(), selected.and_then(|subject| alerts.row_of(subject)));
+        if alerts.rows().is_empty() {
+            ui::panels::message(&mut table_ui, tr!("Nothing so far"));
+        }
+        [clicked, row_under_mouse(ui, place, alerts.rows().len())]
+    });
+    let [clicked, hovered_row] = rows.unwrap_or_default();
+    let pointed = Pointed { clicked: clicked.and_then(|row| alerts.next_subject(row, selected)), hovered: hovered_row.and_then(|row| alerts.next_subject(row, None)) };
+    if forgets {
+        alerts.forget_ended();
+    }
+    (rect, pointed)
+}
+
+// ---------------- measures ----------------
+
+/// With only one, Escape is enough.
+const SEVERAL_MEASURES: usize = 2;
+const MEASURES_SHOWN: usize = 12;
+
+#[derive(Clone, Copy)]
+enum Removed {
+    One(usize),
+    All,
+}
+
+/// Returns the measure under the mouse, and what is removed.
+fn measure_list(placement: &mut Placement, ctx: &egui::Context, scope: Rect, lines: &[[String; 2]]) -> (Rect, (Option<usize>, Option<Removed>)) {
+    const WIDTH: f32 = 236.0;
+    let shown = lines.len().min(MEASURES_SHOWN);
+    let note = lines.len().to_string();
+    let looks = Looks { id: "measures", title: tr!("Measures"), note: &note, corner: Align2::RIGHT_BOTTOM, size: Vec2::new(WIDTH, widgets::ROW_HEIGHT * shown as f32) };
+    let mut removes_all = false;
+    let settings = |ui: &mut Ui| {
+        draw::menu_title(ui, 150.0, tr!("Measures"));
+        removes_all = draw::menu_row(ui, 150.0, tr!("Remove them all"), "", false);
+    };
+    let (rect, on_measure) = window(ctx, scope, placement, looks, settings, |ui, place| {
+        let (mut pointed, mut removed) = (None, None);
+        // the last drawn first: the others may not fit
+        for (row, (index, [ends, value])) in lines.iter().enumerate().rev().take(shown).enumerate() {
+            let rect = Rect::from_min_size(place.min + Vec2::new(0.0, widgets::ROW_HEIGHT * row as f32), Vec2::new(place.width(), widgets::ROW_HEIGHT));
+            if ui.rect_contains_pointer(rect) {
+                ui.painter().rect_filled(rect, 0.0, theme::HOVER);
+                pointed = Some(index);
+            }
+            draw::underline(ui, rect);
+            let remove = Rect::from_center_size(egui::pos2(rect.right() - 14.0, rect.center().y), Vec2::splat(20.0));
+            if icons::button_at(ui, remove, ui.id().with(("remove", index)), icon!("close"), tr!("Remove the measure"), true, false).clicked() {
+                removed = Some(Removed::One(index));
+            }
+            let value_rect = draw::put(ui, egui::pos2(remove.left() - 6.0, rect.center().y), Align2::RIGHT_CENTER, draw::figures(ui, value, draw::body(), theme::WEAK));
+            let left = rect.left() + 8.0;
+            draw::put(ui, egui::pos2(left, rect.center().y), Align2::LEFT_CENTER, draw::cut(ui, ends, draw::body(), theme::TEXT, value_rect.left() - 8.0 - left));
+        }
+        (pointed, removed)
+    });
+    let (pointed, removed) = on_measure.unwrap_or_default();
+    (rect, (pointed, if removes_all { Some(Removed::All) } else { removed }))
 }
 
 // ---------------- final ----------------
@@ -350,12 +514,12 @@ fn glide_altitude_ft(airfield: &Airfield, distance_nm: f64, angle_deg: f64) -> f
     airfield.elevation_ft + distance_nm * METRES_PER_NM / METRES_PER_FOOT * angle_deg.to_radians().tan()
 }
 
-/// Contacts established on the final of `airfield`, the nearest first. Without a known altitude there is nowhere to draw them.
+/// Contacts established on the final of `airfield`, the nearest first. Those whose altitude no radar gives now have nowhere to be drawn.
 fn on_final(airfield: &Airfield, contacts: &[Contact]) -> Vec<OnFinal> {
     let runway = &airfield.runway;
     let established = |contact: &Contact| {
         let track = &contact.track;
-        let altitude_ft = track.altitude_ft?;
+        let altitude_ft = track.altitude_ft.filter(|_| track.coasting_s.is_none())?;
         let [along_m, right_m] = airfield.along_and_right_of_final(track.position);
         let distance_nm = along_m / METRES_PER_NM;
         let half_width_m = FINAL_HALF_WIDTH_M + along_m * FINAL_HALF_ANGLE_DEG.to_radians().tan();
@@ -369,7 +533,7 @@ fn on_final(airfield: &Airfield, contacts: &[Contact]) -> Vec<OnFinal> {
     aircraft
 }
 
-fn final_approach(floating: &mut Floating, ctx: &egui::Context, scope: Rect, chart: &Chart, theme: &Theme, selected: Option<&Subject>) -> (Rect, Option<Subject>) {
+fn final_approach(floating: &mut Floating, ctx: &egui::Context, scope: Rect, chart: &Chart, theme: &Theme, selected: Option<&Subject>, hovered: Option<&Subject>) -> (Rect, Pointed) {
     let Floating { final_approach: placement, chosen_airfield, shown_airfield, seen, .. } = floating;
     let index = chosen_airfield.unwrap_or(*shown_airfield).min(chart.airfields.len() - 1);
     let airfield = &chart.airfields[index];
@@ -390,12 +554,12 @@ fn final_approach(floating: &mut Floating, ctx: &egui::Context, scope: Rect, cha
             }
         }
     };
-    let (rect, clicked) = window(ctx, scope, placement, looks, settings, |ui, place| profile(ui, place, airfield, aircraft, theme, selected));
-    (rect, clicked.flatten())
+    let (rect, pointed) = window(ctx, scope, placement, looks, settings, |ui, place| profile(ui, place, airfield, aircraft, theme, [selected, hovered]));
+    (rect, pointed.unwrap_or_default())
 }
 
 /// The final seen from the side: distance to the threshold from right to left, height upwards.
-fn profile(ui: &mut Ui, place: Rect, airfield: &Airfield, aircraft: &[OnFinal], theme: &Theme, selected: Option<&Subject>) -> Option<Subject> {
+fn profile(ui: &mut Ui, place: Rect, airfield: &Airfield, aircraft: &[OnFinal], theme: &Theme, [selected, hovered]: [Option<&Subject>; 2]) -> Pointed {
     const GRID: Color32 = Color32::from_rgb(0x26, 0x2a, 0x30);
     const FEET_BETWEEN_LINES: f64 = 2000.0;
     const FEET_PER_POINT: f64 = 51.7;
@@ -427,12 +591,15 @@ fn profile(ui: &mut Ui, place: Rect, airfield: &Airfield, aircraft: &[OnFinal], 
     for angle_deg in [glide_path_deg - GLIDE_LIMIT_DEG, glide_path_deg + GLIDE_LIMIT_DEG] {
         clipped.extend(Shape::dashed_line(&[threshold, far_end(angle_deg)], Stroke::new(1.0_f32, theme::LINK.gamma_multiply(0.4)), 4.0, 4.0));
     }
-    let mut clicked = None;
+    let mut pointed = Pointed::default();
     let mut last_text: Option<Rect> = None;
     for (i, flight) in aircraft.iter().enumerate() {
         let mut dot = at(flight.distance_nm, flight.altitude_ft);
         dot.y = dot.y.max(graph.top() + 4.0);
         let is_selected = selected == Some(&flight.subject);
+        if hovered == Some(&flight.subject) {
+            ui.painter().circle_filled(dot, 9.0, theme.state(flight.state).gamma_multiply(0.3));
+        }
         ui.painter().circle_filled(dot, 4.0, theme.state(flight.state));
         if is_selected {
             ui.painter().circle_stroke(dot, 7.0, Stroke::new(1.2_f32, theme.state(flight.state)));
@@ -451,71 +618,14 @@ fn profile(ui: &mut Ui, place: Rect, airfield: &Airfield, aircraft: &[OnFinal], 
         let target = Rect::from_center_size(dot, Vec2::splat(12.0)).union(text);
         let response = ui.interact(target, ui.id().with(("on-final", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_selected, &flight.name));
+        if response.hovered() {
+            pointed.hovered = Some(flight.subject.clone());
+        }
         if response.clicked() {
-            clicked = Some(flight.subject.clone());
+            pointed.clicked = Some(flight.subject.clone());
         }
     }
-    clicked
-}
-
-// ---------------- conflict ----------------
-
-/// The first conflict nobody acknowledged: where the box is, the flight that was clicked, and whether it is acknowledged now.
-fn conflict_alert(ctx: &egui::Context, scope: Rect, session: &Session, theme: &Theme) -> Option<(Rect, Option<Subject>, bool)> {
-    const OUTLINE: Color32 = Color32::from_rgb(0xe0, 0x54, 0x5c);
-    const BUTTON: Color32 = Color32::from_rgb(0x8e, 0x0c, 0x14);
-    const BUTTON_HOVERED: Color32 = Color32::from_rgb(0x70, 0x08, 0x10);
-    let conflict = session.alert()?;
-    let rect = Rect::from_min_size(egui::pos2(scope.right() - 8.0 - 264.0, scope.top() + 8.0), Vec2::new(264.0, 80.0));
-    // above the other windows, wherever they were put
-    let area = egui::Area::new(egui::Id::new("conflict-alert")).order(egui::Order::Foreground).constrain(false).fade_in(false).sense(Sense::click_and_drag()).fixed_pos(rect.min);
-    let shown = area.show(ctx, |ui| {
-        ui.set_clip_rect(scope);
-        ui.allocate_rect(rect, Sense::hover());
-        ui.painter().add(shadow().as_shape(rect, 3));
-        ui.painter().rect_filled(rect, 3.0, theme::PANEL);
-        let strip = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 27.0));
-        ui.painter().rect_filled(strip, egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, theme.conflict_label);
-        // the button first: the title takes what is left
-        let text = ui.painter().layout_no_wrap(tr!("Acknowledge").to_string(), draw::body(), Color32::WHITE);
-        let button = Rect::from_min_max(egui::pos2(strip.right() - 9.0 - text.size().x - 16.0, strip.top() + 4.0), egui::pos2(strip.right() - 9.0, strip.top() + 24.0));
-        let acknowledge = ui.interact(button, ui.id().with("acknowledge"), Sense::click());
-        ui.painter().rect(button, 3.0, if acknowledge.hovered() { BUTTON_HOVERED } else { BUTTON }, Stroke::new(1.0_f32, OUTLINE), StrokeKind::Inside);
-        draw::put(ui, button.center(), Align2::CENTER_CENTER, text);
-        acknowledge.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("Acknowledge")));
-        let title = if conflict.is_now { tr!("Conflict now").to_string() } else { tr!("Conflict in {time}", time = crate::work::duration_text(conflict.in_s)) };
-        let left = rect.left() + 9.0;
-        draw::put(ui, egui::pos2(left, strip.center().y + 0.5), Align2::LEFT_CENTER, draw::cut(ui, &title, theme::semibold(12.0), theme.conflict_text, button.left() - 8.0 - left));
-        // who
-        let mut clicked = None;
-        let mut next_left = left;
-        for (i, subject) in conflict.between.iter().enumerate() {
-            let middle = rect.top() + 41.0;
-            if i > 0 {
-                next_left = draw::put(ui, egui::pos2(next_left + 8.0, middle), Align2::LEFT_CENTER, draw::figures(ui, "/", draw::body(), theme::WEAK)).right() + 8.0;
-            }
-            let name = super::find_contact(&session.contacts, subject).map(Contact::name).unwrap_or_default();
-            let name_rect = draw::put(ui, egui::pos2(next_left, middle), Align2::LEFT_CENTER, draw::cut(ui, &name, theme::semibold(12.0), theme::TEXT, 112.0));
-            next_left = name_rect.right();
-            let response = ui.interact(name_rect.expand2(Vec2::new(3.0, 4.0)), ui.id().with(("between", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
-            if response.clicked() {
-                clicked = Some(subject.clone());
-            }
-        }
-        // how close
-        let distance = i18n::format_decimal(conflict.closest_nm, 1);
-        let apart = if conflict.vertical_ft < 200.0 {
-            tr!("{distance} NM, same level", distance = distance)
-        } else {
-            tr!("{distance} NM, {height} ft apart", distance = distance, height = i18n::group_digits((conflict.vertical_ft / 100.0).round() as i64 * 100))
-        };
-        draw::put(ui, egui::pos2(left, rect.top() + 64.0), Align2::LEFT_CENTER, draw::cut(ui, &apart, draw::body(), theme::TEXT, rect.width() - 18.0));
-        ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0_f32, OUTLINE), StrokeKind::Inside);
-        (clicked, acknowledge.clicked())
-    });
-    let (clicked, is_acknowledged) = shown.inner;
-    Some((rect, clicked, is_acknowledged))
+    pointed
 }
 
 #[cfg(test)]
@@ -546,7 +656,7 @@ mod tests {
     #[test]
     fn only_who_lands_is_on_the_final() {
         let runway = Runway { name: "07".into(), true_heading_deg: 70.0, length_ft: 0.0, glide_path_deg: 3.0, decision_altitude_ft: 245.0 };
-        let airfield = Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [0.0, 0.0], elevation_ft: 45.0, runway };
+        let airfield = Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [0.0, 0.0], elevation_ft: 45.0, runway, pattern: Default::default() };
         let contact = |number, bearing_deg, course_deg, altitude_ft| {
             let track = Track { number, position: offset([0.0, 0.0], bearing_deg, 8.0 * METRES_PER_NM), velocity_mps: offset([0.0, 0.0], course_deg, 80.0), has_velocity: true, altitude_ft, ..Track::default() };
             Contact { track, ..Contact::default() }

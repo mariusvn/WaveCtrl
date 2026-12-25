@@ -3,13 +3,18 @@
 use crate::canvas::Canvas;
 use crate::label::layout::{Ground, Layout, Priority, Request, Shape, grown, part_inside, usual_offset};
 use crate::label::{ClickActions, Composed, FieldKind, Ink, LabelContext, LabelKind, LabelProfile, LabelSize, Look, compose_lines, is_about};
+use crate::theme::at_brightness;
 use crate::{Theme, View, map};
 use egui::{Color32, Pos2, Rect, Stroke, Vec2, vec2};
 use picture::{Chart, Conflict, Contact, ControlState, Flat, Source, Subject};
 use std::collections::HashMap;
 
-/// Speed vectors show where an aircraft will be then.
-const VECTOR_S: f64 = 60.0;
+/// Between two graduations of a speed vector.
+const GRADUATION_S: f64 = 60.0;
+/// From a speed vector to the end of its graduations, in points.
+const GRADUATION_REACH: f32 = 3.0;
+/// Closer than this, in points, graduations would only thicken the vector.
+const GRADUATIONS_APART: f32 = 5.0;
 /// Of the history, the newest first.
 const HISTORY_OPACITY: [f32; picture::HISTORY_LENGTH] = [0.68, 0.56, 0.44, 0.32, 0.20, 0.08];
 const HISTORY_RADIUS: f32 = 1.6;
@@ -97,6 +102,8 @@ pub struct Traffic {
     hovered_label: Composed,
     label_size: f32,
     clock_s: f64,
+    /// When it was last drawn, as `catch_up` was told.
+    last_draw_s: Option<f64>,
     alternates: bool,
     must_settle: bool,
 }
@@ -142,6 +149,17 @@ fn priority_of(contact: &Contact, is_in_conflict: bool, is_selected: bool) -> Pr
 }
 
 impl Traffic {
+    /// Call it before `draw`. Between two frames the window may sleep for seconds: all of them count for the fields that take turns, for
+    /// the rest of the labels and for the flights that left, but not for the glides, which `Scene::delta_s` moves.
+    pub fn catch_up(&mut self, now_s: f64, delta_s: f32) {
+        let idle_s = self.last_draw_s.map_or(0.0, |last_draw_s| now_s - last_draw_s - delta_s as f64).max(0.0);
+        self.last_draw_s = Some(now_s);
+        self.clock_s += idle_s;
+        self.layout.wait(idle_s as f32);
+        // those of the last frame were seen until now
+        self.flights.iter_mut().filter(|flight| flight.contact.is_none()).for_each(|flight| flight.unseen_s += idle_s as f32);
+    }
+
     pub fn draw(&mut self, canvas: &mut Canvas, scene: &Scene) {
         self.clock_s += scene.delta_s as f64;
         self.label_size = scene.profile.label_size;
@@ -168,16 +186,7 @@ impl Traffic {
         }
         if scene.layers.vectors {
             for (contact, flight) in self.contacts(scene) {
-                if let Some(end) = vector_end(contact, flight.symbol, &projection)
-                    && part_inside(flight.symbol, end, bounds).is_some()
-                {
-                    let color = symbol_color(scene.theme, contact, flight);
-                    if contact.track.coasting_s.is_some() {
-                        canvas.dashed_line(flight.symbol, end, 1.4, color, 4.0, 3.0);
-                    } else {
-                        canvas.line(flight.symbol, end, 1.4, color);
-                    }
-                }
+                draw_vector(canvas, scene, contact, flight, &projection);
             }
         }
         for conflict in scene.conflicts {
@@ -371,7 +380,7 @@ impl Traffic {
             self.requests.push(Request {
                 place: index,
                 symbol: flight.symbol,
-                vector_end: scene.layers.vectors.then(|| vector_end(contact, flight.symbol, projection)).flatten(),
+                vector_end: scene.layers.vectors.then(|| vector_end(contact, flight.symbol, projection, scene.layers.vector_length_s)).flatten(),
                 size: flight.composed.size(self.label_size),
                 one_line_size: flight.composed.first_line_size(self.label_size),
                 priority: priority_of(contact, flight.is_in_conflict, selected == Some(index)),
@@ -419,8 +428,8 @@ impl Traffic {
             if contact.track.coasting_s.is_some() {
                 continue;
             }
-            let color = symbol_color(scene.theme, contact, flight);
-            for (position, opacity) in contact.track.history.iter().zip(HISTORY_OPACITY) {
+            let color = at_brightness(symbol_color(scene.theme, contact, flight), scene.layers.brightness.history);
+            for (position, opacity) in contact.track.history.iter().zip(HISTORY_OPACITY).take(scene.layers.history_dots as usize) {
                 let dot = projection.position(*position);
                 if scene.view.is_visible(dot, HISTORY_RADIUS) {
                     canvas.disc(dot, HISTORY_RADIUS, color.gamma_multiply(opacity));
@@ -449,10 +458,36 @@ impl Traffic {
     }
 }
 
-fn vector_end(contact: &Contact, symbol: Pos2, projection: &Projection) -> Option<Pos2> {
+fn vector_end(contact: &Contact, symbol: Pos2, projection: &Projection, length_s: u16) -> Option<Pos2> {
     let track = &contact.track;
-    let ahead = track.has_velocity.then(|| projection.direction(track.velocity_mps.map(|speed_mps| speed_mps * VECTOR_S)))?;
+    let ahead = track.has_velocity.then(|| projection.direction(track.velocity_mps.map(|speed_mps| speed_mps * length_s as f64)))?;
     (ahead.length_sq() > 1.0).then_some(symbol + ahead)
+}
+
+/// With a graduation at each minute before its end.
+fn draw_vector(canvas: &mut Canvas, scene: &Scene, contact: &Contact, flight: &Flight, projection: &Projection) {
+    let length_s = scene.layers.vector_length_s;
+    let Some(end) = vector_end(contact, flight.symbol, projection, length_s) else { return };
+    if part_inside(flight.symbol, end, scene.view.rect).is_none() {
+        return;
+    }
+    let color = at_brightness(symbol_color(scene.theme, contact, flight), scene.layers.brightness.vectors);
+    if contact.track.coasting_s.is_some() {
+        canvas.dashed_line(flight.symbol, end, 1.4, color, 4.0, 3.0);
+    } else {
+        canvas.line(flight.symbol, end, 1.4, color);
+    }
+    let one_minute = (end - flight.symbol) * (GRADUATION_S / length_s as f64) as f32;
+    if one_minute.length() < GRADUATIONS_APART {
+        return;
+    }
+    let across = one_minute.normalized().rot90() * GRADUATION_REACH;
+    for minute in 1..=(length_s.saturating_sub(1) / GRADUATION_S as u16) {
+        let there = flight.symbol + one_minute * minute as f32;
+        if scene.view.is_visible(there, GRADUATION_REACH) {
+            canvas.line(there - across, there + across, 1.2, color);
+        }
+    }
 }
 
 fn symbol_color(theme: &Theme, contact: &Contact, flight: &Flight) -> Color32 {
@@ -486,6 +521,7 @@ fn draw_symbol(canvas: &mut Canvas, theme: &Theme, contact: &Contact, flight: &F
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::kind;
     use crate::map::Layers;
     use picture::geometry::{METRES_PER_NM, MPS_PER_KNOT, offset};
     use picture::{FlightPlan, Track, Work};
@@ -659,6 +695,25 @@ mod tests {
         assert_eq!(traffic.label_rect(&enfield).unwrap(), rect);
     }
 
+    /// The window sleeps between two pictures: what depends on real time goes on.
+    #[test]
+    fn time_goes_by_while_nothing_is_drawn() {
+        let radar = Radar { contacts: vec![assumed("ENFLD11", [0.0, 0.0])], profile: LabelProfile::american_terminal(), ..Radar::default() };
+        let mut traffic = Traffic::default();
+        let mut shown_at = |now_s: f64| {
+            traffic.catch_up(now_s, 0.016);
+            radar.draw(&mut traffic, 0.016);
+            let shows = |kind: FieldKind| traffic.flights[0].composed.lines().flatten().any(|cell| cell.shows == kind);
+            [shows(FieldKind::Level), shows(FieldKind::ExitPoint)]
+        };
+        assert_eq!([shown_at(100.0), shown_at(103.1), shown_at(106.2)], [[true, false], [false, true], [true, false]]);
+        // a long time in another view does not forget the flights that were there
+        traffic.drag_label(&Subject::Callsign("ENFLD11".into()), vec2(20.0, 10.0));
+        traffic.catch_up(1000.0, 0.016);
+        radar.draw(&mut traffic, 0.016);
+        assert!(traffic.layout.place(0).moved_by_hand);
+    }
+
     /// Its label must not jump when a track gets a name.
     #[test]
     fn an_identified_echo_keeps_the_place_of_its_label() {
@@ -686,5 +741,32 @@ mod tests {
         let alert = radar.draw(&mut traffic, 0.0);
         let filled = |canvas: &Canvas| canvas.instances.iter().filter(|instance| instance.color == Theme::night().conflict_label.to_array()).count();
         assert_eq!((filled(&calm), filled(&alert)), (0, 2));
+    }
+
+    #[test]
+    fn vectors_and_history_are_as_long_as_asked() {
+        let mut contact = assumed("ENFLD11", [0.0, 0.0]);
+        // 480 kt to the east: 8 NM a minute, 69.6 points
+        (contact.track.velocity_mps, contact.track.has_velocity) = ([480.0 * MPS_PER_KNOT, 0.0], true);
+        contact.track.history = (1..=picture::HISTORY_LENGTH).map(|step| [-500.0 * step as f64, 0.0]).collect();
+        let mut radar = Radar { contacts: vec![contact], ..Radar::default() };
+        let centre_x = radar.view.rect.center().x;
+        // where the vector ends and its graduations stand, from the symbol, and how many dots there are; each has a size of its own
+        let drawn = |radar: &Radar| {
+            let canvas = radar.draw(&mut Traffic::default(), 0.0);
+            let of_size = |kind: u32, size: f32| canvas.instances.iter().filter(move |instance| instance.kind == kind && instance.shape[0] == size);
+            let vector_end = of_size(kind::LINE, 1.4).map(|line| line.b[0] - centre_x).fold(0.0, f32::max);
+            let graduations: Vec<f32> = of_size(kind::LINE, 1.2).map(|line| line.a[0] - centre_x).collect();
+            (vector_end, graduations, of_size(kind::DISC, HISTORY_RADIUS).count())
+        };
+        let (end, graduations, dots) = drawn(&radar);
+        assert!((end - 69.6).abs() < 0.1 && graduations.is_empty() && dots == 6, "{end} {graduations:?} {dots}");
+        (radar.layers.vector_length_s, radar.layers.history_dots) = (180, 2);
+        let (end, graduations, dots) = drawn(&radar);
+        assert!((end - 208.8).abs() < 0.3 && dots == 2, "{end} {dots}");
+        assert!(graduations.len() == 2 && (graduations[0] - 69.6).abs() < 0.1 && (graduations[1] - 139.2).abs() < 0.2, "{graduations:?}");
+        // from far away they would touch each other
+        radar.view.metres_per_point *= 20.0;
+        assert!(drawn(&radar).1.is_empty());
     }
 }

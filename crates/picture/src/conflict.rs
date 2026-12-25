@@ -1,14 +1,21 @@
 //! Short-term conflict alert: two tracks that will be too close if nobody changes anything. Computed from what the radars gave,
 //! never from the truth: an aircraft whose altitude is unknown raises none.
 
-use crate::geometry::{METRES_PER_NM, distance_m};
-use crate::{Contact, ControlState, Subject};
+use crate::chart::Airfield;
+use crate::geometry::METRES_PER_NM;
+use crate::pattern::{Landing, landing};
+use crate::{Contact, ControlState, Flat, Subject};
 
 pub const LOOK_AHEAD_S: f64 = 120.0;
 pub const MINIMUM_NM: f64 = 5.0;
 /// Between two aircraft that follow one another to the same runway: their spacing is watched on the final, not here.
 const MINIMUM_ON_FINAL_NM: f64 = 2.5;
 pub const MINIMUM_FT: f64 = 1000.0;
+/// Two flights to one runway, one at least in its overhead pattern.
+const PATTERN_MINIMUM_NM: f64 = 1.5;
+const PATTERN_MINIMUM_FT: f64 = 500.0;
+/// They turn: farther ahead, a straight line would ring at each turn.
+const PATTERN_LOOK_AHEAD_S: f64 = 10.0;
 /// Altitudes come by hundreds of feet, and the vertical speed is an estimate.
 const ALTITUDE_TOLERANCE_FT: f64 = 100.0;
 
@@ -30,17 +37,18 @@ impl Conflict {
     }
 }
 
-/// The soonest first.
-pub fn find(contacts: &[Contact]) -> Vec<Conflict> {
+/// The soonest first. `airfields`: those whose overhead patterns are known.
+pub fn find(contacts: &[Contact], airfields: &[Airfield]) -> Vec<Conflict> {
     // only flights somebody works on: two unknown echoes crossing are nobody's conflict
     let is_ours = |contact: &Contact| contact.work.state == ControlState::Assumed;
     let is_watched = |contact: &&Contact| contact.track.altitude_ft.is_some() && contact.track.has_velocity && contact.track.coasting_s.is_none();
-    let watched: Vec<&Contact> = contacts.iter().filter(is_watched).collect();
+    let watched: Vec<(&Contact, Option<Landing>)> = contacts.iter().filter(is_watched).map(|contact| (contact, landing(airfields, contact))).collect();
     let mut conflicts = Vec::new();
-    for (i, one) in watched.iter().enumerate() {
-        for other in &watched[i + 1..] {
+    for (i, (one, one_landing)) in watched.iter().enumerate() {
+        for (other, other_landing) in &watched[i + 1..] {
             if is_ours(one) || is_ours(other) {
-                conflicts.extend(between(one, other));
+                let is_same_pattern = one_landing.zip(*other_landing).is_some_and(|(a, b)| a.airfield == b.airfield && (a.is_in_pattern || b.is_in_pattern));
+                conflicts.extend(between(one, other, is_same_pattern));
             }
         }
     }
@@ -48,12 +56,43 @@ pub fn find(contacts: &[Contact]) -> Vec<Conflict> {
     conflicts
 }
 
-fn between(one: &Contact, other: &Contact) -> Option<Conflict> {
-    let relative = [other.track.position[0] - one.track.position[0], other.track.position[1] - one.track.position[1]];
-    let closing = [other.track.velocity_mps[0] - one.track.velocity_mps[0], other.track.velocity_mps[1] - one.track.velocity_mps[1]];
-    let closing_squared = closing[0] * closing[0] + closing[1] * closing[1];
-    let closest_in_s = if closing_squared < 1.0 { 0.0 } else { (-(relative[0] * closing[0] + relative[1] * closing[1]) / closing_squared).clamp(0.0, LOOK_AHEAD_S) };
-    let distance_nm_in = |time_s: f64| distance_m([0.0, 0.0], [relative[0] + closing[0] * time_s, relative[1] + closing[1] * time_s]) / METRES_PER_NM;
+/// How one aircraft moves, seen from another, if neither turns.
+struct Relative {
+    position: Flat,
+    velocity_mps: Flat,
+}
+
+impl Relative {
+    fn of(one: &Contact, other: &Contact) -> Relative {
+        let between = |one: Flat, other: Flat| [other[0] - one[0], other[1] - one[1]];
+        Relative { position: between(one.track.position, other.track.position), velocity_mps: between(one.track.velocity_mps, other.track.velocity_mps) }
+    }
+
+    fn distance_nm_in(&self, time_s: f64) -> f64 {
+        (self.position[0] + self.velocity_mps[0] * time_s).hypot(self.position[1] + self.velocity_mps[1] * time_s) / METRES_PER_NM
+    }
+
+    /// In how many seconds they are closest, from now to `within_s`.
+    fn closest_in_s(&self, within_s: f64) -> f64 {
+        let [east_mps, north_mps] = self.velocity_mps;
+        let speed_squared = east_mps * east_mps + north_mps * north_mps;
+        if speed_squared < 1.0 { 0.0 } else { (-(self.position[0] * east_mps + self.position[1] * north_mps) / speed_squared).clamp(0.0, within_s) }
+    }
+}
+
+fn between(one: &Contact, other: &Contact, is_same_pattern: bool) -> Option<Conflict> {
+    let relative = Relative::of(one, other);
+    let is_same_final = one.next_point().is_some_and(|point| point.starts_with("ILS") && other.next_point() == Some(point));
+    let (minimum_nm, minimum_ft, look_ahead_s) = match (is_same_pattern, is_same_final) {
+        (true, _) => (PATTERN_MINIMUM_NM, PATTERN_MINIMUM_FT, PATTERN_LOOK_AHEAD_S),
+        (false, true) => (MINIMUM_ON_FINAL_NM, MINIMUM_FT, LOOK_AHEAD_S),
+        (false, false) => (MINIMUM_NM, MINIMUM_FT, LOOK_AHEAD_S),
+    };
+    let closest_in_s = relative.closest_in_s(look_ahead_s);
+    // nearly every pair of a busy sky ends here
+    if relative.distance_nm_in(closest_in_s) >= minimum_nm {
+        return None;
+    }
     let altitude_ft_in = |contact: &Contact, time_s: f64| {
         let altitude_ft = contact.track.altitude_ft.unwrap_or_default();
         let after = altitude_ft + contact.track.climb_fpm.unwrap_or(0.0) * time_s / 60.0;
@@ -63,16 +102,14 @@ fn between(one: &Contact, other: &Contact) -> Option<Conflict> {
             _ => after,
         }
     };
-    let is_same_final = one.next_point().is_some_and(|point| point.starts_with("ILS") && other.next_point() == Some(point));
-    let minimum_nm = if is_same_final { MINIMUM_ON_FINAL_NM } else { MINIMUM_NM };
     let vertical_ft_in = |time_s: f64| (altitude_ft_in(other, time_s) - altitude_ft_in(one, time_s)).abs();
-    let is_too_close = |time_s: f64| distance_nm_in(time_s) < minimum_nm && vertical_ft_in(time_s) < MINIMUM_FT - ALTITUDE_TOLERANCE_FT;
+    let is_too_close = |time_s: f64| relative.distance_nm_in(time_s) < minimum_nm && vertical_ft_in(time_s) < minimum_ft - ALTITUDE_TOLERANCE_FT;
     // the vertical separation may be lost before or after the closest point
-    let too_close = (0..=(LOOK_AHEAD_S / 5.0) as u32).map(|step| step as f64 * 5.0).any(is_too_close);
+    let too_close = (0..=(look_ahead_s / 5.0) as u32).map(|step| step as f64 * 5.0).any(is_too_close);
     too_close.then(|| Conflict {
         between: [one.subject(), other.subject()],
         in_s: closest_in_s,
-        closest_nm: distance_nm_in(closest_in_s),
+        closest_nm: relative.distance_nm_in(closest_in_s),
         vertical_ft: vertical_ft_in(closest_in_s),
         is_now: is_too_close(0.0),
     })
@@ -83,28 +120,73 @@ const PROBE_S: f64 = 300.0;
 /// Climb or descent expected from an aircraft that is given a level.
 const EXPECTED_CLIMB_FPM: f64 = 2000.0;
 
-/// Were `contact` cleared to `level` now, the flight that would come closest while less than 1000 ft apart, and how near in NM.
-pub fn closest_if_cleared<'a>(contact: &Contact, level: u16, contacts: &'a [Contact]) -> Option<(&'a Contact, f64)> {
-    let start_ft = contact.track.altitude_ft?;
-    let target_ft = level as f64 * 100.0;
-    let altitude_ft_in = |time_s: f64| {
-        let change_ft = EXPECTED_CLIMB_FPM * time_s / 60.0;
-        if (target_ft - start_ft).abs() <= change_ft { target_ft } else { start_ft + change_ft.copysign(target_ft - start_ft) }
-    };
-    let nearest = |other: &Contact| {
-        let other_ft = other.track.altitude_ft?;
-        // it is expected to go to its own cleared level
-        let other_target_ft = other.work.cleared_level.map_or(other_ft, |level| level as f64 * 100.0);
-        let other_ft_in = |time_s: f64| {
-            let change_ft = EXPECTED_CLIMB_FPM * time_s / 60.0;
-            if (other_target_ft - other_ft).abs() <= change_ft { other_target_ft } else { other_ft + change_ft.copysign(other_target_ft - other_ft) }
-        };
-        let after = |track: &crate::Track, time_s: f64| [track.position[0] + track.velocity_mps[0] * time_s, track.position[1] + track.velocity_mps[1] * time_s];
-        let distances = (0..=(PROBE_S / 5.0) as u32).map(|step| step as f64 * 5.0).filter(|&time_s| (altitude_ft_in(time_s) - other_ft_in(time_s)).abs() < MINIMUM_FT - ALTITUDE_TOLERANCE_FT);
-        distances.map(|time_s| distance_m(after(&contact.track, time_s), after(&other.track, time_s)) / METRES_PER_NM).min_by(f64::total_cmp)
-    };
-    let others = contacts.iter().filter(|other| other.track.number != contact.track.number && other.track.coasting_s.is_none());
-    others.filter_map(|other| Some((other, nearest(other)?))).min_by(|a, b| a.1.total_cmp(&b.1))
+/// What a flight would meet closer than `MINIMUM_NM` if it were cleared to a level now, and how near in NM.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Near<'a> {
+    /// No radar gives the altitude of the flight itself: nothing can be said.
+    NotKnown,
+    Nobody,
+    /// Less than 1000 ft apart.
+    Flight(&'a Contact, f64),
+    /// It comes that near, and no radar says at which level.
+    UnknownLevel(&'a Contact, f64),
+}
+
+/// Examines the levels one could give to a flight.
+pub struct LevelProbe<'a> {
+    start_ft: Option<f64>,
+    /// Those that will come near, whatever the level: a few among hundreds.
+    passing: Vec<(&'a Contact, Relative)>,
+}
+
+/// An altitude that a track without a plot extrapolates is not one that a radar gives.
+fn measured_altitude_ft(contact: &Contact) -> Option<f64> {
+    contact.track.altitude_ft.filter(|_| contact.track.coasting_s.is_none())
+}
+
+/// Altitude in `time_s` on the way from one to another.
+fn altitude_on_the_way_ft(start_ft: f64, target_ft: f64, time_s: f64) -> f64 {
+    let change_ft = EXPECTED_CLIMB_FPM * time_s / 60.0;
+    if (target_ft - start_ft).abs() <= change_ft { target_ft } else { start_ft + change_ft.copysign(target_ft - start_ft) }
+}
+
+impl<'a> LevelProbe<'a> {
+    pub fn new(contact: &Contact, contacts: &'a [Contact]) -> LevelProbe<'a> {
+        let others = contacts.iter().filter(|other| other.track.number != contact.track.number);
+        let passing = others.map(|other| (other, Relative::of(contact, other))).filter(|(_, relative)| relative.distance_nm_in(relative.closest_in_s(PROBE_S)) < MINIMUM_NM);
+        LevelProbe { start_ft: measured_altitude_ft(contact), passing: passing.collect() }
+    }
+
+    pub fn at(&self, level: u16) -> Near<'a> {
+        let Some(start_ft) = self.start_ft else { return Near::NotKnown };
+        let target_ft = f64::from(level) * 100.0;
+        let (mut nearest, mut nearest_unknown): (Option<(&Contact, f64)>, Option<(&Contact, f64)>) = (None, None);
+        for (other, relative) in &self.passing {
+            let Some(other_ft) = measured_altitude_ft(other) else {
+                let distance_nm = relative.distance_nm_in(relative.closest_in_s(PROBE_S));
+                if nearest_unknown.is_none_or(|(_, least_nm)| distance_nm < least_nm) {
+                    nearest_unknown = Some((*other, distance_nm));
+                }
+                continue;
+            };
+            // it is expected to go to its own cleared level
+            let other_target_ft = other.work.cleared_level.map_or(other_ft, |level| f64::from(level) * 100.0);
+            let is_level_close = |time_s: f64| {
+                let apart_ft = altitude_on_the_way_ft(start_ft, target_ft, time_s) - altitude_on_the_way_ft(other_ft, other_target_ft, time_s);
+                apart_ft.abs() < MINIMUM_FT - ALTITUDE_TOLERANCE_FT
+            };
+            let times = (0..=(PROBE_S / 5.0) as u32).map(|step| f64::from(step) * 5.0).filter(|&time_s| is_level_close(time_s));
+            let distance_nm = times.map(|time_s| relative.distance_nm_in(time_s)).fold(f64::INFINITY, f64::min);
+            if distance_nm < MINIMUM_NM && nearest.is_none_or(|(_, least_nm)| distance_nm < least_nm) {
+                nearest = Some((*other, distance_nm));
+            }
+        }
+        match (nearest, nearest_unknown) {
+            (Some((other, distance_nm)), _) => Near::Flight(other, distance_nm),
+            (None, Some((other, distance_nm))) => Near::UnknownLevel(other, distance_nm),
+            (None, None) => Near::Nobody,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -121,7 +203,7 @@ mod tests {
 
     #[test]
     fn head_on_at_the_same_level() {
-        let conflicts = find(&[contact(1, [0.0, 0.0], 90.0, 300.0, 14000.0, 0.0), contact(2, [15.0, 1.0], 270.0, 300.0, 14000.0, 0.0)]);
+        let conflicts = find(&[contact(1, [0.0, 0.0], 90.0, 300.0, 14000.0, 0.0), contact(2, [15.0, 1.0], 270.0, 300.0, 14000.0, 0.0)], &[]);
         assert_eq!(conflicts.len(), 1);
         assert!((conflicts[0].in_s - 90.0).abs() < 1.0 && (conflicts[0].closest_nm - 1.0).abs() < 0.01 && !conflicts[0].is_now);
     }
@@ -129,26 +211,37 @@ mod tests {
     #[test]
     fn a_thousand_feet_or_a_cleared_level_separates() {
         let level = contact(1, [0.0, 0.0], 90.0, 300.0, 14000.0, 0.0);
-        assert!(find(&[level.clone(), contact(2, [15.0, 1.0], 270.0, 300.0, 15000.0, 0.0)]).is_empty());
+        assert!(find(&[level.clone(), contact(2, [15.0, 1.0], 270.0, 300.0, 15000.0, 0.0)], &[]).is_empty());
         let mut descending = contact(2, [15.0, 1.0], 270.0, 300.0, 17000.0, -2000.0);
-        assert_eq!(find(&[level.clone(), descending.clone()]).len(), 1);
+        assert_eq!(find(&[level.clone(), descending.clone()], &[]).len(), 1);
         descending.work.cleared_level = Some(150);
-        assert!(find(&[level, descending]).is_empty());
+        assert!(find(&[level, descending], &[]).is_empty());
     }
 
     #[test]
     fn unknown_altitudes_raise_nothing() {
         let mut echo = contact(2, [15.0, 1.0], 270.0, 300.0, 14000.0, 0.0);
         echo.track.altitude_ft = None;
-        assert!(find(&[contact(1, [0.0, 0.0], 90.0, 300.0, 14000.0, 0.0), echo]).is_empty());
+        assert!(find(&[contact(1, [0.0, 0.0], 90.0, 300.0, 14000.0, 0.0), echo], &[]).is_empty());
     }
 
     #[test]
     fn a_level_is_examined_before_it_is_given() {
         let contacts = [contact(1, [0.0, 0.0], 90.0, 300.0, 18000.0, 0.0), contact(2, [25.0, 1.0], 270.0, 300.0, 14000.0, 0.0)];
-        assert!(closest_if_cleared(&contacts[0], 180, &contacts).is_none());
-        let (other, nearest_nm) = closest_if_cleared(&contacts[0], 140, &contacts).unwrap();
-        assert!(other.track.number == 2 && nearest_nm < 1.5, "{nearest_nm}");
+        let probe = LevelProbe::new(&contacts[0], &contacts);
+        assert_eq!(probe.at(180), Near::Nobody);
+        assert!(matches!(probe.at(140), Near::Flight(other, nearest_nm) if other.track.number == 2 && nearest_nm < 1.5), "{:?}", probe.at(140));
+    }
+
+    /// Neither may be called free: nobody knows.
+    #[test]
+    fn an_unknown_altitude_is_not_a_free_level() {
+        let mut contacts = [contact(1, [0.0, 0.0], 90.0, 300.0, 18000.0, 0.0), contact(2, [25.0, 1.0], 270.0, 300.0, 14000.0, 0.0), contact(3, [0.0, 90.0], 0.0, 300.0, 18000.0, 0.0)];
+        contacts[1].track.altitude_ft = None;
+        contacts[2].track.altitude_ft = None;
+        assert!(matches!(LevelProbe::new(&contacts[0], &contacts).at(180), Near::UnknownLevel(other, _) if other.track.number == 2));
+        contacts[0].track.coasting_s = Some(12.0);
+        assert_eq!(LevelProbe::new(&contacts[0], &contacts).at(180), Near::NotKnown);
     }
 
     #[test]
@@ -157,7 +250,7 @@ mod tests {
         let conflicts = |exit_points: [&str; 2]| {
             let mut pair = [contact(1, [0.0, 0.0], 90.0, 160.0, 3000.0, 0.0), contact(2, [4.0, 0.0], 90.0, 160.0, 2000.0 + 200.0, 0.0)];
             pair.iter_mut().zip(exit_points).for_each(|(contact, exit_point)| contact.plan = plan(exit_point));
-            find(&pair).len()
+            find(&pair, &[]).len()
         };
         assert_eq!((conflicts(["ILS07", "ILS07"]), conflicts(["ILS07", "KTS"])), (0, 1));
     }

@@ -3,6 +3,7 @@
 //! The truth stops at `plot::measure`: from there on, plots and tracks hold only what a radar measured or a transponder said.
 //! `Hidden` is the exception, made for Debrief.
 
+mod assignment;
 mod detection;
 mod filter;
 mod model;
@@ -15,5 +16,5 @@ mod tracker;
 pub use detection::{Answer, Antenna, DetectionMode, Detector, Look, OurModel};
 pub use model::{Echo, RadarModel, Reason, echo_of, radar_model};
 pub use replay::{Hidden, Replay};
-pub use sight::{ProfilePoint, Ridge, Sight, coverage, lowest_visible, sight_profile};
+pub use sight::{Cover, ProfilePoint, Ridge, Sight, coverage, echo_heights_m, lowest_visible, sight_profile};
 pub use sites::{antenna_at, stations};

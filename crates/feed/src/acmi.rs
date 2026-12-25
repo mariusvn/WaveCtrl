@@ -5,7 +5,9 @@
 //!   `T` are those of the line before in the file, not in time.
 //! - After a frame line that cannot be read, positions are skipped until the next frame, since their time is unknown. Everything
 //!   else is kept, at the time of the frame before.
-//! - An object holds one name, type, side and code for its whole life: the last one written that is not empty.
+//! - An object holds one name, type and side for its whole life: the last one written that is not empty. Its codes keep their times,
+//!   and an empty one means that its transponder was switched off.
+//! - Second 0 is the first frame, not `ReferenceTime`: a program that joins a mission of six hours writes `#21600` first.
 //! - An identifier used again after its removal is another object. Identifiers must stay unique, so the newcomer receives one that
 //!   the file does not use, counted down from the largest.
 //! - Objects that never had a position are left out.
@@ -13,7 +15,7 @@
 //!   there is no reference. Should a file mix both kinds, a place given in both ties them together.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use world::{Event, EventKind, Flat, Object, ObjectId, Recording, Sample, Side};
 
@@ -28,6 +30,12 @@ const MAX_ALTITUDE_M: f64 = 1e7;
 const MAX_ANGLE_DEG: f64 = 1e4;
 /// Four months.
 const MAX_TIME_S: f64 = 1e7;
+/// A frame that comes later than this after the one before is damage, unless the next one agrees with it.
+const LONGEST_SILENCE_S: f64 = 6.0 * 3600.0;
+
+/// One anchor for each cell of this size, in degrees: some 5 km.
+const ANCHOR_CELL_DEG: f64 = 0.05;
+const MAX_ANCHORS: usize = 512;
 
 /// Without a heading in the source, a shorter move between samples does not tell where the nose points.
 const MIN_MOVE_FOR_HEADING_M: f64 = 1.0;
@@ -130,6 +138,8 @@ struct Life {
     geographic_samples: Vec<usize>,
     colour_side: Option<Side>,
     coalition_side: Option<Side>,
+    /// The cell it was last in: a look at the anchors for each line would cost.
+    anchor_cell: Option<(i32, i32)>,
     /// Its identifier belonged to an object removed before.
     is_newcomer: bool,
 }
@@ -148,12 +158,18 @@ struct Reader {
     events: Vec<(Event, Vec<Subject>)>,
     time_s: f64,
     is_time_known: bool,
-    duration_s: f64,
+    /// The earliest one.
+    first_frame_s: Option<f64>,
+    /// The time of a frame that came too long after the one before.
+    doubtful_frame_s: Option<f64>,
     title: String,
-    start_unix_s: i64,
+    /// `ReferenceTime`.
+    reference_unix_s: i64,
     reference: Geographic,
     /// A place known both ways, before the reference is added.
     anchor: Option<(Geographic, Flat)>,
+    /// Places by cell, before the reference is added, with their flat position when the file gives it.
+    anchors: BTreeMap<(i32, i32), (Geographic, Option<Flat>)>,
 }
 
 impl Reader {
@@ -180,10 +196,17 @@ impl Reader {
     fn start_frame(&mut self, time: &str) -> Result<(), Reason> {
         self.is_time_known = false;
         let time_s = parse_number(time, MAX_TIME_S)?.ok_or("a frame without its time")?;
+        let is_after_silence = |before_s: f64| time_s - before_s > LONGEST_SILENCE_S;
+        let is_confirmed = self.doubtful_frame_s.is_some_and(|doubtful_s| time_s >= doubtful_s && !is_after_silence(doubtful_s));
+        if self.first_frame_s.is_some() && is_after_silence(self.time_s) && !is_confirmed {
+            self.doubtful_frame_s = Some(time_s);
+            return Err("a frame hours after the one before");
+        }
+        self.doubtful_frame_s = None;
         // turns -0 into 0, which sorting would otherwise tell apart
         self.time_s = time_s + 0.0;
         self.is_time_known = true;
-        self.duration_s = self.duration_s.max(self.time_s);
+        self.first_frame_s = Some(self.first_frame_s.map_or(self.time_s, |first_s| first_s.min(self.time_s)));
         Ok(())
     }
 
@@ -200,7 +223,7 @@ impl Reader {
         for property in Properties(properties) {
             let (key, value) = property?;
             match key {
-                "ReferenceTime" => self.start_unix_s = parse_unix_s(value).ok_or("a date that cannot be read")?,
+                "ReferenceTime" => self.reference_unix_s = parse_unix_s(value).ok_or("a date that cannot be read")?,
                 "ReferenceLongitude" => self.reference[0] = parse_number(value, MAX_ANGLE_DEG)?.unwrap_or(0.0),
                 "ReferenceLatitude" => self.reference[1] = parse_number(value, MAX_ANGLE_DEG)?.unwrap_or(0.0),
                 "Title" => self.title = unescaped(value).into_owned(),
@@ -269,6 +292,17 @@ impl Reader {
             if self.anchor.is_none() {
                 self.anchor = life.cursor.geographic().zip(life.cursor.flat());
             }
+            // a flat position that this line does not renew says nothing of its place
+            if let Some(place) = life.cursor.geographic()
+                && (transform.has_flat_fields || !life.cursor.is_flat)
+            {
+                let cell = (cell_of(place[0]), cell_of(place[1]));
+                if life.anchor_cell != Some(cell) && self.anchors.len() < MAX_ANCHORS {
+                    let flat = if life.cursor.is_flat { life.cursor.flat() } else { None };
+                    self.anchors.entry(cell).or_insert((place, flat));
+                }
+                life.anchor_cell = Some(cell);
+            }
             if self.is_time_known {
                 life.add_sample(time_s);
             }
@@ -282,16 +316,19 @@ impl Reader {
             object.tags = tags.map(String::from).collect();
         }
         if let Some(squawk) = update.squawk.and_then(parse_squawk) {
-            object.squawk = Some(squawk);
+            object.squawks.push((time_s, squawk));
         }
         life.colour_side = update.colour.and_then(side_of_colour).or(life.colour_side);
         life.coalition_side = update.coalition.and_then(side_of_coalition).or(life.coalition_side);
     }
 
     fn finish(mut self) -> Recording {
-        self.flatten_positions();
+        let anchors = self.flatten_positions();
+        // whole seconds, as the date is
+        let start_s = self.first_frame_s.unwrap_or(0.0).floor();
         let mut newcomer_id = u64::MAX;
         for life in &mut self.lives {
+            life.start_at(start_s);
             life.tidy();
             if life.is_newcomer {
                 while self.latest_lives.contains_key(&newcomer_id) {
@@ -311,7 +348,7 @@ impl Reader {
                     Subject::Life(index) => lives[index].object.id,
                     Subject::Unknown(id) => id,
                 };
-                Event { objects: subjects.into_iter().map(id_of).collect(), ..event }
+                Event { time_s: (event.time_s - start_s).max(0.0), objects: subjects.into_iter().map(id_of).collect(), ..event }
             })
             .collect();
         events.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
@@ -319,23 +356,21 @@ impl Reader {
         let mut objects: Vec<Object> =
             self.lives.into_iter().map(|life| life.object).filter(|object| !object.samples.is_empty()).collect();
         objects.sort_unstable_by_key(|object| object.id);
-        Recording {
-            title: self.title,
-            start_unix_s: self.start_unix_s,
-            duration_s: self.duration_s,
-            objects,
-            events,
-        }
+        let ends_s = objects.iter().flat_map(|object| [object.samples.last().map(|sample| sample.time_s), object.removed_s]).flatten();
+        let duration_s = ends_s.chain(events.last().map(|event| event.time_s)).fold(0.0, f64::max);
+        Recording { title: self.title, start_unix_s: self.reference_unix_s + start_s as i64, duration_s, objects, events, anchors }
     }
 
-    fn flatten_positions(&mut self) {
-        let Some(first_position) =
-            self.lives.iter().find_map(|life| life.geographic_samples.first().map(|&index| life.object.samples[index].position))
-        else {
-            return;
-        };
+    /// Returns the anchors of the recording.
+    fn flatten_positions(&mut self) -> Vec<(Geographic, Flat)> {
         let reference = self.reference;
         let absolute = |place: Geographic| [place[0] + reference[0], place[1] + reference[1]];
+        let places = std::mem::take(&mut self.anchors).into_values();
+        let first_position =
+            self.lives.iter().find_map(|life| life.geographic_samples.first().map(|&index| life.object.samples[index].position));
+        let Some(first_position) = first_position else {
+            return places.filter_map(|(place, flat)| Some((absolute(place), flat?))).collect();
+        };
         let origin = if reference != [0.0, 0.0] {
             reference
         } else {
@@ -346,13 +381,19 @@ impl Reader {
             let projected = plane.flat_of(absolute(place));
             [flat[0] - projected[0], flat[1] - projected[1]]
         });
+        let on_plane = |place: Geographic| {
+            let projected = plane.flat_of(absolute(place));
+            [projected[0] + shift[0], projected[1] + shift[1]]
+        };
         for life in &mut self.lives {
             for &index in &life.geographic_samples {
                 let sample = &mut life.object.samples[index];
-                let projected = plane.flat_of(absolute(sample.position));
-                sample.position = [projected[0] + shift[0], projected[1] + shift[1]];
+                sample.position = on_plane(sample.position);
             }
         }
+        // what the source says of its own map is worth more than our plane
+        let is_given = self.anchor.is_some();
+        places.filter_map(|(place, flat)| Some((absolute(place), if is_given { flat? } else { on_plane(place) }))).collect()
     }
 }
 
@@ -397,6 +438,16 @@ impl Life {
         });
     }
 
+    /// Counts its times from another second. What came before the first frame belongs to it.
+    fn start_at(&mut self, start_s: f64) {
+        let object = &mut self.object;
+        let samples = object.samples.iter_mut().map(|sample| &mut sample.time_s);
+        let codes = object.squawks.iter_mut().map(|(from_s, _)| from_s);
+        for time_s in samples.chain(codes).chain(&mut object.removed_s).chain(&mut object.destroyed_s) {
+            *time_s = (*time_s - start_s).max(0.0);
+        }
+    }
+
     fn tidy(&mut self) {
         let samples = &mut self.object.samples;
         samples.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
@@ -411,6 +462,17 @@ impl Life {
             samples.retain(|sample| sample.time_s <= removed_s);
         }
         fill_headings(samples);
+        let squawks = &mut self.object.squawks;
+        squawks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        squawks.dedup_by(|later, kept| {
+            let is_same_time = later.0 == kept.0;
+            if is_same_time {
+                *kept = *later;
+            }
+            is_same_time
+        });
+        // some programs write it at every frame
+        squawks.dedup_by_key(|(_, code)| *code);
         self.object.side = self.colour_side.or(self.coalition_side);
     }
 }
@@ -598,10 +660,18 @@ fn parse_number(text: &str, limit: f64) -> Result<Option<f64>, Reason> {
     if number.abs() <= limit { Ok(Some(number)) } else { Err("a number out of all bounds") }
 }
 
-fn parse_squawk(text: &str) -> Option<u16> {
+/// `Some(None)` when it is empty: switched off. None when it makes no sense.
+fn parse_squawk(text: &str) -> Option<Option<u16>> {
     let digits = text.trim();
-    let is_code = (1..=4).contains(&digits.len()) && digits.bytes().all(|digit| (b'0'..=b'7').contains(&digit));
-    if is_code { digits.parse().ok() } else { None }
+    if digits.is_empty() {
+        return Some(None);
+    }
+    let is_code = digits.len() <= 4 && digits.bytes().all(|digit| (b'0'..=b'7').contains(&digit));
+    if is_code { Some(digits.parse().ok()) } else { None }
+}
+
+fn cell_of(degrees: f64) -> i32 {
+    (degrees / ANCHOR_CELL_DEG).floor() as i32
 }
 
 /// The colour wins over the coalition: it is what players see, and DCS calls its blue side "Enemies".

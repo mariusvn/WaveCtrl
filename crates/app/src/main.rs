@@ -16,9 +16,14 @@ mod panels;
 #[cfg(test)]
 mod played;
 mod player;
+mod practice;
+mod preferences;
+mod saved_session;
 mod scope_area;
 mod session;
 mod title_bar;
+mod views;
+mod welcome;
 mod widgets;
 mod work;
 
@@ -89,11 +94,15 @@ fn main() -> std::process::ExitCode {
     let saved_language = settings.get("language").and_then(|code| i18n::Language::from_code(code));
     // before any text is drawn, the native loading card included; the first call wins
     i18n::set_language(args.language.or(saved_language).unwrap_or_default());
+    // eframe multiplies it by the size of the interface
+    let interface_size = settings.get("preferences").map_or(100, |setting| preferences::Preferences::from_setting(setting).interface_size);
+    let least_window_divisor = (interface_size as f32 / 100.0).max(1.0);
     let window = startup::MainWindow {
         icon: include_bytes!("../../../assets/wavectrl-256.png"),
         logo: title_bar::LOGO,
         size: args.size.unwrap_or([1600.0, 960.0]),
-        min_size: [960.0, 600.0],
+        // a screen of 1920 by 1080 pixels at 200 % has 540 points, less the task bar
+        min_size: [960.0, 480.0].map(|points| points / least_window_divisor),
         splash: !automated,
         automated,
     };

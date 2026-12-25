@@ -29,12 +29,12 @@ fn labels_of_the_sample_neither_overlap_nor_jump() {
     let mut traffic = Traffic::default();
     let mut former: HashMap<Subject, Vec2> = HashMap::new();
     let (mut moved, mut greatest_move, mut shown) = (0.0, 0.0_f32, 0);
-    const STEPS: u32 = 600;
+    const STEPS: u32 = 900;
     for second in 0..STEPS {
         let time_s = second as f64;
         let picture = replay.picture_at(time_s);
         let contacts = picture::flight::contacts(&picture, &plans, &board.works_at(time_s));
-        let conflicts = picture::conflict::find(&contacts);
+        let conflicts = picture::conflict::find(&contacts, &chart.airfields);
         let scene = |delta_s| Scene {
             view: &view,
             theme: &theme,

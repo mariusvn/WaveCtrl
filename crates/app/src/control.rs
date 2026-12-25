@@ -1,5 +1,6 @@
 //! Control: the working view, and what its panels and windows remember.
 
+pub mod alerts;
 pub mod controllers;
 pub mod coordination;
 pub mod draw;
@@ -9,6 +10,7 @@ pub mod playback;
 pub mod radars;
 pub mod radio;
 
+use alerts::Alerts;
 use crate::app::App;
 use crate::session::Session;
 use egui::Ui;
@@ -19,8 +21,13 @@ use radio::{PractiseRadio, Radio};
 #[derive(Default)]
 pub struct State {
     pub floating: Floating,
+    pub alerts: Alerts,
+    /// The flight under the mouse in a panel or a window: the scope shows it as if the mouse were on it, then forgets it.
+    pub hovered_in_list: Option<Subject>,
     /// None until a recording is open.
     radio: Option<Box<dyn Radio>>,
+    /// The row that one holds to speak was drawn in this frame.
+    is_talk_row_shown: bool,
 }
 
 impl State {
@@ -34,18 +41,27 @@ impl State {
         self.radio.as_ref().map(|radio| radio.calls()).unwrap_or_default()
     }
 
-    /// Lets the pilots answer to the orders given since the last frame.
+    /// Lets the pilots answer to the orders given since the last frame, and keeps the alerts. Whatever the view, at each frame.
     pub fn follow(&mut self, session: &Session) {
+        self.alerts.follow(session);
+        let was_talk_row_shown = std::mem::take(&mut self.is_talk_row_shown);
         if let Some(radio) = &mut self.radio {
             radio.follow(session.board.all());
+            // the panel was hidden while the row was held: nobody would ever release it
+            if !was_talk_row_shown && radio.is_talking() {
+                radio.hold_to_talk(false);
+            }
         }
     }
 }
 
-/// A recording was just opened.
+/// A recording was just opened, or closed: nothing of the former one stays.
 pub fn opened(app: &mut App) {
-    app.selected = None;
+    (app.selected, app.hovered) = (None, None);
+    app.traffic = scope::traffic::Traffic::default();
     app.control.floating.forget();
+    app.control.alerts = Alerts::default();
+    app.work.forget();
     app.control.radio = app.session.as_ref().map(|session| Box::new(PractiseRadio::new(&session.exercise, &app.chart, session.duration_s)) as Box<dyn Radio>);
 }
 
@@ -70,6 +86,7 @@ pub fn aircraft_text(count: usize) -> String {
 
 /// Everything between the information bar and the status bar.
 pub fn show(app: &mut App, ui: &mut Ui) {
+    app.control.hovered_in_list = None;
     crate::bars::tool_palette(app, ui);
     if !app.panels_hidden {
         ui::panels::docks(app, ui, "Control");
@@ -77,6 +94,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     crate::work::command_line(app, ui);
     // before the scope, whose labels avoid them; they are in layers above it, so they are drawn over it and take the mouse first
     floating::show(app, ui.ctx(), ui.available_rect_before_wrap());
-    let (response, click) = crate::scope_area::show(app, ui, None, |_, _| {}, crate::work::draw_tools);
+    let (response, click) = crate::scope_area::show(app, ui, None, crate::approach::draw_pattern, crate::work::draw_tools);
     crate::work::follow(app, ui, &response, click);
 }

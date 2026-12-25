@@ -31,3 +31,29 @@ winresource = "0.1"
 # already built for winit
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+# Installers: `cargo packager --release` from this folder (cargo install cargo-packager --locked), on the system they are for.
+# .msi on Windows, .app and .dmg on macOS (ad-hoc signed, not notarised: the first launch needs System Settings → Privacy &
+# Security → Open Anyway), .deb and .AppImage on Linux.
+[package.metadata.packager]
+product-name = "WaveCtrl"
+identifier = "io.github.wavectrl"
+category = "Game"
+description = "Air traffic control for DCS and other simulators"
+homepage = "https://github.com/mariusvn/WaveCtrl"
+# the maintainer of the .deb
+authors = ["mariusvn"]
+before-packaging-command = "cargo build --release -p wavectrl"
+out-dir = "../../target/packages"
+binaries = [{ path = "wavectrl", main = true }]
+# the licence of the font of the labels goes with it
+resources = ["../../LICENSE", { src = "../scope/assets/fonts/OFL.txt", target = "OFL.txt" }]
+icons = ["../../assets/wavectrl.ico", "../../assets/wavectrl-32.png", "../../assets/wavectrl-128.png", "../../assets/wavectrl-256.png"]
+
+# "-" is an ad-hoc signature. Without one, macOS calls a downloaded program "damaged" and never opens it.
+[package.metadata.packager.macos]
+signing-identity = "-"
+
+# libraries opened at run time, not linked: the window (Wayland or X11), the keyboard, the graphics card (Vulkan, else EGL)
+[package.metadata.packager.deb]
+depends = ["libwayland-client0", "libxkbcommon0", "libxkbcommon-x11-0", "libx11-6", "libxcursor1", "libxrandr2", "libxi6", "libvulkan1 | libegl1"]

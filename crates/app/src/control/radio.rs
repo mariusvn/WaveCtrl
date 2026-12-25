@@ -190,6 +190,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         is_anyone_heard |= channel_row(ui, radio, channel, session.time_s(), is_moving);
     }
     talk_row(ui, radio);
+    app.control.is_talk_row_shown = true;
     if is_anyone_heard && (is_moving || radio.is_talking()) {
         ui.ctx().request_repaint_after(Duration::from_millis(100));
     }
@@ -213,9 +214,11 @@ fn channel_row(ui: &mut Ui, radio: &mut dyn Radio, index: usize, time_s: f64, is
     draw::underline(ui, rect);
     let frequency_color = if channel.is_listening { draw::BRIGHT } else { theme::WEAK };
     let frequency_rect = draw::put(ui, egui::pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, draw::figures(ui, &channel.frequency, theme::semibold(14.0), frequency_color));
+    // Cmd on macOS
+    let tooltip = tr!("Speak on this channel; with {key}, on several at once", key = ui.ctx().format_modifiers(egui::Modifiers::COMMAND));
     let switches = [
         draw::Segment { text: tr!("RX"), is_on: channel.is_listening, fill_on: theme::SEL_BG, tooltip: tr!("Listen to this channel") },
-        draw::Segment { text: tr!("TX"), is_on: channel.is_speaking, fill_on: draw::PRIMARY, tooltip: tr!("Speak on this channel; with Ctrl, on several at once") },
+        draw::Segment { text: tr!("TX"), is_on: channel.is_speaking, fill_on: draw::PRIMARY, tooltip: &tooltip },
     ];
     let (switches_rect, clicked) = draw::segments(ui, egui::pos2(rect.right() - 8.0, rect.center().y), ui.id().with(("radio", index)), &switches);
     let mut text_right = switches_rect.left() - 8.0;

@@ -328,8 +328,9 @@ fn show_label(app: &mut App, kind: LabelKind, size: LabelSize) {
 pub fn show(app: &mut App, ui: &mut Ui) {
     open_library(app);
     app.labels.sample.follow(app.labels.kind, app.session.as_ref(), app.selected.as_ref());
-    let is_typing = ui.ctx().egui_wants_keyboard_input();
-    let has_dialog = app.labels.copy_dialog.is_some() || app.labels.deleted.is_some();
+    let is_typing = ui.ctx().text_edit_focused();
+    // any of them, those of the whole window included
+    let has_dialog = ui.ctx().memory(|memory| memory.top_modal_layer().is_some());
     if !is_typing && !has_dialog && !egui::Popup::is_any_open(ui.ctx()) {
         keyboard(app, ui);
     }

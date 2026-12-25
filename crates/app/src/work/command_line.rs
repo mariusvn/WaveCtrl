@@ -5,13 +5,15 @@ use super::speech;
 use crate::app::App;
 use egui::{Color32, FontId, Key, Ui};
 use i18n::tr;
-use picture::{Chart, Contact, ControlState, Order, Subject};
+use picture::{Approach, BreakSide, Chart, Contact, ControlState, Order, Subject};
 use ui::theme;
 
 #[derive(Default)]
 pub struct CommandLine {
     pub text: String,
     pub asks_focus: bool,
+    /// In this frame.
+    pub has_focus: bool,
     /// Those sent before, for the up arrow.
     sent: Vec<String>,
     /// How many steps back in `sent`.
@@ -25,12 +27,15 @@ pub struct Understood {
     pub orders: Vec<Order>,
 }
 
+/// Orders that could be taken for the beginning of a callsign.
+const LONG_ORDERS: [&str; 3] = ["BL", "BR", "SI"];
+
 /// The flight that `word` names: all of it, else the only one that begins with it.
 fn find<'a>(word: &str, contacts: &'a [Contact]) -> Option<&'a Contact> {
     let is = |contact: &&Contact| contact.name().eq_ignore_ascii_case(word);
     let begins = |contact: &&Contact| contact.name().get(..word.len()).is_some_and(|start| start.eq_ignore_ascii_case(word));
     contacts.iter().find(is).or_else(|| {
-        let mut fitting = contacts.iter().filter(begins).filter(|_| word.len() >= 2);
+        let mut fitting = contacts.iter().filter(begins).filter(|_| word.len() >= 2 && !LONG_ORDERS.iter().any(|order| order.eq_ignore_ascii_case(word)));
         fitting.next().filter(|_| fitting.next().is_none())
     })
 }
@@ -44,9 +49,14 @@ fn order<'a>(word: &str, rest: &mut impl Iterator<Item = &'a str>, contact: &Con
     match upper.as_str() {
         "A" => return Ok(Order::Assume),
         "R" => return Ok(Order::Release),
-        "HOSTILE" | "FRIEND" | "UNKNOWN" if !is_echo => return Err(tr!("{name} is identified by its transponder", name = contact.name())),
+        "SI" | "BL" | "BR" if is_echo => return Err(tr!("{name} has no flight plan", name = contact.name())),
+        "SI" => return Ok(Order::Approach(Approach::Straight)),
+        "BL" => return Ok(Order::Approach(Approach::Break(BreakSide::Left))),
+        "BR" => return Ok(Order::Approach(Approach::Break(BreakSide::Right))),
+        "HOSTILE" | "FRIEND" | "NEUTRAL" | "UNKNOWN" if !is_echo => return Err(tr!("{name} is identified by its transponder", name = contact.name())),
         "HOSTILE" => return Ok(Order::DeclareHostile),
         "FRIEND" => return Ok(Order::DeclareFriend),
+        "NEUTRAL" => return Ok(Order::DeclareNeutral),
         "UNKNOWN" => return Ok(Order::DeclareUnknown),
         "H" => return Ok(Order::Heading(None)),
         "S" => return Ok(Order::Speed(None)),
@@ -112,7 +122,8 @@ fn contents(app: &mut App, ui: &mut Ui) {
     if std::mem::take(&mut line.asks_focus) {
         field.request_focus();
     }
-    if field.has_focus() {
+    line.has_focus = field.has_focus();
+    if line.has_focus {
         let (up, down) = ui.input(|input| (input.key_pressed(Key::ArrowUp), input.key_pressed(Key::ArrowDown)));
         if up || down {
             line.recalled = if up { (line.recalled + 1).min(line.sent.len()) } else { line.recalled.saturating_sub(1) };
@@ -128,7 +139,7 @@ fn contents(app: &mut App, ui: &mut Ui) {
     match &understood {
         Ok(understood) if understood.orders.is_empty() => {
             let state = session.contact(&understood.subject).map_or(ControlState::NotConcerned, |contact| contact.work.state);
-            let hint = if state == ControlState::Assumed { tr!("C level, H heading, S speed, D point, T transfer") } else { tr!("A to assume it") };
+            let hint = if state == ControlState::Assumed { tr!("C level, H heading, S speed, D point, SI straight in, BL or BR break, T transfer") } else { tr!("A to assume it") };
             ui.label(egui::RichText::new(hint).color(theme::WEAK));
         }
         Ok(understood) => {
@@ -185,13 +196,17 @@ mod tests {
         assert_eq!(read("enf h070 s250 d vekta", None), Ok(("ENFLD11".into(), vec![Order::Heading(Some(70)), Order::Speed(Some(250)), Order::Direct("VEKTA".into())])));
         assert_eq!(read("T", Some("HAWG41")), Ok(("HAWG41".into(), vec![Order::Transfer("KC".into())])));
         assert_eq!(read("P4033 hostile", None), Ok(("P4033".into(), vec![Order::DeclareHostile])));
+        assert_eq!(read("HAWG41 bl", None), Ok(("HAWG41".into(), vec![Order::Approach(Approach::Break(BreakSide::Left))])));
+        // no flight is called so, even if one began with these letters
+        assert_eq!(read("SI", Some("HAWG41")), read("HAWG41 SI", None));
+        assert_eq!(read("HAWG41 SI", None), Ok(("HAWG41".into(), vec![Order::Approach(Approach::Straight)])));
         assert_eq!(read("HAWG41", None), Ok(("HAWG41".into(), vec![])));
     }
 
     #[test]
     fn refuses_what_it_does_not_understand() {
         // two flights begin with an H; no such point; no such level; a plan already says who it is
-        for wrong in ["H C160", "ENFLD11 D NOWHERE", "ENFLD11 C9000", "ENFLD11 HOSTILE", "ENFLD11 é", "C160"] {
+        for wrong in ["H C160", "ENFLD11 D NOWHERE", "ENFLD11 C9000", "ENFLD11 HOSTILE", "P4033 BR", "ENFLD11 é", "C160"] {
             assert!(read(wrong, None).is_err(), "{wrong}");
         }
     }

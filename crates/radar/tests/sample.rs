@@ -1,8 +1,9 @@
 //! The model and the tracker on samples/senaki.acmi, whose moment at 300 s is that of the mock-ups.
 
-use picture::chart::AirfieldRadar;
+use picture::chart::{Airfield, AirfieldRadar, Runway};
 use picture::geometry::{METRES_PER_NM, distance_m};
-use picture::{Picture, RadarState, Track};
+use picture::pattern::{self, Leg};
+use picture::{BreakSide, Picture, RadarState, Track};
 use radar::{Hidden, Reason, Replay, lowest_visible, stations};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -113,7 +114,7 @@ fn the_picture_of_the_mock_ups() {
     let mut replay = replay_of(sample());
     let picture = replay.picture_at(300.0);
     for object in &replay.world().recording.objects {
-        let Some(code) = object.squawk else { continue };
+        let Some(code) = object.squawk_at(300.0) else { continue };
         let track = track_near(&picture, &object.state_at(300.0).unwrap()).unwrap_or_else(|| panic!("{} is not seen", object.pilot));
         assert_eq!((track.code, track.is_friend, track.has_velocity, track.coasting_s), (Some(code), true, true, None), "{}", object.pilot);
         let altitude_ft = object.state_at(300.0).unwrap().altitude_m / 0.3048;
@@ -147,7 +148,7 @@ fn the_picture_of_the_mock_ups() {
 #[test]
 fn no_track_without_an_aircraft() {
     let mut replay = replay_of(sample());
-    for minute in 1..=10 {
+    for minute in 1..=15 {
         let time_s = minute as f64 * 60.0;
         let picture = replay.picture_at(time_s);
         let objects = replay.world().recording.objects.iter().filter(|object| object.is_aircraft());
@@ -163,6 +164,32 @@ fn no_track_without_an_aircraft() {
     }
 }
 
+/// COLT21 comes to Kobuleti by the overhead after 520 s, and lands at 755 s: one track, and each leg of the pattern once.
+#[test]
+fn the_break_of_the_sample_is_followed_leg_by_leg() {
+    let runway = Runway { name: "07".into(), true_heading_deg: 69.0, length_ft: 7870.0, glide_path_deg: 3.0, decision_altitude_ft: 245.0 };
+    let position = [-8.3, -18.6].map(|nm| nm * METRES_PER_NM);
+    let kobuleti = Airfield { name: "Kobuleti".into(), code: "KBL".into(), position, elevation_ft: 45.0, runway, pattern: Default::default() };
+    let mut replay = replay_of(sample());
+    let number = track_with_code(&replay.picture_at(300.0), 4256).number;
+    let (mut before, mut legs) = (None, Vec::new());
+    for second in 520..=750 {
+        let picture = replay.picture_at(second as f64);
+        let track = track_with_code(&picture, 4256);
+        assert_eq!((track.number, track.coasting_s), (number, None), "at {second} s");
+        let state = truth(replay.world(), "Colt 2-1", second as f64);
+        assert!(distance_m(track.position, state.position) < 900.0, "at {second} s: {track:?}");
+        before = pattern::place(&kobuleti, track, Some(BreakSide::Left), before);
+        legs.extend(before.map(|place| place.leg));
+    }
+    legs.dedup();
+    assert_eq!(legs, [Leg::Inbound, Leg::Initial, Leg::Break, Leg::Downwind, Leg::Base, Leg::Final]);
+}
+
+fn track_with_code(picture: &Picture, code: u16) -> &Track {
+    picture.tracks.iter().find(|track| track.code == Some(code)).unwrap()
+}
+
 /// Everything about each aircraft that no radar gives is changed, the order of the recording included.
 fn disguised(mut world: World) -> World {
     let carriers = ["E-3A", "55G6 EWR"];
@@ -170,7 +197,7 @@ fn disguised(mut world: World) -> World {
         object.id = ObjectId(0x9000 - object.id.0);
         object.pilot = format!("nobody {}", object.id.0);
         object.group = String::new();
-        if object.squawk.is_none() {
+        if object.squawks.is_empty() {
             object.side = Some(Side::Neutral);
         }
         // types of the same echo
@@ -189,7 +216,7 @@ fn disguised(mut world: World) -> World {
 #[test]
 fn nothing_leaks_from_the_truth() {
     let (mut replay, mut in_disguise) = (replay_of(sample()), replay_of(disguised(sample())));
-    for time_s in (0..=600).step_by(20) {
+    for time_s in (0..=900).step_by(20) {
         assert_eq!(replay.picture_at(time_s as f64), in_disguise.picture_at(time_s as f64), "at {time_s} s");
     }
 }
@@ -200,8 +227,8 @@ fn a_jump_gives_the_picture_that_playing_gives() {
     let mut jumped = replay_of(sample());
     let mut prepared = replay_of(sample());
     while !prepared.prepare(Duration::from_millis(1)) {}
-    let moments_s = [42.2, 119.9, 300.0, 301.3, 599.0];
-    let pictures: Vec<_> = (0..=6000)
+    let moments_s = [42.2, 119.9, 300.0, 301.3, 899.0];
+    let pictures: Vec<_> = (0..=9000)
         .map(|tenth| tenth as f64 / 10.0)
         .filter_map(|time_s| {
             let picture = played.picture_at(time_s);

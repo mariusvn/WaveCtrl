@@ -2,7 +2,7 @@
 //! (`docs/mockups/source/Main.html`).
 
 use crate::canvas::{Canvas, text_width};
-use crate::theme::Theme;
+use crate::theme::{Theme, at_brightness};
 use crate::view::View;
 use egui::{Color32, Pos2, Rect, Stroke, vec2};
 use picture::Flat;
@@ -10,6 +10,7 @@ use picture::chart::{Airfield, Chart, MinimumArea, Point, Sector};
 use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM, offset};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::ops::RangeInclusive;
 
 /// What the controller chose to see.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -23,11 +24,69 @@ pub struct Layers {
     pub points: bool,
     pub history: bool,
     pub vectors: bool,
+    pub brightness: Brightness,
+    /// Speed vectors show where an aircraft will be then.
+    pub vector_length_s: u16,
+    /// Former positions of an aircraft, `picture::HISTORY_LENGTH` at most.
+    pub history_dots: u8,
 }
 
 impl Default for Layers {
     fn default() -> Layers {
-        Layers { relief: true, rings: true, sectors: true, points: true, history: true, vectors: true }
+        let brightness = Brightness::default();
+        Layers { relief: true, rings: true, sectors: true, points: true, history: true, vectors: true, brightness, vector_length_s: 60, history_dots: picture::HISTORY_LENGTH as u8 }
+    }
+}
+
+impl Layers {
+    /// With every number within its limits: a settings file can hold anything.
+    pub fn within_limits(mut self) -> Layers {
+        let Brightness { relief, rings, sectors, points, history, vectors } = &mut self.brightness;
+        for percent in [relief, rings, sectors, points, history, vectors] {
+            *percent = (*percent).clamp(*BRIGHTNESS_PERCENT.start(), *BRIGHTNESS_PERCENT.end());
+        }
+        self.vector_length_s = self.vector_length_s.clamp(30, 300);
+        self.history_dots = self.history_dots.min(picture::HISTORY_LENGTH as u8);
+        self
+    }
+}
+
+pub const BRIGHTNESS_PERCENT: RangeInclusive<u8> = 20..=150;
+
+/// Of each layer, in percent of what the theme has.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Brightness {
+    /// Drawn by `render::paint`, from the colours that `Theme::with_relief_at` gives.
+    pub relief: u8,
+    pub rings: u8,
+    pub sectors: u8,
+    pub points: u8,
+    pub history: u8,
+    pub vectors: u8,
+}
+
+impl Default for Brightness {
+    fn default() -> Brightness {
+        Brightness { relief: 100, rings: 100, sectors: 100, points: 100, history: 100, vectors: 100 }
+    }
+}
+
+/// The theme with the colours that only one layer uses at the brightness of that layer. Points share theirs with the airfields, which are
+/// always there: `draw` sees to it.
+fn lit(theme: &Theme, brightness: &Brightness) -> Theme {
+    let of_rings = |color| at_brightness(color, brightness.rings);
+    let of_sectors = |color| at_brightness(color, brightness.sectors);
+    Theme {
+        rings: of_rings(theme.rings),
+        ring_text: of_rings(theme.ring_text),
+        own_sector: of_sectors(theme.own_sector),
+        sector_line: of_sectors(theme.sector_line),
+        area_line: of_sectors(theme.area_line),
+        area_text: of_sectors(theme.area_text),
+        sector_name: of_sectors(theme.sector_name),
+        airway: at_brightness(theme.airway, brightness.points),
+        ..theme.clone()
     }
 }
 
@@ -60,6 +119,7 @@ impl MapShapes {
 
 /// `shapes` was made from the same `chart`. `own_sector`: the code of the sector the controller holds.
 pub fn draw(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart, shapes: &MapShapes, layers: &Layers, own_sector: &str) {
+    let theme = &lit(theme, &layers.brightness);
     fill(canvas, view, &shapes.sea, theme.sea);
     if layers.sectors {
         for (sector, shape) in chart.sectors.iter().zip(&shapes.sectors) {
@@ -85,7 +145,7 @@ pub fn draw(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart, shap
         neighbour_names(canvas, view, theme, chart, shapes, own_sector);
     }
     if layers.points {
-        points(canvas, view, theme, chart);
+        points(canvas, view, at_brightness(theme.map_text, layers.brightness.points), chart);
     }
 }
 
@@ -319,22 +379,22 @@ fn point_name<'a>(view: &View, point: &'a Point) -> Option<Name<'a>> {
     is_drawn.then(|| Name::new(centre + vec2(9.0, 3.0), point.name.as_str(), 11.0))
 }
 
-fn points(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart) {
+fn points(canvas: &mut Canvas, view: &View, color: Color32, chart: &Chart) {
     for point in &chart.points {
         let centre = view.to_screen(point.position);
         if !view.is_visible(centre, 60.0) {
             continue;
         }
-        canvas.polyline(&point_triangle(centre), 1.0, theme.map_text);
+        canvas.polyline(&point_triangle(centre), 1.0, color);
         if let Some(name) = point_name(view, point) {
-            name.draw(canvas, theme.map_text);
+            name.draw(canvas, color);
         }
     }
     for &beacon in &chart.beacons {
         let centre = view.to_screen(beacon);
         if view.is_visible(centre, 10.0) {
-            canvas.ring(centre, 6.0, 1.0, theme.map_text);
-            canvas.ring(centre, 1.5, 1.0, theme.map_text);
+            canvas.ring(centre, 6.0, 1.0, color);
+            canvas.ring(centre, 1.5, 1.0, color);
         }
     }
 }
@@ -436,7 +496,7 @@ mod tests {
         let nautical = |east: f64, north: f64| [east * METRES_PER_NM, north * METRES_PER_NM];
         let runway = Runway { name: "09".into(), true_heading_deg: 94.0, length_ft: 7860.0, glide_path_deg: 3.0, decision_altitude_ft: 243.0 };
         let chart = Chart {
-            airfields: vec![Airfield { name: "Senaki".into(), code: "SNK".into(), position: [0.0, 0.0], elevation_ft: 43.0, runway }],
+            airfields: vec![Airfield { name: "Senaki".into(), code: "SNK".into(), position: [0.0, 0.0], elevation_ft: 43.0, runway, pattern: Default::default() }],
             points: vec![Point { name: "LANOR".into(), position: nautical(-48.86, -8.52) }, Point { name: "OSTIR".into(), position: nautical(-14.66, 3.48) }],
             airways: vec![("LANOR".into(), "OSTIR".into()), ("LANOR".into(), "NOWHERE".into())],
             sectors: vec![Sector { name: "Kutaisi Centre".into(), code: "KC".into(), frequency: "134.000".into(), limits: Vec::new(), name_position: nautical(53.0, 8.0) }],
@@ -482,10 +542,30 @@ mod tests {
         let mut bare = Canvas::default();
         draw(&mut bare, &view, &theme, &chart, &shapes, &layers, "SA");
         assert!(bare.instances.len() < canvas.instances.len() / 2);
+
+        // the brightness of a layer changes its colours alone
+        let dim_points = Layers { brightness: Brightness { points: 20, ..Brightness::default() }, ..Layers::default() };
+        let mut dim = Canvas::default();
+        draw(&mut dim, &view, &theme, &chart, &shapes, &dim_points, "SA");
+        let count = |canvas: &Canvas, color: Color32| canvas.instances.iter().filter(|instance| instance.color == color.to_array()).count();
+        assert_eq!(dim.instances.len(), canvas.instances.len());
+        let [letters_before, letters_after] = [&canvas, &dim].map(|canvas| count(canvas, theme.map_text));
+        assert!(letters_after > 0 && letters_after < letters_before, "the name of the airfield stays as it was: {letters_after} of {letters_before}");
+        assert_eq!(count(&dim, theme.airway), 0);
+        assert_eq!(count(&dim, theme.rings), count(&canvas, theme.rings));
+
         // far away from everything, nothing but rings is sent
         view.centre = nautical(900.0, 900.0);
         let mut far = Canvas::default();
         draw(&mut far, &view, &theme, &chart, &shapes, &layers, "SA");
         assert!(far.instances.is_empty());
+    }
+
+    #[test]
+    fn layers_of_a_former_or_damaged_settings_file_are_usable() {
+        let damaged = Layers { brightness: Brightness { rings: 0, points: 255, ..Brightness::default() }, vector_length_s: 60_000, history_dots: 99, ..Layers::default() }.within_limits();
+        assert_eq!((damaged.brightness.rings, damaged.brightness.points), (20, 150));
+        assert_eq!((damaged.vector_length_s, damaged.history_dots), (300, picture::HISTORY_LENGTH as u8));
+        assert_eq!(Layers::default().within_limits(), Layers::default());
     }
 }

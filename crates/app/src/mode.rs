@@ -54,7 +54,7 @@ impl Mode {
             (Mode::Coverage, LineOfSight) => Some((Dock::Bottom, 221.0)),
             (Mode::Approach, SayNow) => in_column(230.0),
             (Mode::Approach, Sequence) => in_column(180.0),
-            (Mode::Approach, ApproachSettings) => in_column(240.0),
+            (Mode::Approach, ApproachSettings) => in_column(270.0),
             (Mode::Approach, BrokenOff) => in_column(100.0),
             (Mode::Approach, Spacing) => Some((Dock::Bottom, 193.0)),
             (Mode::Debrief, Unseen) => in_column(170.0),
@@ -64,6 +64,11 @@ impl Mode {
             (Mode::Debrief, Timeline) => Some((Dock::Bottom, 172.0)),
             _ => None,
         }
+    }
+
+    /// Whether this panel is one of its own.
+    pub fn has_panel(self, panel: Panel) -> bool {
+        self.place(panel).is_some()
     }
 
     pub fn panels(self) -> Panels {

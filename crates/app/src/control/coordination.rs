@@ -31,8 +31,15 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     }
     let mut answer = None;
     let mut selected = None;
+    let mut hovered = None;
     for (subject, ask) in asks {
         let (rect, _) = draw::row(ui, HEIGHT, Sense::hover());
+        if ui.rect_contains_pointer(rect) {
+            hovered = Some(subject.clone());
+        }
+        if app.hovered.as_ref() == Some(subject) {
+            ui.painter().rect_filled(rect, 0.0, theme::HOVER);
+        }
         draw::underline(ui, rect);
         let plan = session.plans.iter().find(|plan| matches!(subject, Subject::Callsign(callsign) if *callsign == plan.callsign));
         let contact = super::find_contact(&session.contacts, subject);
@@ -88,6 +95,9 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         for order in orders {
             crate::work::give(app, &subject, order);
         }
+    }
+    if hovered.is_some() {
+        app.control.hovered_in_list = hovered;
     }
     if selected.is_some() {
         app.selected = selected;

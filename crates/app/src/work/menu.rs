@@ -3,7 +3,8 @@
 use crate::app::App;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Ui, Vec2};
 use i18n::tr;
-use picture::{Contact, Order, Subject, conflict, geometry};
+use picture::conflict::{LevelProbe, Near};
+use picture::{Contact, Order, Subject, geometry};
 use ui::theme;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -21,7 +22,17 @@ pub enum MenuKind {
 pub struct Menu {
     pub subject: Subject,
     pub kind: MenuKind,
+    /// The click that opened it.
     pub at: Pos2,
+    /// What it must not cover: the label as it was then, for a label changes size with the mouse.
+    beside: Rect,
+}
+
+impl Menu {
+    pub fn new(app: &App, subject: Subject, kind: MenuKind, at: Pos2) -> Menu {
+        let label = app.traffic.label_rect(&subject).filter(|label| label.expand(4.0).contains(at));
+        Menu { subject, kind, at, beside: label.unwrap_or(Rect::from_min_size(at, Vec2::ZERO)) }
+    }
 }
 
 const WIDTH: f32 = 236.0;
@@ -36,12 +47,19 @@ struct Row {
     note: String,
     note_color: Color32,
     is_current: bool,
-    order: Order,
+    choice: Choice,
+}
+
+#[derive(Clone)]
+enum Choice {
+    Order(Order),
+    /// The dialog that says who an echo is.
+    Identify,
 }
 
 impl Row {
     fn plain(value: String, order: Order) -> Row {
-        Row { value, note: String::new(), note_color: theme::WEAK, is_current: false, order }
+        Row { value, note: String::new(), note_color: theme::WEAK, is_current: false, choice: Choice::Order(order) }
     }
 
     fn noted(self, note: impl Into<String>, note_color: Color32) -> Row {
@@ -65,34 +83,45 @@ fn title(kind: MenuKind) -> &'static str {
 }
 
 fn level_rows(contact: &Contact, contacts: &[Contact], is_exit: bool) -> Vec<Row> {
-    let level_now = contact.track.flight_level().unwrap_or(100).clamp(0, 600) as u16;
-    let current = if is_exit { contact.exit_level() } else { contact.work.cleared_level }.unwrap_or(level_now / 10 * 10);
-    let centre = current / 10;
+    // around the middle of the list when nobody ever gave it a level
+    const USUAL_LEVEL: u16 = 100;
+    let measured = contact.track.flight_level().filter(|_| contact.track.coasting_s.is_none()).map(|level| level.clamp(0, 600) as u16 / 10 * 10);
+    let current = if is_exit { contact.exit_level() } else { contact.work.cleared_level }.or(measured);
+    let centre = current.unwrap_or(USUAL_LEVEL) / 10;
     let levels = (centre.saturating_sub(10).max(1)..=(centre + 10).min(60)).rev().map(|tens| tens * 10);
+    let probe = LevelProbe::new(contact, contacts);
     let row = |level: u16| {
-        let row = Row::plain(format!("{level:03}"), if is_exit { Order::ExitLevel(level) } else { Order::Level(level) }).current(level == current);
+        let is_current = current == Some(level);
+        let row = Row::plain(format!("{level:03}"), if is_exit { Order::ExitLevel(level) } else { Order::Level(level) }).current(is_current);
         if is_exit {
-            return if level == current { row.noted(tr!("Now"), theme::WEAK) } else { row };
+            return if is_current { row.noted(tr!("Now"), theme::WEAK) } else { row };
         }
-        match conflict::closest_if_cleared(contact, level, contacts).filter(|closest| closest.1 < conflict::MINIMUM_NM) {
-            Some((other, distance_nm)) if distance_nm < TOO_CLOSE_NM => row.noted(tr!("Conflict with {name}", name = other.name()), theme::ERROR),
-            Some((other, distance_nm)) => row.noted(tr!("{distance} NM from {name}", distance = i18n::format_decimal(distance_nm, 1), name = other.name()), theme::WARN),
-            None if level == current => row.noted(tr!("Now"), theme::WEAK),
-            None if contact.exit_level() == Some(level) => row.noted(tr!("Exit level"), theme::WEAK),
-            None => row.noted(tr!("Free"), FREE),
+        match probe.at(level) {
+            Near::Flight(other, distance_nm) if distance_nm < TOO_CLOSE_NM => row.noted(tr!("Conflict with {name}", name = other.name()), theme::ERROR),
+            Near::Flight(other, distance_nm) => row.noted(tr!("{distance} NM from {name}", distance = i18n::format_decimal(distance_nm, 1), name = other.name()), theme::WARN),
+            Near::UnknownLevel(other, _) => row.noted(tr!("{name}, level unknown", name = other.name()), theme::WARN),
+            Near::NotKnown | Near::Nobody if is_current => row.noted(tr!("Now"), theme::WEAK),
+            Near::NotKnown | Near::Nobody if contact.exit_level() == Some(level) => row.noted(tr!("Exit level"), theme::WEAK),
+            Near::Nobody => row.noted(tr!("Free"), FREE),
+            Near::NotKnown => row,
         }
     };
     levels.map(row).collect()
 }
 
 fn heading_rows(contact: &Contact, variation_deg: f64) -> Vec<Row> {
-    let course = contact.track.course_deg() - variation_deg;
-    let current = contact.work.heading.unwrap_or(((course / 10.0).round() as i32 * 10).rem_euclid(360) as u16);
+    let measured = contact.track.has_velocity.then(|| (((contact.track.course_deg() - variation_deg) / 10.0).round() as i32 * 10).rem_euclid(360) as u16);
     let own = Row::plain(tr!("Own navigation").into(), Order::Heading(None)).current(contact.work.heading.is_none());
+    let plain = |heading: i32| {
+        let heading = (heading - 1).rem_euclid(360) as u16 + 1;
+        Row::plain(format!("{heading:03}"), Order::Heading(Some(heading)))
+    };
+    let Some(current) = contact.work.heading.or(measured) else {
+        // no radar has given its course yet: there is no left nor right
+        return std::iter::once(own).chain((1..=36).map(|tens| plain(tens * 10))).collect();
+    };
     let turns = (-9..=9).map(|tens: i32| {
-        let heading = (current as i32 + tens * 10).rem_euclid(360) as u16;
-        let heading = if heading == 0 { 360 } else { heading };
-        let row = Row::plain(format!("{heading:03}"), Order::Heading(Some(heading))).current(tens == 0 && contact.work.heading.is_some());
+        let row = plain(i32::from(current) + tens * 10).current(tens == 0 && contact.work.heading.is_some());
         match tens {
             0 => row.noted(tr!("Now"), theme::WEAK),
             ..0 => row.noted(tr!("Left {degrees}°", degrees = -tens * 10), theme::WEAK),
@@ -104,10 +133,10 @@ fn heading_rows(contact: &Contact, variation_deg: f64) -> Vec<Row> {
 
 fn speed_rows(contact: &Contact) -> Vec<Row> {
     let free = Row::plain(tr!("Free speed").into(), Order::Speed(None)).current(contact.work.speed.is_none());
-    let now = (contact.track.speed_kt() / 20.0).round() as u16 * 20;
+    let now = contact.track.has_velocity.then(|| (contact.track.speed_kt() / 20.0).round() as u16 * 20);
     let speeds = (6..=26).rev().map(|step| step * 20).map(|speed: u16| {
         let row = Row::plain(format!("{speed}"), Order::Speed(Some(speed))).current(contact.work.speed == Some(speed));
-        if speed == now { row.noted(tr!("Speed over the ground now"), theme::WEAK) } else { row }
+        if Some(speed) == now { row.noted(tr!("Speed over the ground now"), theme::WEAK) } else { row }
     });
     std::iter::once(free).chain(speeds).collect()
 }
@@ -129,9 +158,11 @@ fn direct_rows(contact: &Contact, chart: &picture::Chart) -> Vec<Row> {
 fn identity_rows(contact: &Contact) -> Vec<Row> {
     let is_hostile = contact.work.state == picture::ControlState::Hostile;
     vec![
-        Row::plain(tr!("Unknown").into(), Order::DeclareUnknown).current(!is_hostile && !contact.work.is_declared_friend),
+        Row::plain(tr!("Unknown").into(), Order::DeclareUnknown).current(!(is_hostile || contact.work.is_declared_friend || contact.work.is_declared_neutral)),
         Row::plain(tr!("Friend").into(), Order::DeclareFriend).current(contact.work.is_declared_friend),
+        Row::plain(tr!("Neutral").into(), Order::DeclareNeutral).current(contact.work.is_declared_neutral),
         Row::plain(tr!("Hostile").into(), Order::DeclareHostile).current(is_hostile),
+        Row { value: tr!("Identify…").into(), note: tr!("Name, note, flight plan").into(), note_color: theme::WEAK, is_current: false, choice: Choice::Identify },
     ]
 }
 
@@ -153,8 +184,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let height = ROW_HEIGHT * (rows.len() as f32).min(VISIBLE_ROWS) + ROW_HEIGHT + 2.0;
     // beside the label, or it could not be read; never outside the window
     let window = ctx.content_rect();
-    let label = app.traffic.label_rect(&menu.subject).filter(|label| label.expand(4.0).contains(menu.at)).unwrap_or(Rect::from_min_size(menu.at, Vec2::ZERO));
-    let left = if label.left() - 6.0 - WIDTH > window.left() + 40.0 { label.left() - 6.0 - WIDTH } else { label.right() + 6.0 };
+    let left = if menu.beside.left() - 6.0 - WIDTH > window.left() + 40.0 { menu.beside.left() - 6.0 - WIDTH } else { menu.beside.right() + 6.0 };
     let top = (menu.at.y - height / 2.0).clamp(window.top() + 80.0, (window.bottom() - 60.0 - height).max(window.top() + 80.0));
     let mut chosen = None;
     let area = egui::Area::new(egui::Id::new("clearance-menu")).order(egui::Order::Foreground).fixed_pos(egui::pos2(left, top)).show(ctx, |ui| {
@@ -164,7 +194,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             header(ui, title(menu.kind), &name);
             // opens at the current value
-            let current = rows.iter().position(|row| row.is_current).unwrap_or(0) as f32;
+            let middle = if menu.kind == MenuKind::Level { rows.len() / 2 } else { 0 };
+            let current = rows.iter().position(|row| row.is_current).unwrap_or(middle) as f32;
             let first_offset = ((current - (VISIBLE_ROWS / 2.0).floor()) * ROW_HEIGHT).max(0.0);
             let is_new = ctx.data_mut(|data| data.get_temp::<Pos2>(egui::Id::new("clearance-menu-at")).replace_if_new(data, menu.at));
             let mut list = egui::ScrollArea::vertical().id_salt(("clearance", menu.kind as u8)).max_height(ROW_HEIGHT * VISIBLE_ROWS);
@@ -174,14 +205,19 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             list.show(ui, |ui| {
                 for row in &rows {
                     if show_row(ui, row) {
-                        chosen = Some(row.order.clone());
+                        chosen = Some(row.choice.clone());
                     }
                 }
             });
         });
     });
-    if let Some(order) = chosen {
-        super::give(app, &menu.subject, order);
+    if let Some(choice) = chosen {
+        match choice {
+            Choice::Order(order) => super::give(app, &menu.subject, order),
+            Choice::Identify => super::identify::open(app, &menu.subject),
+        }
+        // the scope and the dialogs are drawn already
+        ctx.request_repaint();
         close(app, ctx);
     } else if area.response.clicked_elsewhere() && ctx.input(|input| input.pointer.any_click()) && ctx.input(|input| input.pointer.interact_pos()) != Some(menu.at) {
         close(app, ctx);

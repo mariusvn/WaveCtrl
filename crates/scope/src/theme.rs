@@ -16,6 +16,17 @@ pub enum ThemeName {
     American,
 }
 
+/// Which colours the eye of the controller tells apart. The colours of the traffic change with it, those of the map do not.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ColourVision {
+    #[default]
+    Usual,
+    /// Protanopia and deuteranopia: red and green look the same.
+    RedGreen,
+    /// Tritanopia: blue and green, yellow and pink look the same.
+    BlueYellow,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Theme {
     pub name: ThemeName,
@@ -178,6 +189,38 @@ impl Theme {
         }
     }
 
+    /// The same theme with colours of traffic that this eye tells apart. They were searched for the greatest distance between any two of
+    /// them as this eye sees them, in the family of colours each one has in the usual themes: caution stays yellow, conflicts stay red.
+    pub fn for_vision(self, vision: ColourVision) -> Theme {
+        // not concerned, announced, assumed, concerned, hostile, negotiation, conflict, caution
+        let colours = match (vision, self.name) {
+            (ColourVision::Usual, _) => return self,
+            (ColourVision::RedGreen, ThemeName::Night) => [0x829395, 0xa4cccf, 0xf4f7f8, 0x92a3fa, 0xffa257, 0x985cfe, 0xf5391c, 0xfff14a],
+            (ColourVision::RedGreen, ThemeName::Eurocontrol) => [0xe0e6d0, 0x8bcaca, 0xffffff, 0x87bfff, 0xfcb446, 0xdcd5ff, 0xfca493, 0xf9e50a],
+            (ColourVision::RedGreen, ThemeName::American) => [0x2f9e60, 0x9fd8f5, 0xffffff, 0x92a3fa, 0xffa257, 0x985cfe, 0xff3a20, 0xfff14a],
+            (ColourVision::BlueYellow, ThemeName::Night) => [0x91908f, 0x45bdaa, 0xf4f7f8, 0x7ff3c3, 0xf89d48, 0xd615f8, 0xff1c12, 0xd6d48e],
+            (ColourVision::BlueYellow, ThemeName::Eurocontrol) => [0xc2d7ce, 0x97f6ee, 0xffffff, 0x7cd934, 0xffa654, 0xfeb1f1, 0xfedde1, 0xc0c053],
+            (ColourVision::BlueYellow, ThemeName::American) => [0x44911c, 0x13faf5, 0xffffff, 0x52cc45, 0xff9659, 0xc452d8, 0xff041c, 0xcfd076],
+        };
+        let [not_concerned, announced, assumed, concerned, hostile, negotiation, conflict, caution] = colours.map(hex);
+        Theme { not_concerned, announced, assumed, concerned, hostile, negotiation, conflict, caution, ..self }
+    }
+
+    /// The mountains stand out more or less from the plains, which keep their colour.
+    pub fn with_relief_at(self, brightness_percent: u8) -> Theme {
+        if brightness_percent == 100 {
+            return self;
+        }
+        let from_land = |color: Color32| {
+            let channel = |i: usize| {
+                let (land, full) = (self.land[i] as f32, color[i] as f32);
+                (land + (full - land) * brightness_percent as f32 / 100.0).round() as u8
+            };
+            Color32::from_rgb(channel(0), channel(1), channel(2))
+        };
+        Theme { relief_light: from_land(self.relief_light), relief_shade: from_land(self.relief_shade), ..self }
+    }
+
     pub fn state(&self, state: ControlState) -> Color32 {
         match state {
             ControlState::NotConcerned => self.not_concerned,
@@ -187,6 +230,11 @@ impl Theme {
             ControlState::Hostile => self.hostile,
         }
     }
+}
+
+/// The colour at this brightness, in percent: below 100 it fades into what is under it, above it shines more.
+pub fn at_brightness(color: Color32, percent: u8) -> Color32 {
+    if percent == 100 { color } else { color.gamma_multiply(percent as f32 / 100.0) }
 }
 
 /// Contrast between two opaque colours, 1 to 21 (WCAG): alerts and labels need 3 at least.
@@ -206,16 +254,78 @@ pub fn contrast(one: Color32, other: Color32) -> f32 {
 mod tests {
     use super::*;
 
+    const NAMES: [ThemeName; 3] = [ThemeName::Night, ThemeName::Eurocontrol, ThemeName::American];
+
+    fn traffic_colours(theme: &Theme) -> [Color32; 8] {
+        [theme.not_concerned, theme.announced, theme.assumed, theme.concerned, theme.hostile, theme.negotiation, theme.conflict, theme.caution]
+    }
+
     #[test]
     fn traffic_is_readable_in_every_theme() {
-        for theme in [Theme::night(), Theme::eurocontrol(), Theme::american()] {
-            let colours = [theme.not_concerned, theme.announced, theme.assumed, theme.concerned, theme.hostile, theme.negotiation, theme.conflict, theme.caution];
-            for (i, colour) in colours.into_iter().enumerate() {
+        for (name, vision) in NAMES.into_iter().flat_map(|name| [ColourVision::Usual, ColourVision::RedGreen, ColourVision::BlueYellow].map(|vision| (name, vision))) {
+            let theme = Theme::named(name).for_vision(vision);
+            for (i, colour) in traffic_colours(&theme).into_iter().enumerate() {
                 for ground in [theme.sea, theme.land] {
-                    assert!(contrast(colour, ground) >= 3.0, "{:?}, colour {i}: {}", theme.name, contrast(colour, ground));
+                    assert!(contrast(colour, ground) >= 3.0, "{name:?}, {vision:?}, colour {i}: {}", contrast(colour, ground));
                 }
             }
-            assert!(contrast(theme.conflict_text, theme.conflict_label) >= 3.0 && contrast(theme.filled_label_text, theme.assumed) >= 3.0);
+            assert!(contrast(theme.conflict_text, theme.conflict_label) >= 3.0);
+            for state in [theme.not_concerned, theme.announced, theme.assumed, theme.concerned, theme.hostile] {
+                assert!(contrast(theme.filled_label_text, state) >= 3.0, "{name:?}, {vision:?}: {state:?}");
+            }
         }
+    }
+
+    type Matrix = [[f32; 3]; 3];
+
+    // How dichromats see linear red, green and blue: Machado, Oliveira and Fernandes, 2009, severity 1.
+    const PROTANOPIA: Matrix = [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]];
+    const DEUTERANOPIA: Matrix = [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]];
+    const TRITANOPIA: Matrix = [[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.303900]];
+
+    fn times(matrix: &Matrix, vector: [f32; 3]) -> [f32; 3] {
+        matrix.map(|row| row.iter().zip(vector).map(|(factor, value)| factor * value).sum())
+    }
+
+    /// In OKLab, where equal distances look equally far apart: 0.02 is just seen side by side.
+    fn as_seen(color: Color32, eye: &Matrix) -> [f32; 3] {
+        let linear = [color.r(), color.g(), color.b()].map(|channel| {
+            let value = channel as f32 / 255.0;
+            if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+        });
+        let seen = times(eye, linear).map(|value| value.clamp(0.0, 1.0));
+        let cones = times(&[[0.41222147, 0.53633254, 0.05144599], [0.2119035, 0.6806995, 0.10739696], [0.08830246, 0.28171884, 0.6299787]], seen);
+        times(&[[0.21045426, 0.7936178, -0.00407205], [1.9779985, -2.4285922, 0.45059371], [0.02590404, 0.78277177, -0.80867577]], cones.map(f32::cbrt))
+    }
+
+    /// Between the two colours of traffic that look the most alike.
+    fn least_distance(theme: &Theme, eye: &Matrix) -> f32 {
+        let seen = traffic_colours(theme).map(|color| as_seen(color, eye));
+        let distance = |one: &[f32; 3], other: &[f32; 3]| one.iter().zip(other).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt();
+        let pairs = seen.iter().enumerate().flat_map(|(i, one)| seen[i + 1..].iter().map(move |other| distance(one, other)));
+        pairs.fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn who_does_not_see_every_colour_tells_the_traffic_apart() {
+        for (vision, eye) in [(ColourVision::RedGreen, &PROTANOPIA), (ColourVision::RedGreen, &DEUTERANOPIA), (ColourVision::BlueYellow, &TRITANOPIA)] {
+            for name in NAMES {
+                let (usual, theirs) = (least_distance(&Theme::named(name), eye), least_distance(&Theme::named(name).for_vision(vision), eye));
+                assert!(usual < 0.06 && theirs > 0.08, "{name:?}, {vision:?}: {usual} before, {theirs} after");
+            }
+        }
+    }
+
+    #[test]
+    fn brightness_is_exact_at_the_usual_value_and_never_overflows() {
+        let theme = Theme::night();
+        assert_eq!(theme.clone().with_relief_at(100), theme);
+        assert_eq!(at_brightness(theme.rings, 100), theme.rings);
+        assert_eq!(at_brightness(Color32::WHITE, 150), Color32::WHITE);
+        assert!(at_brightness(theme.rings, 20).a() < 60 && at_brightness(theme.rings, 150).g() > theme.rings.g());
+        let (faint, strong) = (theme.clone().with_relief_at(20), theme.clone().with_relief_at(150));
+        assert!(contrast(faint.relief_light, theme.land) < contrast(theme.relief_light, theme.land));
+        assert!(contrast(strong.relief_light, theme.land) > contrast(theme.relief_light, theme.land));
+        assert_eq!(strong.land, theme.land);
     }
 }

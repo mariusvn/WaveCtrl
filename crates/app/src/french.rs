@@ -9,6 +9,8 @@ mod coverage;
 mod debrief;
 mod editor;
 mod labels;
+mod preferences;
+mod welcome;
 mod window;
 mod work;
 
@@ -20,6 +22,8 @@ pub const CATALOGS: &[Entries] = &[
     debrief::ENTRIES,
     editor::ENTRIES,
     labels::ENTRIES,
+    preferences::ENTRIES,
+    welcome::ENTRIES,
     window::ENTRIES,
     work::ENTRIES,
 ];

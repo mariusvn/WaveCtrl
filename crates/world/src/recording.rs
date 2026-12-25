@@ -43,12 +43,14 @@ pub struct Object {
     pub side: Option<Side>,
     /// `Type` in ACMI, split at `+` ("Air", "Rotorcraft").
     pub tags: Vec<String>,
-    /// Code of its transponder, the four octal digits read as written ("4201" is 4201); none: it has none or keeps silent.
-    pub squawk: Option<u16>,
+    /// Codes of its transponder, each with the second from which it answers with it, in time order. The four octal digits are read as
+    /// written ("4201" is 4201); none: it keeps silent from then on.
+    pub squawks: Vec<(f64, Option<u16>)>,
     /// In time order, never two at the same time.
     pub samples: Vec<Sample>,
-    /// Destroyed, landed for good or left: no state from then on.
+    /// Landed for good, left, or its wreck is gone: no state from then on.
     pub removed_s: Option<f64>,
+    /// It may still fall for a while after that.
     pub destroyed_s: Option<f64>,
 }
 
@@ -78,6 +80,20 @@ impl Object {
             velocity_mps: [0.0, 0.0],
             climb_mps: 0.0,
         })
+    }
+
+    /// What its transponder says at a moment. Never what it will say later: nobody could know it.
+    pub fn squawk_at(&self, time_s: f64) -> Option<u16> {
+        let next_index = self.squawks.partition_point(|&(from_s, _)| from_s <= time_s);
+        self.squawks.get(next_index.checked_sub(1)?)?.1
+    }
+
+    /// The end of what it does: destroyed or removed, whichever comes first.
+    pub fn out_of_action_s(&self) -> Option<f64> {
+        match (self.destroyed_s, self.removed_s) {
+            (Some(destroyed_s), Some(removed_s)) => Some(destroyed_s.min(removed_s)),
+            (destroyed_s, removed_s) => destroyed_s.or(removed_s),
+        }
     }
 
     pub fn has_tag(&self, tag: &str) -> bool {
@@ -139,18 +155,27 @@ pub struct Event {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recording {
     pub title: String,
-    /// `ReferenceTime`, in seconds since 1970; second 0 of the recording.
+    /// Second 0 of the recording, in seconds since 1970.
     pub start_unix_s: i64,
     pub duration_s: f64,
     /// In the order of their identifiers, each present once.
     pub objects: Vec<Object>,
     /// In time order.
     pub events: Vec<Event>,
+    /// Places known both ways, a few kilometres apart: `[longitude, latitude]` in degrees, and flat. They tell how the flat map lies on
+    /// the Earth (`picture::placement`).
+    pub anchors: Vec<([f64; 2], Flat)>,
 }
 
 impl Recording {
     pub fn object(&self, id: ObjectId) -> Option<&Object> {
         self.objects.binary_search_by_key(&id, |object| object.id).ok().map(|index| &self.objects[index])
+    }
+
+    /// The reference point that this side gives its positions from, when the recording has one.
+    pub fn bullseye(&self, side: Side) -> Option<Flat> {
+        let bullseye = self.objects.iter().find(|object| object.side == Some(side) && object.has_tag("Bullseye"))?;
+        bullseye.samples.first().map(|sample| sample.position)
     }
 }
 
@@ -202,5 +227,26 @@ mod tests {
         assert_eq!(recording.object(ObjectId(40)).unwrap().id, ObjectId(40));
         assert!(recording.object(ObjectId(3)).is_none());
         assert!(aircraft().is_aircraft() && !aircraft().is_rotorcraft());
+    }
+
+    #[test]
+    fn a_code_is_not_known_before_it_is_set() {
+        let object = Object { squawks: vec![(10.0, Some(1200)), (60.0, Some(4201)), (90.0, None)], ..aircraft() };
+        let codes = [9.9, 10.0, 59.9, 60.0, 90.0].map(|time_s| object.squawk_at(time_s));
+        assert_eq!(codes, [None, Some(1200), Some(1200), Some(4201), None]);
+    }
+
+    #[test]
+    fn a_wreck_is_out_of_action_before_it_is_gone() {
+        let until_s = |destroyed_s, removed_s| Object { destroyed_s, removed_s, ..aircraft() }.out_of_action_s();
+        assert_eq!([until_s(Some(12.0), Some(15.0)), until_s(None, Some(15.0)), until_s(None, None)], [Some(12.0), Some(15.0), None]);
+    }
+
+    #[test]
+    fn each_side_has_its_own_bullseye() {
+        let of = |id, side| Object { id: ObjectId(id), side: Some(side), tags: vec!["Navaid".into(), "Bullseye".into()], samples: vec![sample(0.0, id as f64, 0.0, 0.0)], ..Object::default() };
+        let recording = Recording { objects: vec![aircraft(), of(8, Side::Red), of(9, Side::Blue)], ..Recording::default() };
+        assert_eq!(recording.bullseye(Side::Blue), Some([9.0, -9.0]));
+        assert_eq!(recording.bullseye(Side::Neutral), None);
     }
 }

@@ -7,7 +7,7 @@ use crate::widgets::GOOD;
 use crate::work::{Menu, MenuKind};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use i18n::tr;
-use picture::{Chart, Contact, ControlState, FlightPlan, Order, Source, Subject, Track, Work};
+use picture::{Approach, BreakSide, Chart, Contact, ControlState, FlightPlan, Order, RadarStatus, Source, Subject, Track, Work};
 use scope::Theme;
 use ui::icons::icon;
 use ui::theme;
@@ -20,6 +20,10 @@ enum Asked {
     Order(Order),
     /// The same menus as those of the labels, opened at the click.
     Menu(MenuKind, Pos2),
+    /// The dialog that says who an echo is.
+    Identify,
+    /// The plan was given by hand to this track: take it back.
+    Unmatch(u32),
 }
 
 pub fn panel(app: &mut App, ui: &mut Ui) {
@@ -41,7 +45,13 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     let subject = subject.clone();
     match asked {
         Some(Asked::Order(order)) => crate::work::give(app, &subject, order),
-        Some(Asked::Menu(kind, at)) => app.work.menu = Some(Menu { subject, kind, at }),
+        Some(Asked::Identify) => crate::work::identify::open(app, &subject),
+        Some(Asked::Unmatch(number)) => {
+            let echo = Subject::Track(number);
+            crate::work::give(app, &echo, Order::UnmatchPlan);
+            app.selected = Some(echo);
+        }
+        Some(Asked::Menu(kind, at)) => app.work.menu = Some(Menu::new(app, subject, kind, at)),
         None => {}
     }
 }
@@ -52,44 +62,101 @@ fn flight(ui: &mut Ui, chart: &Chart, theme: &Theme, plan: &FlightPlan, contact:
     header(ui, &plan.callsign, &plan.aircraft_type, &count, state, state_color);
     let unknown = || ("---".to_string(), String::new(), theme::WEAK);
     pair(ui, tr!("Route"), &tr!("{from} to {to}", from = plan.from, to = plan.to), "", theme::WEAK);
-    let code = plan.code.map_or_else(|| "---".to_string(), |code| format!("{code:04}"));
-    match contact.map(|contact| contact.track.coasting_s) {
-        Some(None) => pair(ui, tr!("Squawk"), &code, tr!("matches"), GOOD),
-        Some(Some(coasting_s)) => pair(ui, tr!("Squawk"), &code, &tr!("no answer for {seconds} s", seconds = coasting_s as u32), theme::WARN),
-        None => pair(ui, tr!("Squawk"), &code, tr!("not on the radar"), theme::WEAK),
+    let code_text = |code: Option<u16>| code.map_or_else(|| "---".to_string(), |code| format!("{code:04}"));
+    let code = code_text(plan.code);
+    let mut unmatched = None;
+    if let Some(contact) = contact.filter(|contact| contact.is_matched_by_hand()) {
+        // what the radars hear, not what the plan says
+        pair(ui, tr!("Squawk"), &code_text(contact.track.code), &tr!("the plan says {code}", code = &code), theme::WEAK);
+        if by_hand(ui) {
+            unmatched = Some(Asked::Unmatch(contact.track.number));
+        }
+    } else {
+        match contact.map(|contact| (contact.track.coasting_s, contact.track.code_age_s)) {
+            // an echo keeps the track alive, and nobody has said the code for a while
+            Some((None, age_s)) if age_s > 30.0 => pair(ui, tr!("Squawk"), &code, &tr!("no answer for {seconds} s", seconds = age_s as u32), theme::WARN),
+            Some((None, _)) => pair(ui, tr!("Squawk"), &code, tr!("matches"), GOOD),
+            Some((Some(coasting_s), _)) => pair(ui, tr!("Squawk"), &code, &tr!("no answer for {seconds} s", seconds = coasting_s as u32), theme::WARN),
+            None => pair(ui, tr!("Squawk"), &code, tr!("not on the radar"), theme::WEAK),
+        }
     }
     let (level, trend, trend_color) = contact.map_or_else(unknown, |contact| level_now(&contact.track));
     pair(ui, tr!("Level now"), &level, &trend, trend_color);
     ui.add_space(6.0);
     let is_assumed = work.state == ControlState::Assumed;
     let menu = clearances(ui, work, is_assumed && contact.is_some());
+    let approach = if is_arriving(chart, plan, work) { approach_choice(ui, work.approach.unwrap_or(plan.approach)) } else { None };
     let order = buttons(ui, chart, plan, work.state);
-    menu.or(order.map(Asked::Order))
+    menu.or(unmatched).or(approach.or(order).map(Asked::Order))
+}
+
+/// A line that says whose word the plan is; returns whether it is taken back.
+fn by_hand(ui: &mut Ui) -> bool {
+    let (rect, _) = draw::row(ui, 24.0, Sense::hover());
+    let middle = rect.center().y;
+    draw::put(ui, egui::pos2(rect.left() + 8.0, middle), Align2::LEFT_CENTER, draw::cut(ui, tr!("Flight plan"), draw::body(), theme::WEAK, LABEL_WIDTH));
+    let place = rect.with_min_x(rect.left() + 16.0 + LABEL_WIDTH).shrink2(Vec2::new(0.0, 1.0));
+    let mut line = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    line.spacing_mut().item_spacing.x = 8.0;
+    let (text_rect, _) = line.allocate_exact_size(Vec2::new(place.width() - 88.0, 22.0), Sense::hover());
+    draw::put(ui, text_rect.left_center(), Align2::LEFT_CENTER, draw::cut(ui, tr!("matched by hand"), draw::body(), theme::WARN, text_rect.width()));
+    draw::button(&mut line, tr!("Undo"), ButtonKind::Plain, 72.0).clicked()
+}
+
+/// Whether it is on its way to a runway of the chart.
+fn is_arriving(chart: &Chart, plan: &FlightPlan, work: &Work) -> bool {
+    let next = work.direct.as_deref().unwrap_or(&plan.exit_point);
+    next.starts_with("ILS") || chart.airfields.iter().any(|airfield| airfield.code == next || airfield.name == next)
+}
+
+/// Straight in, or by the military overhead.
+fn approach_choice(ui: &mut Ui, now: Approach) -> Option<Order> {
+    let choice = |text, approach| (Segment { text, is_on: now == approach, fill_on: theme::SEL_BG, tooltip: "" }, approach);
+    let choices = [choice(tr!("Straight in"), Approach::Straight), choice(tr!("Break left"), Approach::Break(BreakSide::Left)), choice(tr!("Break right"), Approach::Break(BreakSide::Right))];
+    let (rect, _) = draw::row(ui, 32.0, Sense::hover());
+    let approaches = choices.each_ref().map(|(_, approach)| *approach);
+    let segments = choices.map(|(segment, _)| segment);
+    let (frame, clicked) = draw::segments(ui, egui::pos2(rect.right() - 8.0, rect.center().y - 2.0), ui.id().with("approach"), &segments);
+    draw::put(ui, egui::pos2(rect.left() + 8.0, frame.center().y), Align2::LEFT_CENTER, draw::cut(ui, tr!("Arrives"), draw::body(), theme::WEAK, frame.left() - rect.left() - 14.0));
+    clicked.map(|choice| approaches[choice]).filter(|&approach| approach != now).map(Order::Approach)
+}
+
+pub fn source_text(source: Source) -> &'static str {
+    match source {
+        Source::Echo => tr!("Echo only"),
+        Source::Transponder => tr!("Transponder only"),
+        Source::Both => tr!("Echo and transponder"),
+    }
+}
+
+/// "Kobuleti and EWR Zugdidi".
+pub fn seen_by_text(track: &Track, radars: &[RadarStatus]) -> String {
+    let names: Vec<&str> = track.seen_by.iter().filter_map(|&radar| radars.get(radar)).map(|radar| radar.name.as_str()).collect();
+    list_text(&names)
 }
 
 fn echo(ui: &mut Ui, session: &Session, theme: &Theme, contact: &Contact) -> Option<Asked> {
     let track = &contact.track;
-    let (what, state) = (
-        match track.source {
-            Source::Echo => tr!("Echo only"),
-            Source::Transponder => tr!("Transponder only"),
-            Source::Both => tr!("Echo and transponder"),
-        },
-        contact.work.state,
-    );
-    let is_hostile = state == ControlState::Hostile;
-    let is_friend = contact.work.is_declared_friend;
-    let (state_name, state_color) = if is_hostile { (tr!("Hostile"), theme.hostile) } else if is_friend { (tr!("Friend"), GOOD) } else { (tr!("Unknown"), theme::WEAK) };
-    header(ui, &contact.name(), what, "", state_name, state_color);
+    let is_hostile = contact.work.state == ControlState::Hostile;
+    let (is_friend, is_neutral) = (contact.work.is_declared_friend, contact.work.is_declared_neutral);
+    let (state_name, state_color) = if is_hostile {
+        (tr!("Hostile"), theme.hostile)
+    } else if is_friend {
+        (tr!("Friend"), GOOD)
+    } else if is_neutral {
+        (tr!("Neutral"), theme::TEXT)
+    } else {
+        (tr!("Unknown"), theme::WEAK)
+    };
+    header(ui, &contact.name(), source_text(track.source), "", state_name, state_color);
     match track.coasting_s {
         Some(coasting_s) => pair(ui, tr!("Seen by"), tr!("nobody"), &tr!("for {seconds} s", seconds = coasting_s as u32), theme::WARN),
-        None => {
-            let radars: Vec<&str> = track.seen_by.iter().filter_map(|&radar| session.picture().radars.get(radar)).map(|radar| radar.name.as_str()).collect();
-            pair(ui, tr!("Seen by"), &list_text(&radars), "", theme::WEAK);
-        }
+        None => pair(ui, tr!("Seen by"), &seen_by_text(track, &session.picture().radars), "", theme::WEAK),
     }
+    let has_code = |code: u16| session.plans.iter().filter(|plan| plan.code == Some(code)).count();
     match track.code {
-        Some(code) if session.plans.iter().any(|plan| plan.code == Some(code)) => pair(ui, tr!("Squawk"), &format!("{code:04}"), tr!("also given by another aircraft"), theme::WARN),
+        Some(code) if has_code(code) > 1 => pair(ui, tr!("Squawk"), &format!("{code:04}"), tr!("in several flight plans"), theme::WARN),
+        Some(code) if has_code(code) == 1 => pair(ui, tr!("Squawk"), &format!("{code:04}"), tr!("also given by another aircraft"), theme::WARN),
         Some(code) => pair(ui, tr!("Squawk"), &format!("{code:04}"), tr!("no flight plan"), theme::WEAK),
         None => pair(ui, tr!("Squawk"), "---", tr!("no answer"), theme::WEAK),
     }
@@ -98,15 +165,22 @@ fn echo(ui: &mut Ui, session: &Session, theme: &Theme, contact: &Contact) -> Opt
     }
     let (level, trend, trend_color) = level_now(track);
     pair(ui, tr!("Level now"), &level, &trend, trend_color);
+    if let Some(note) = &contact.work.note {
+        pair(ui, tr!("Note"), note, "", theme::WEAK);
+    }
     ui.add_space(6.0);
     let (rect, _) = draw::row(ui, 36.0, Sense::hover());
     ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, theme::BORDER));
-    draw::put(ui, egui::pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, draw::cut(ui, tr!("Declare it"), draw::body(), theme::WEAK, 100.0));
     let choice = |text, is_on| Segment { text, is_on, fill_on: theme::SEL_BG, tooltip: "" };
-    let choices = [choice(tr!("Unknown"), !is_hostile && !is_friend), choice(tr!("Friend"), !is_hostile && is_friend), choice(tr!("Hostile"), is_hostile)];
-    let (_, clicked) = draw::segments(ui, egui::pos2(rect.right() - 8.0, rect.center().y), ui.id().with("declare"), &choices);
-    let orders = [Order::DeclareUnknown, Order::DeclareFriend, Order::DeclareHostile];
-    clicked.filter(|&choice| !choices[choice].is_on).and_then(|choice| orders.into_iter().nth(choice)).map(Asked::Order)
+    let is_unknown = !(is_hostile || is_friend || is_neutral);
+    let choices = [choice(tr!("Unknown"), is_unknown), choice(tr!("Friend"), is_friend), choice(tr!("Neutral"), is_neutral), choice(tr!("Hostile"), is_hostile)];
+    let (frame, clicked) = draw::segments(ui, egui::pos2(rect.right() - 8.0, rect.center().y), ui.id().with("declare"), &choices);
+    draw::put(ui, egui::pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, draw::cut(ui, tr!("Declare it"), draw::body(), theme::WEAK, frame.left() - rect.left() - 14.0));
+    let orders = [Order::DeclareUnknown, Order::DeclareFriend, Order::DeclareNeutral, Order::DeclareHostile];
+    let declared = clicked.filter(|&choice| !choices[choice].is_on).and_then(|choice| orders.into_iter().nth(choice)).map(Asked::Order);
+    let (rect, _) = draw::row(ui, 30.0, Sense::hover());
+    let mut line = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(8.0, 3.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    if draw::button(&mut line, tr!("Identify…"), ButtonKind::Plain, 160.0).clicked() { Some(Asked::Identify) } else { declared }
 }
 
 fn state_text(work: &Work, theme: &Theme) -> (&'static str, Color32) {
@@ -122,7 +196,8 @@ fn state_text(work: &Work, theme: &Theme) -> (&'static str, Color32) {
 
 /// "180", and "climbing, 1,200 ft/min".
 fn level_now(track: &Track) -> (String, String, Color32) {
-    let Some(level) = track.flight_level() else { return ("---".into(), tr!("not measured").into(), theme::WEAK) };
+    // without a plot it would be a guess
+    let Some(level) = track.flight_level().filter(|_| track.coasting_s.is_none()) else { return ("---".into(), tr!("not measured").into(), theme::WEAK) };
     let rate_fpm = track.climb_fpm.filter(|climb_fpm| climb_fpm.abs() >= LEVEL_FLIGHT_FPM).map(|climb_fpm| (climb_fpm / 100.0).round() as i64 * 100);
     let trend = match rate_fpm {
         Some(rate @ 0..) => tr!("climbing, {rate} ft/min", rate = i18n::group_digits(rate)),
@@ -258,10 +333,22 @@ mod tests {
     }
 
     #[test]
+    fn who_goes_to_an_airfield_arrives() {
+        let runway = picture::chart::Runway { name: "07".into(), true_heading_deg: 69.0, length_ft: 7870.0, glide_path_deg: 3.0, decision_altitude_ft: 245.0 };
+        let airfield = picture::chart::Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [0.0, 0.0], elevation_ft: 45.0, runway, pattern: Default::default() };
+        let chart = Chart { airfields: vec![airfield], ..Chart::default() };
+        let arrives = |exit_point: &str, direct: Option<&str>| {
+            is_arriving(&chart, &FlightPlan { exit_point: exit_point.into(), ..FlightPlan::default() }, &Work { direct: direct.map(String::from), ..Work::default() })
+        };
+        assert_eq!([arrives("ILS07", None), arrives("KBL", None), arrives("KTS", None), arrives("KTS", Some("KBL")), arrives("KBL", Some("OSTIR"))], [true, true, false, true, false]);
+    }
+
+    #[test]
     fn a_level_without_a_measure_is_not_invented() {
         let track = Track { altitude_ft: Some(4320.0), climb_fpm: Some(-1180.0), ..Track::default() };
         assert_eq!(level_now(&track).0, "043");
         assert_eq!(level_now(&track).1, "descending, 1,200 ft/min");
         assert_eq!(level_now(&Track::default()).0, "---");
+        assert_eq!(level_now(&Track { coasting_s: Some(9.0), ..track }).0, "---");
     }
 }

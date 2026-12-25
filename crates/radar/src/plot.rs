@@ -40,6 +40,16 @@ pub(crate) struct Plot {
     pub has_echo: bool,
 }
 
+/// Errors, in standard deviations, by which a plot at the edge of a transponder's range may be inside in truth.
+const EDGE_ERRORS: f64 = 3.0;
+
+impl Plot {
+    /// The aircraft showed no transponder where this radar would have heard one: it has none, or keeps silent.
+    pub fn would_have_answered(&self, model: &RadarModel) -> bool {
+        self.code.is_none() && model.transponder_range_m().is_some_and(|range_m| self.range_m + EDGE_ERRORS * model.error_range_m < range_m)
+    }
+}
+
 /// Mode C counts by hundreds of feet.
 const MODE_C_STEP_FT: f64 = 100.0;
 /// Error of a height rounded to a hundred feet, with a little more for its smoothing.
@@ -80,6 +90,8 @@ pub(crate) struct Heard {
     pub is_friend: bool,
 }
 
+/// Distances are counted over the ground. A 2D radar measures them along the slant, and draws an echo of unknown height too far: 0.7 NM
+/// for one at 20,000 ft and 7 NM. It is left out: two such radars would then disagree about one aircraft, and show two.
 pub(crate) fn measure(seed: u64, time_s: f64, radar: usize, model: &RadarModel, antenna: Antenna, state: &State, heard: Heard) -> Plot {
     let distance_m = distance_m(antenna.position, state.position).max(1.0);
     let [out_east, out_north] = [0, 1].map(|axis| (state.position[axis] - antenna.position[axis]) / distance_m);

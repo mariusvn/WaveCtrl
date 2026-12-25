@@ -6,9 +6,11 @@ use crate::control::draw::{self, own_icon};
 use crate::control::floating::FloatingWindow;
 use crate::control::playback;
 use crate::mode::{Mode, Panel};
+use crate::preferences;
 use egui::{Align2, Color32, Galley, ImageSource, Rect, Response, Sense, Stroke, Ui, Vec2};
 use i18n::tr;
 use picture::{Chart, geometry};
+use scope::map::{BRIGHTNESS_PERCENT, Brightness};
 use std::sync::Arc;
 use ui::icons::{self, icon};
 use ui::keymap::Action as _;
@@ -64,7 +66,7 @@ pub fn information(app: &mut App, ui: &mut Ui) {
     draw::underline(ui, bar);
     let tabs_left = tabs(app, ui, bar);
     // Debrief has its own, larger one
-    let has_playback = app.session.is_some() && !(app.mode == Mode::Debrief && app.arrangements[Mode::Debrief as usize].state(Panel::Timeline as usize).open);
+    let has_playback = app.session.is_some() && !(app.mode == Mode::Debrief && !app.panels_hidden && app.arrangements[Mode::Debrief as usize].state(Panel::Timeline as usize).open);
     const PLAYBACK_MARGIN: f32 = 14.0;
     let playback_width = if has_playback { playback::LEAST_WIDTH + 2.0 * PLAYBACK_MARGIN } else { 0.0 };
 
@@ -200,19 +202,24 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     ui.painter().hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0_f32, Color32::from_rgb(0x24, 0x27, 0x2b)));
     let mut cells = StatusCells { bar, left: bar.left() };
     // under the mouse; the centre of the scope when it is elsewhere
-    let has_scope = matches!(app.mode, Mode::Control | Mode::Debrief);
-    let pointer = ui.ctx().pointer_hover_pos().filter(|&pointer| has_scope && app.view.rect.contains(pointer));
-    let place = pointer.map_or(app.view.centre, |pointer| app.view.to_flat(pointer));
+    let has_scope = matches!(app.mode, Mode::Control | Mode::Coverage | Mode::Debrief);
+    let view = *app.view_on_show();
+    let pointer = ui.ctx().pointer_hover_pos().filter(|&pointer| has_scope && view.rect.contains(pointer));
+    let place = pointer.map_or(view.centre, |pointer| view.to_flat(pointer));
     let variation_deg = app.chart.variation_deg;
-    cells.add(ui, 150.0, None, &coordinates_text(app.chart.latitude_longitude(place)), None);
-    if let Some(airfield) = home_airfield(&app.chart, app.own_sector()) {
+    // elsewhere the chart has nothing to measure from
+    let is_on_chart = app.session.as_ref().is_none_or(|session| session.is_on_chart);
+    if is_on_chart {
+        cells.add(ui, 150.0, None, &coordinates_text(app.chart.latitude_longitude(place)), None);
+    }
+    if is_on_chart && let Some(airfield) = home_airfield(&app.chart, app.own_sector()) {
         cells.add_fixed(ui, &format!("{} 000/00.0", airfield.name), &format!("{} {}", airfield.name, geometry::bearing_and_range_text(airfield.position, place, variation_deg)));
     }
     if let Some(bullseye) = app.chart.bullseye {
         let place_text = geometry::bearing_and_range_text(bullseye, place, variation_deg);
         cells.add_fixed(ui, &tr!("Bullseye {place}", place = "000/00.0"), &tr!("Bullseye {place}", place = place_text));
     }
-    let range_nm = app.view.rect.height() / 2.0 / app.view.points_per_nm();
+    let range_nm = view.rect.height() / 2.0 / view.points_per_nm();
     let range = if range_nm < 10.0 { i18n::format_decimal(range_nm as f64, 1) } else { format!("{}", range_nm.floor()) };
     cells.add_fixed(ui, &tr!("Range {range} NM", range = "000"), &tr!("Range {range} NM", range = range));
     if let Some(session) = &app.session {
@@ -239,6 +246,7 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     // the time of a frame at the right end, and the last message in between
     let frame_time = tr!("{time} ms a frame", time = i18n::format_decimal(app.frame_ms as f64, 1));
     let frame_rect = draw::put(ui, egui::pos2(bar.right() - 10.0, bar.center().y), Align2::RIGHT_CENTER, draw::figures(ui, &frame_time, draw::small(), theme::STATUS_TEXT));
+    let message_right = no_terrain(app, ui, cells.left + 10.0, frame_rect.left() - 20.0, bar.center().y);
     let damaged_lines = app.session.as_ref().map_or(0, |session| session.damaged_lines);
     let (message, color) = match &app.status {
         Some((message, true)) => (message.clone(), theme::ERROR),
@@ -247,7 +255,7 @@ pub fn status(app: &mut App, ui: &mut Ui) {
         None => return,
     };
     let left = cells.left + 10.0;
-    let room = frame_rect.left() - 20.0 - left;
+    let room = message_right - left;
     if room > 40.0 {
         let galley = draw::cut(ui, &message, draw::small(), color, room);
         let is_cut = galley.elided;
@@ -258,6 +266,23 @@ pub fn status(app: &mut App, ui: &mut Ui) {
             response.on_hover_text(message);
         }
     }
+}
+
+/// Said as long as it is true: the scope then shows what mountains would hide. Returns what is left for the message, on its left.
+fn no_terrain(app: &App, ui: &mut Ui, left: f32, right: f32, middle: f32) -> f32 {
+    let Some(session) = app.session.as_ref().filter(|session| session.relief.is_none()) else { return right };
+    if right - left < 40.0 {
+        return right;
+    }
+    let galley = draw::cut(ui, tr!("No terrain: relief hides nothing"), draw::small(), theme::WARN, right - left);
+    let rect = draw::put(ui, egui::pos2(right, middle), Align2::RIGHT_CENTER, galley);
+    let response = ui.interact(rect, ui.id().with("no-terrain"), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, tr!("No terrain: relief hides nothing")));
+    response.on_hover_ui(|ui| {
+        ui.set_max_width(300.0);
+        ui.label(tr!("The radars see as over a flat sea. The mountains come from a file beside the recording: {file}", file = session.terrain_name()));
+    });
+    rect.left() - 20.0
 }
 
 // ---------------- tool palette ----------------
@@ -298,23 +323,63 @@ fn tool_button(app: &mut App, ui: &mut Ui, rect: Rect, action: Action, icon: Ima
 
 /// What the scope shows; it stays open while one tries.
 fn layers_menu(app: &mut App, ui: &mut Ui) {
-    const WIDTH: f32 = 190.0;
-    draw::menu_title(ui, WIDTH, tr!("Layers"));
-    let map = [Action::ToggleRelief, Action::ToggleRings, Action::ToggleSectors, Action::TogglePoints];
-    let traffic = [Action::ToggleHistory, Action::ToggleVectors];
-    for action in map.into_iter().chain(traffic) {
-        if check_row(ui, WIDTH, action.label(), app.is_on(action)) {
-            app.pending.push(action);
-        }
-    }
+    layers(app, ui);
     if app.mode == Mode::Control {
-        draw::menu_title(ui, WIDTH, tr!("Windows"));
-        for (window, name) in [(FloatingWindow::SectorInbound, tr!("Sector inbound")), (FloatingWindow::Final, tr!("Final from the side"))] {
-            if check_row(ui, WIDTH, name, app.control.floating.is_open(window)) {
+        draw::menu_title(ui, LAYERS_WIDTH, tr!("Windows"));
+        for (window, name) in [(FloatingWindow::SectorInbound, tr!("Sector inbound")), (FloatingWindow::Final, tr!("Final from the side")), (FloatingWindow::Alerts, tr!("Alerts"))] {
+            if check_row(ui, LAYERS_WIDTH, name, app.control.floating.is_open(window)) {
                 app.control.floating.toggle(window);
             }
         }
     }
+}
+
+const LAYERS_WIDTH: f32 = 300.0;
+
+/// Each layer with its switch and its brightness, the length of the vectors and of the history. Also the Radar menu.
+pub fn layers(app: &mut App, ui: &mut Ui) {
+    draw::menu_title(ui, LAYERS_WIDTH, tr!("Layers"));
+    layer_row(app, ui, Action::ToggleRelief, |brightness| &mut brightness.relief);
+    layer_row(app, ui, Action::ToggleRings, |brightness| &mut brightness.rings);
+    layer_row(app, ui, Action::ToggleSectors, |brightness| &mut brightness.sectors);
+    layer_row(app, ui, Action::TogglePoints, |brightness| &mut brightness.points);
+    layer_row(app, ui, Action::ToggleHistory, |brightness| &mut brightness.history);
+    under_name(ui, |ui| preferences::history_dots(ui, &mut app.layers));
+    layer_row(app, ui, Action::ToggleVectors, |brightness| &mut brightness.vectors);
+    under_name(ui, |ui| preferences::vector_length(ui, &mut app.layers));
+}
+
+/// More about the layer above, lined up with its name.
+fn under_name(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_space(30.0);
+        add(ui);
+    });
+    ui.add_space(5.0);
+}
+
+fn layer_row(app: &mut App, ui: &mut Ui, action: Action, brightness_of: fn(&mut Brightness) -> &mut u8) {
+    const PERCENT_WIDTH: f32 = 48.0;
+    const SLIDER_WIDTH: f32 = 96.0;
+    let is_on = app.is_on(action);
+    ui.horizontal(|ui| {
+        if check_row(ui, LAYERS_WIDTH - SLIDER_WIDTH - PERCENT_WIDTH, action.label(), is_on) {
+            app.pending.push(action);
+        }
+        let percent = brightness_of(&mut app.layers.brightness);
+        ui.spacing_mut().slider_width = SLIDER_WIDTH;
+        ui.spacing_mut().slider_rail_height = 3.0;
+        // the handle is as large as this allows
+        ui.spacing_mut().interact_size.y = 12.0;
+        let slider = egui::Slider::new(percent, BRIGHTNESS_PERCENT).step_by(5.0).show_value(false).trailing_fill(true);
+        ui.add_enabled(is_on, slider).on_hover_text(tr!("Brightness"));
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(PERCENT_WIDTH, 24.0), Sense::click());
+        let color = if is_on && *percent != 100 { theme::TEXT } else { theme::WEAK };
+        draw::put(ui, egui::pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, draw::figures(ui, &tr!("{percent}%", percent = *percent), draw::small(), color));
+        if *percent != 100 && response.on_hover_text(tr!("Click for the usual brightness")).clicked() {
+            *percent = 100;
+        }
+    });
 }
 
 /// A line that switches something; returns whether it was clicked.

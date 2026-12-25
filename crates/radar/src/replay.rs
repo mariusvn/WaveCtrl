@@ -4,7 +4,7 @@
 use crate::detection::{Antenna, Detector, Look, OurModel};
 use crate::model::{Echo, RadarModel, Reason, echo_of, radar_model};
 use crate::plot::{Heard, Plot, measure, take_complete};
-use crate::sites::carried_antenna;
+use crate::sites::{carried_antenna, is_during, working_periods};
 use crate::tracker::Tracker;
 use picture::geometry::{METRES_PER_FOOT, MPS_PER_KNOT, bearing_deg};
 use picture::{HISTORY_STEP_S, Picture, RadarState, RadarStatus};
@@ -17,8 +17,10 @@ pub(crate) const TICK_S: f64 = 0.4;
 const HISTORY_TICKS: u64 = (HISTORY_STEP_S / TICK_S + 0.5) as u64;
 /// Looking for two tracks of one aircraft compares them all: often enough every 4 s.
 const TWINS_TICKS: u64 = 10;
-/// A jump plays at most this much: 30 s.
+/// A jump plays at most this much: 30 s, and as much again for each four hours of the recording, whose copies would otherwise fill the
+/// memory.
 const CHECKPOINT_TICKS: u64 = 75;
+const LONG_TICKS: u64 = 36_000;
 const SEED: u64 = 0x5761_7665_4374_726c;
 /// Radars do not turn together: the golden angle spreads their beams, however many they are.
 const PHASE_STEP_DEG: f64 = 137.507_764;
@@ -50,6 +52,8 @@ struct Site {
     model: &'static RadarModel,
     /// Index of the object that carries it; none for a radar declared by the program.
     carrier: Option<usize>,
+    /// When it works: from a second to another.
+    periods: Vec<(f64, f64)>,
     /// Of a radar that never moves.
     fixed_antenna: Option<Antenna>,
     phase_deg: f64,
@@ -70,26 +74,32 @@ struct Stage {
     flyers: Vec<Flyer>,
 }
 
-/// Everything that changes from tick to tick: its copy is enough to go on from there.
-#[derive(Clone)]
+/// What changes from tick to tick.
 struct Engine {
-    /// Ticks already played.
-    tick: u64,
+    progress: Progress,
     /// One for each flyer, at the time of the last tick.
     states: Vec<Option<State>>,
+}
+
+/// What cannot be found again without playing: its copy is enough to go on from there.
+#[derive(Clone)]
+struct Progress {
+    /// Ticks already played.
+    tick: u64,
     /// Plots of each radar whose resolution cell the beam may still be crossing.
     pending: Vec<Vec<Plot>>,
     tracker: Tracker,
-    /// One for each flyer, for Debrief: the tracker never reads it.
-    last_seen_s: Vec<Option<f64>>,
+    /// One for each flyer, for Debrief: the tracker never reads it. Copied often, for every aircraft of the recording.
+    last_seen_s: Vec<Option<f32>>,
 }
 
 pub struct Replay {
     stage: Stage,
     detector: Box<dyn Detector>,
     engine: Engine,
-    /// At every `CHECKPOINT_TICKS`, from the first tick.
-    checkpoints: Vec<Engine>,
+    /// At every `checkpoint_ticks`, from the first tick.
+    checkpoints: Vec<Progress>,
+    checkpoint_ticks: u64,
     asked_time_s: f64,
 }
 
@@ -102,7 +112,8 @@ impl Replay {
     pub fn with_detector(world: Arc<World>, side: Side, detector: Box<dyn Detector>) -> Replay {
         let stage = Stage::new(world, side);
         let engine = Engine::new(&stage);
-        Replay { stage, detector, checkpoints: vec![engine.clone()], engine, asked_time_s: 0.0 }
+        let checkpoint_ticks = CHECKPOINT_TICKS * (1 + tick_at(stage.world.recording.duration_s) / LONG_TICKS);
+        Replay { stage, detector, checkpoints: vec![engine.progress.clone()], checkpoint_ticks, engine, asked_time_s: 0.0 }
     }
 
     pub fn world(&self) -> &Arc<World> {
@@ -125,7 +136,7 @@ impl Replay {
                 radars.push(status);
             }
         }
-        let tracks = self.engine.tracker.tracks_at(time_s, &self.stage.models, &shown_radars);
+        let tracks = self.engine.progress.tracker.tracks_at(time_s, &self.stage.models, &shown_radars);
         for &radar in tracks.iter().flat_map(|track| &track.seen_by) {
             radars[radar].contacts += 1;
         }
@@ -137,31 +148,31 @@ impl Replay {
         let start = Instant::now();
         let last_tick = tick_at(self.stage.world.recording.duration_s);
         loop {
-            let next_tick = self.checkpoints.len() as u64 * CHECKPOINT_TICKS;
+            let next_tick = self.checkpoints.len() as u64 * self.checkpoint_ticks;
             if next_tick > last_tick {
                 return true;
             }
-            let mut engine = self.checkpoints[self.checkpoints.len() - 1].clone();
-            while engine.tick < next_tick {
+            let mut engine = Engine::resume(&self.stage, &self.checkpoints[self.checkpoints.len() - 1]);
+            while engine.progress.tick < next_tick {
                 engine.play(&self.stage, self.detector.as_ref());
             }
-            self.checkpoints.push(engine);
+            self.checkpoints.push(engine.progress);
             if start.elapsed() >= budget {
-                return next_tick + CHECKPOINT_TICKS > last_tick;
+                return next_tick + self.checkpoint_ticks > last_tick;
             }
         }
     }
 
     fn go_to(&mut self, tick: u64) {
-        let nearest = ((tick / CHECKPOINT_TICKS) as usize).min(self.checkpoints.len() - 1);
-        let is_checkpoint_nearer = self.checkpoints[nearest].tick > self.engine.tick;
-        if tick < self.engine.tick || is_checkpoint_nearer {
-            self.engine = self.checkpoints[nearest].clone();
+        let nearest = ((tick / self.checkpoint_ticks) as usize).min(self.checkpoints.len() - 1);
+        let is_checkpoint_nearer = self.checkpoints[nearest].tick > self.engine.progress.tick;
+        if tick < self.engine.progress.tick || is_checkpoint_nearer {
+            self.engine = Engine::resume(&self.stage, &self.checkpoints[nearest]);
         }
-        while self.engine.tick < tick {
+        while self.engine.progress.tick < tick {
             self.engine.play(&self.stage, self.detector.as_ref());
-            if self.engine.tick == self.checkpoints.len() as u64 * CHECKPOINT_TICKS {
-                self.checkpoints.push(self.engine.clone());
+            if self.engine.progress.tick == self.checkpoints.len() as u64 * self.checkpoint_ticks {
+                self.checkpoints.push(self.engine.progress.clone());
             }
         }
     }
@@ -207,13 +218,14 @@ impl Replay {
             let nearest = by_radar.iter().min_by(|(_, a), (_, b)| b.rank().cmp(&a.rank()).then(a.shortfall().total_cmp(&b.shortfall())));
             let (reason_radar, reason) = nearest.cloned().unwrap_or((String::new(), Reason::Off { since_s: 0.0 }));
             let first_s = aircraft.samples.first().map_or(0.0, |sample| sample.time_s);
+            let last_seen_s = self.engine.progress.last_seen_s[index].map_or(first_s, f64::from);
             hidden.push(Hidden {
                 kind: aircraft.kind.clone(),
                 position: state.position,
                 velocity_mps: state.velocity_mps,
                 altitude_ft: state.altitude_m / METRES_PER_FOOT,
                 ground_ft: ground_m / METRES_PER_FOOT,
-                unseen_for_s: (time_s - self.engine.last_seen_s[index].unwrap_or(first_s)).max(0.0),
+                unseen_for_s: (time_s - last_seen_s).max(0.0),
                 reason,
                 reason_radar,
                 by_radar,
@@ -234,15 +246,15 @@ impl Stage {
         let mut sites = Vec::new();
         for station in world.stations.iter().filter(|station| station.side == side) {
             let Some(model) = radar_model(&station.kind) else { continue };
-            let (carrier, fixed_antenna) = match station.mount {
-                Mount::Fixed { .. } => (None, crate::sites::antenna_at(&world, station, 0.0)),
+            let (carrier, periods, fixed_antenna) = match station.mount {
+                Mount::Fixed { .. } => (None, vec![(f64::NEG_INFINITY, f64::INFINITY)], crate::sites::antenna_at(&world, station, 0.0)),
                 Mount::Object { id, .. } => match objects.iter().position(|object| object.id == id) {
-                    Some(index) => (Some(index), None),
+                    Some(index) => (Some(index), working_periods(model, &objects[index]), None),
                     None => continue,
                 },
             };
             let phase_deg = sites.len() as f64 * PHASE_STEP_DEG;
-            sites.push(Site { station: station.clone(), model, carrier, fixed_antenna, phase_deg });
+            sites.push(Site { station: station.clone(), model, carrier, periods, fixed_antenna, phase_deg });
         }
         let is_flyer = |object: &Object| object.is_aircraft() && !object.has_tag("Parachutist");
         let flyers = objects.iter().enumerate().filter(|(_, object)| is_flyer(object));
@@ -257,21 +269,29 @@ impl Stage {
 
     fn antenna_at(&self, site: &Site, time_s: f64) -> Option<Antenna> {
         let Some(carrier) = self.carrier(site) else { return site.fixed_antenna };
+        if !is_during(&site.periods, time_s) {
+            return None;
+        }
         let Mount::Object { mast_m, .. } = site.station.mount else { return None };
         Some(carried_antenna(&self.world.terrain, site.model, mast_m, &carrier.state_at(time_s)?))
     }
 
-    /// A radar that will only appear later is not known yet.
+    /// A radar that will only appear later is not known yet, nor is a radar aircraft that did not take off.
     fn exists(&self, site: &Site, time_s: f64) -> bool {
-        self.carrier(site).is_none_or(|carrier| carrier.samples.first().is_some_and(|first| first.time_s <= time_s))
+        site.periods.first().is_some_and(|&(from_s, _)| from_s <= time_s)
+    }
+
+    /// When it last stopped working.
+    fn stopped_s(&self, site: &Site, time_s: f64) -> Option<f64> {
+        site.periods.iter().rev().map(|&(_, to_s)| to_s).find(|&to_s| to_s <= time_s)
     }
 
     fn antenna_or_reason(&self, site: &Site, time_s: f64) -> Result<Antenna, Reason> {
         self.antenna_at(site, time_s).ok_or_else(|| {
-            let carrier = self.carrier(site);
-            match carrier.and_then(|carrier| carrier.destroyed_s) {
+            let destroyed_s = self.carrier(site).and_then(|carrier| carrier.destroyed_s);
+            match destroyed_s.filter(|&destroyed_s| destroyed_s <= time_s) {
                 Some(since_s) => Reason::Destroyed { since_s },
-                None => Reason::Off { since_s: carrier.and_then(|carrier| carrier.removed_s).unwrap_or(0.0) },
+                None => Reason::Off { since_s: self.stopped_s(site, time_s).unwrap_or(0.0) },
             }
         })
     }
@@ -280,13 +300,15 @@ impl Stage {
         if !self.exists(site, time_s) {
             return None;
         }
-        let (antenna, state) = match self.antenna_or_reason(site, time_s) {
-            Ok(antenna) => (antenna, RadarState::Working),
-            Err(Reason::Destroyed { since_s } | Reason::Off { since_s }) => {
-                let last = self.carrier(site)?.samples.last()?;
+        let (antenna, state) = match self.antenna_at(site, time_s) {
+            Some(antenna) => (antenna, RadarState::Working),
+            None => {
+                // what became of it since is not known: neither that it was destroyed on the ground, nor where its wreck fell
+                let since_s = self.stopped_s(site, time_s)?;
+                let samples = &self.carrier(site)?.samples;
+                let last = samples.get(samples.partition_point(|sample| sample.time_s <= since_s).checked_sub(1)?)?;
                 (Antenna { position: last.position, altitude_m: last.altitude_m }, RadarState::Lost { since_s })
             }
-            Err(_) => return None,
         };
         let model = site.model;
         Some(RadarStatus {
@@ -302,6 +324,7 @@ impl Stage {
             transponder_range_m: model.transponder_range_m(),
             measures_altitude: model.measures_altitude,
             blind_cone_deg: model.highest_elevation_deg,
+            lowest_elevation_deg: model.lowest_elevation_deg,
         })
     }
 
@@ -330,18 +353,19 @@ fn ahead_of_beam_deg(bearing_deg: f64, beam_deg: f64) -> f64 {
 
 impl Engine {
     fn new(stage: &Stage) -> Engine {
-        Engine {
-            tick: 0,
-            states: stage.states_at(0.0),
-            pending: vec![Vec::new(); stage.sites.len()],
-            tracker: Tracker::new(),
-            last_seen_s: vec![None; stage.flyers.len()],
-        }
+        let progress =
+            Progress { tick: 0, pending: vec![Vec::new(); stage.sites.len()], tracker: Tracker::new(), last_seen_s: vec![None; stage.flyers.len()] };
+        Engine { progress, states: stage.states_at(0.0) }
+    }
+
+    fn resume(stage: &Stage, progress: &Progress) -> Engine {
+        Engine { progress: progress.clone(), states: stage.states_at(progress.tick as f64 * TICK_S) }
     }
 
     /// One tick: the beams turn, what they meet becomes plots, and plots refresh the tracks.
     fn play(&mut self, stage: &Stage, detector: &dyn Detector) {
-        let (start_s, end_s) = (self.tick as f64 * TICK_S, (self.tick + 1) as f64 * TICK_S);
+        let tick = self.progress.tick;
+        let (start_s, end_s) = (tick as f64 * TICK_S, (tick + 1) as f64 * TICK_S);
         let states_after = stage.states_at(end_s);
         let mut plots = Vec::new();
         for (radar, site) in stage.sites.iter().enumerate() {
@@ -349,28 +373,30 @@ impl Engine {
             if let [Some(before), Some(after)] = antennas {
                 self.sweep(stage, detector, radar, [before, after], &states_after);
             }
-            take_complete(&mut self.pending[radar], site.model, start_s, &mut plots);
+            take_complete(&mut self.progress.pending[radar], site.model, start_s, &mut plots);
         }
         // nothing may depend on the order of the recording, which is that of the simulator's identifiers
         plots.sort_by(plot_order);
-        self.tracker.receive(&plots, &stage.models);
-        self.tracker.drop_lost(end_s);
+        let tracker = &mut self.progress.tracker;
+        tracker.receive(&plots, &stage.models);
+        tracker.drop_lost(end_s);
+        if (tick + 1).is_multiple_of(TWINS_TICKS) {
+            tracker.join_twins(end_s, &stage.models);
+        }
+        if (tick + 1).is_multiple_of(HISTORY_TICKS) {
+            tracker.remember_positions(end_s);
+        }
         self.states = states_after;
-        self.tick += 1;
-        if self.tick.is_multiple_of(TWINS_TICKS) {
-            self.tracker.join_twins(end_s, &stage.models);
-        }
-        if self.tick.is_multiple_of(HISTORY_TICKS) {
-            self.tracker.remember_positions(end_s);
-        }
+        self.progress.tick = tick + 1;
     }
 
     /// Examines every aircraft that the beam of one radar passes during this tick.
     fn sweep(&mut self, stage: &Stage, detector: &dyn Detector, radar: usize, antennas: [Antenna; 2], states_after: &[Option<State>]) {
         let site = &stage.sites[radar];
-        let start_s = self.tick as f64 * TICK_S;
-        let beams_deg = [self.tick, self.tick + 1].map(|tick| site.phase_deg + 360.0 * (tick as f64 * TICK_S / site.model.turn_s).fract());
-        let already_pending = self.pending[radar].len();
+        let start_tick = self.progress.tick;
+        let start_s = start_tick as f64 * TICK_S;
+        let beams_deg = [start_tick, start_tick + 1].map(|tick| site.phase_deg + 360.0 * (tick as f64 * TICK_S / site.model.turn_s).fract());
+        let already_pending = self.progress.pending[radar].len();
         for (index, flyer) in stage.flyers.iter().enumerate() {
             // a radar aircraft does not see itself
             let (Some(before), Some(after)) = (&self.states[index], &states_after[index]) else { continue };
@@ -393,13 +419,13 @@ impl Engine {
             if !answer.is_detected() {
                 continue;
             }
-            self.last_seen_s[index] = Some(time_s);
-            let code = aircraft.squawk.filter(|_| answer.has_answered);
+            self.progress.last_seen_s[index] = Some(time_s as f32);
+            let code = aircraft.squawk_at(time_s).filter(|_| answer.has_answered);
             let is_friend = code.is_some() && site.model.has_mode_4 && aircraft.side == Some(stage.side);
             let heard = Heard { has_echo: answer.echo.is_ok(), code, is_friend };
-            self.pending[radar].push(measure(SEED, time_s, radar, site.model, antenna, &state, heard));
+            self.progress.pending[radar].push(measure(SEED, time_s, radar, site.model, antenna, &state, heard));
         }
-        self.pending[radar][already_pending..].sort_by(plot_order);
+        self.progress.pending[radar][already_pending..].sort_by(plot_order);
     }
 }
 

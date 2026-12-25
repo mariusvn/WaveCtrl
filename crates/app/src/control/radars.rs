@@ -44,6 +44,6 @@ fn contacts_text(count: u32) -> String {
 }
 
 /// Types are names, the same in every language, but for the radars of airfields.
-fn kind_text(radar: &RadarStatus) -> &str {
+pub fn kind_text(radar: &RadarStatus) -> &str {
     if radar.kind == "approach radar" { tr!("approach radar") } else { &radar.kind }
 }

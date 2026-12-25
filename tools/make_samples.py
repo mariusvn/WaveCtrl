@@ -7,7 +7,7 @@ import math, struct
 
 NM, FT, KT = 1852.0, 0.3048, 1852 / 3600
 LAT0, LON0 = 42.24, 42.05  # flat (0, 0)
-START, LENGTH, STEP, SHOWN = "2026-12-24T09:37:18Z", 600, 2, 300
+START, LENGTH, STEP, SHOWN = "2026-12-24T09:37:18Z", 900, 2, 300
 EARTH = 2 * 8494667.0  # twice 4/3 of the Earth's radius, in metres
 
 raw = open("samples/senaki.terrain", "rb").read()
@@ -79,10 +79,68 @@ HELICOPTERS = {"UH-60A", "Mi-24P", "Ka-50"}
 LANDS = {0x104: KOBULETI, 0x105: KOBULETI}
 HALF_RUNWAY, TOUCHDOWN = 7870 / 2 * FT / NM, 954 * FT / NM
 SETTLES = 60  # seconds in which a pilot who is talked down takes back two thirds of a deviation
+# comes by the overhead: down the axis at 1500 ft and 350 kt, a break over the runway, downwind, and a turn to a short final
+BREAKS = {0x106: KOBULETI}
+RUNWAY_HEADING, PATTERN_FEET, GRAVITY = 69, 1500, 9.80665
+
+
+def overhead(flight, field, tick=0.05):
+    """Where that flight is from SHOWN until it lands: a list of (time, east, north, metres, heading), one every `tick`."""
+    _, _, _, _, east, north, heading, speed, feet, climb, _ = flight
+    ahead = (math.sin(math.radians(RUNWAY_HEADING)), math.cos(math.radians(RUNWAY_HEADING)))
+    touchdown = tuple(field[i] * NM - ahead[i] * (HALF_RUNWAY - TOUCHDOWN) * NM for i in (0, 1))
+    ground = height(*touchdown) / FT
+    east, north, speed, pattern = east * NM, north * NM, speed * KT, ground + PATTERN_FEET
+    t, leg, way = SHOWN, "joining", []
+    while True:
+        way.append((t, east, north, feet * FT, heading % 360))
+        along = (east - touchdown[0]) * ahead[0] + (north - touchdown[1]) * ahead[1]  # metres past the touchdown point
+        left = (north - touchdown[1]) * ahead[0] - (east - touchdown[0]) * ahead[1]  # of the axis
+        turn, wanted, sink = 0.0, speed, 0.0  # degrees a second to the left, m/s, feet a second
+        if leg == "joining":
+            # 25 degrees of bank to roll out on the axis
+            radius, angle = speed ** 2 / (GRAVITY * math.tan(math.radians(25))), heading - RUNWAY_HEADING
+            sink = 1500 / 60 if t < SHOWN + 60 else 1750 / 60
+            if left <= radius * (1 - math.cos(math.radians(angle))):
+                turn = min(math.degrees(speed / radius), angle / tick)
+            leg = "initial" if angle < 1e-6 else leg
+        elif leg == "initial":
+            wanted, sink = 350 * KT, 1750 / 60
+            # what the turn left of a deviation is taken back slowly
+            heading = RUNWAY_HEADING + math.degrees(math.atan2(left, 2000.0))
+            leg = "break" if along >= (HALF_RUNWAY - TOUCHDOWN) * NM else leg
+        elif leg == "break":
+            # 3.5 g at first, less as it slows down
+            turned = RUNWAY_HEADING - heading
+            load = 3.5 - 1.6 * turned / 180
+            turn, wanted = min(math.degrees(GRAVITY * math.sqrt(load ** 2 - 1) / speed), (180 - turned) / tick), 230 * KT
+            if turned >= 180 - 1e-6:
+                leg, width = "downwind", left
+        elif leg == "downwind":
+            wanted = 180 * KT
+            leg = "base" if along <= -NM else leg
+        else:
+            wanted = 145 * KT
+            turned = RUNWAY_HEADING - heading - 180
+            turn = min(math.degrees(speed / (width / 2)), (180 - turned) / tick) if turned < 180 - 1e-6 else 0.0
+            to_fly = -along if turned >= 180 - 1e-6 else math.pi * width / 2 * (180 - turned) / 180 + NM
+            if to_fly <= 0:
+                return way
+            sink = max(feet - ground, 0) / (to_fly / speed)
+        braking = {"break": 4.0, "downwind": 1.5}.get(leg, 1.0)
+        speed += max(-braking * tick, min(1.0 * tick, wanted - speed))
+        feet = max(feet - sink * tick, pattern if leg in ("joining", "initial") else ground)
+        heading -= turn * tick
+        east, north = east + math.sin(math.radians(heading)) * speed * tick, north + math.cos(math.radians(heading)) * speed * tick
+        t += tick
 
 
 def state(flight, t):
     ident, _, kind, _, east, north, heading, speed, feet, climb, _ = flight
+    if ident in BREAKS and t > SHOWN:
+        way = WAYS[ident]
+        place = round((t - SHOWN) / (way[1][0] - way[0][0]))
+        return *way[min(place, len(way) - 1)][1:], place >= len(way) - 1
     travelled = speed * (t - SHOWN) / 3600
     east, north = east + math.sin(math.radians(heading)) * travelled, north + math.cos(math.radians(heading)) * travelled
     feet += climb * (t - SHOWN) / 60
@@ -106,6 +164,9 @@ def state(flight, t):
     # the Mi-24P follows the bottom of its valley
     altitude = ground + 120 if kind == "Mi-24P" else max(feet * FT, ground + 150)
     return east * NM, north * NM, altitude, heading, False
+
+
+WAYS = {flight[0]: overhead(flight, BREAKS[flight[0]]) for flight in FLIGHTS if flight[0] in BREAKS}
 
 
 def position(east, north, altitude, heading):

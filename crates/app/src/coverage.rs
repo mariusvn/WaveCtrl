@@ -10,7 +10,9 @@ use egui::{Color32, FontId, Rect, Sense, Stroke, Ui, Vec2};
 use i18n::tr;
 use picture::geometry::{self, METRES_PER_FOOT, METRES_PER_NM};
 use picture::{Flat, RadarState, RadarStatus};
+use scope::traffic::Traffic;
 use scope::{Canvas, View};
+use std::sync::{Arc, Weak};
 use ui::theme;
 
 const COLORS: [Color32; 6] = [
@@ -36,12 +38,28 @@ pub struct State {
     /// Kept apart from that of Control.
     view: View,
     is_view_placed: bool,
+    /// Without any aircraft; the labels of Control wait in theirs.
+    traffic: Traffic,
+    drawn_time_s: f64,
     outlines: Vec<Outline>,
+    /// Of the recording that all this was chosen and computed for.
+    world: Weak<world::World>,
 }
 
 impl Default for State {
     fn default() -> State {
-        State { altitude_ft: 3000.0, hidden_radars: vec![4], chosen_radar: 0, point: None, view: View::default(), is_view_placed: false, outlines: Vec::new() }
+        State { altitude_ft: 3000.0, hidden_radars: vec![4], chosen_radar: 0, point: None, view: View::default(), is_view_placed: false, traffic: Traffic::default(), drawn_time_s: 0.0, outlines: Vec::new(), world: Weak::new() }
+    }
+}
+
+impl State {
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+
+    /// And whether it is placed: false puts it back at the first place.
+    pub fn view_mut(&mut self) -> (&mut View, &mut bool) {
+        (&mut self.view, &mut self.is_view_placed)
     }
 }
 
@@ -50,6 +68,8 @@ struct Outline {
     radar: usize,
     altitude_ft: f64,
     from: Flat,
+    /// Of the blind cone, then the farthest seen, in each direction.
+    inner: Vec<Flat>,
     edge: Vec<Flat>,
 }
 
@@ -74,13 +94,16 @@ fn color(radar: usize) -> Color32 {
 
 /// Everything between the information bar and the status bar.
 pub fn show(app: &mut App, ui: &mut Ui) {
+    follow_recording(app);
     crate::bars::tool_palette(app, ui);
-    ui::panels::docks(app, ui, "Coverage");
+    if !app.panels_hidden {
+        ui::panels::docks(app, ui, "Coverage");
+    }
     refresh(app);
-    exchange_views(app);
+    exchange_scopes(app);
     if !app.is_view_placed {
-        // wider than Control, as in the mock-up
-        app.view = View { metres_per_point: METRES_PER_NM / 7.05, ..View::default() };
+        // wider than Control, as in the mock-up; where the radars are when they are far from the chart
+        app.view = View { centre: app.map_shapes.rings_centre, metres_per_point: METRES_PER_NM / 7.05, ..View::default() };
         app.view.rect = ui.available_rect_before_wrap();
         app.view.pan(egui::vec2(-2.0, 63.0));
         app.is_view_placed = true;
@@ -88,8 +111,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let nothing: &[picture::Contact] = &[];
     // sectors would be lost under the coverage, and hide its edges
     let layers = std::mem::take(&mut app.layers);
-    app.layers = scope::map::Layers { sectors: false, relief: layers.relief, rings: layers.rings, points: layers.points, ..Default::default() };
+    app.layers = scope::map::Layers { sectors: false, ..layers.clone() };
+    // a click chooses a point and a drag moves the map, whatever tool Control uses
+    let tool = std::mem::take(&mut app.work.tool);
     let (response, click) = crate::scope_area::show(app, ui, Some(nothing), draw_coverage, draw_point);
+    app.work.tool = tool;
     app.layers = layers;
     if click.is_some()
         && let Some(at) = response.interact_pointer_pos()
@@ -100,12 +126,24 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         altitude_slider(app, ui, response.rect);
         point_box(app, ui, response.rect);
     }
-    exchange_views(app);
+    exchange_scopes(app);
 }
 
-fn exchange_views(app: &mut App) {
+/// Radars are chosen by index and outlines depend on the terrain: another recording starts afresh, at the same altitude.
+fn follow_recording(app: &mut App) {
+    let Some(session) = &app.session else { return };
+    let world = &session.player.world;
+    if app.coverage.world.as_ptr() != Arc::as_ptr(world) {
+        app.coverage = State { altitude_ft: app.coverage.altitude_ft, world: Arc::downgrade(world), ..State::default() };
+    }
+}
+
+/// Between the scope of Control and the one of this view.
+fn exchange_scopes(app: &mut App) {
     std::mem::swap(&mut app.view, &mut app.coverage.view);
     std::mem::swap(&mut app.is_view_placed, &mut app.coverage.is_view_placed);
+    std::mem::swap(&mut app.traffic, &mut app.coverage.traffic);
+    std::mem::swap(&mut app.drawn_time_s, &mut app.coverage.drawn_time_s);
 }
 
 /// Computes the outlines that changed, one thread for each radar.
@@ -131,9 +169,12 @@ fn refresh(app: &mut App) {
             .into_iter()
             .map(|(radar, status)| {
                 scope.spawn(move || {
-                    let reach_m = radar::coverage(terrain, status.position, status.antenna_altitude_m, altitude_ft * METRES_PER_FOOT, status.echo_range_m, BEARINGS);
-                    let edge = reach_m.iter().enumerate().map(|(i, &reach_m)| geometry::offset(status.position, i as f64 * 360.0 / BEARINGS as f64, reach_m)).collect();
-                    Outline { radar, altitude_ft, from: status.position, edge }
+                    let cover = radar::coverage(terrain, status, altitude_ft * METRES_PER_FOOT, BEARINGS);
+                    let place = |(i, distance_m): (usize, f64)| geometry::offset(status.position, i as f64 * 360.0 / BEARINGS as f64, distance_m);
+                    let is_blind = cover.reach_m.iter().all(|&reach_m| reach_m <= cover.hole_m);
+                    let reach_m = if is_blind { Vec::new() } else { cover.reach_m };
+                    let inner = reach_m.iter().map(|&reach_m| reach_m.min(cover.hole_m)).enumerate().map(place).collect();
+                    Outline { radar, altitude_ft, from: status.position, inner, edge: reach_m.into_iter().enumerate().map(place).collect() }
                 })
             })
             .collect();
@@ -148,13 +189,17 @@ fn draw_coverage(app: &App, canvas: &mut Canvas) {
     let view = &app.view;
     for outline in &app.coverage.outlines {
         let line = color(outline.radar);
-        let centre = view.to_screen(outline.from);
-        let mut edge: Vec<egui::Pos2> = outline.edge.iter().map(|&position| view.to_screen(position)).collect();
-        edge.extend(edge.first().copied());
-        for ends in edge.windows(2) {
-            canvas.fill_triangle([centre, ends[0], ends[1]], line.gamma_multiply(0.12));
+        let closed = |places: &[Flat]| -> Vec<egui::Pos2> { places.iter().chain(places.first()).map(|&position| view.to_screen(position)).collect() };
+        let (inner, edge) = (closed(&outline.inner), closed(&outline.edge));
+        for (near, far) in inner.windows(2).zip(edge.windows(2)) {
+            canvas.fill_triangle([near[0], far[0], far[1]], line.gamma_multiply(0.12));
+            canvas.fill_triangle([near[0], far[1], near[1]], line.gamma_multiply(0.12));
         }
         canvas.polyline(&edge, 1.4, line);
+        // the blind cone, when it is large enough to be seen
+        if inner.first().is_some_and(|first| first.distance(view.to_screen(outline.from)) > 3.0) {
+            canvas.polyline(&inner, 1.0, line.gamma_multiply(0.7));
+        }
     }
     for (i, radar) in radars(app).iter().enumerate() {
         let place = view.to_screen(radar.position);
@@ -195,8 +240,7 @@ fn seen_at_point(app: &App) -> Vec<Seen> {
     let terrain = &session.player.world.terrain;
     let of_radar = |(radar, status): (usize, &RadarStatus)| {
         let sight = radar::lowest_visible(terrain, status.position, status.antenna_altitude_m, point);
-        let is_in_range = sight.distance_m <= status.echo_range_m.max(status.transponder_range_m.unwrap_or(0.0));
-        is_in_range.then(|| Seen { radar, lowest_ft: sight.lowest_visible_m / METRES_PER_FOOT, ridge_m: sight.ridge.map(|ridge| ridge.distance_m) })
+        radar::echo_heights_m(status, &sight).map(|(lowest_m, _)| Seen { radar, lowest_ft: lowest_m / METRES_PER_FOOT, ridge_m: sight.ridge.map(|ridge| ridge.distance_m) })
     };
     let mut seen: Vec<Seen> = session.picture().radars.iter().enumerate().filter(|(_, radar)| is_working(radar)).filter_map(of_radar).collect();
     seen.sort_by(|a, b| a.lowest_ft.total_cmp(&b.lowest_ft));

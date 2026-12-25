@@ -6,6 +6,7 @@ use super::talkdown::{Amount, FEET_PER_NM, Path};
 use crate::app::App;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Response, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use i18n::tr;
+use picture::pattern::Leg;
 use ui::theme;
 
 pub const FIRST_RANGE_NM: f64 = 10.0;
@@ -15,16 +16,16 @@ const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-const GROUND: Color32 = hex(0x0a100e);
-const GRID: Color32 = hex(0x2b3a34);
-const STRONG_GRID: Color32 = hex(0x3f5a4e);
-const AXIS_TEXT: Color32 = hex(0x8fa79b);
-const TITLE: Color32 = hex(0xc9d6cf);
-const PATH: Color32 = hex(0x8fe3b8);
-const LIMIT: Color32 = Color32::from_rgba_unmultiplied_const(0x5f, 0xae, 0x86, 178);
+pub const GROUND: Color32 = hex(0x0a100e);
+pub const GRID: Color32 = hex(0x2b3a34);
+pub const STRONG_GRID: Color32 = hex(0x3f5a4e);
+pub const AXIS_TEXT: Color32 = hex(0x8fa79b);
+pub const TITLE: Color32 = hex(0xc9d6cf);
+pub const PATH: Color32 = hex(0x8fe3b8);
+pub const LIMIT: Color32 = Color32::from_rgba_unmultiplied_const(0x5f, 0xae, 0x86, 178);
 pub const CAUTION: Color32 = hex(0xffd84a);
-const FOLLOWED: Color32 = hex(0xf4f7f8);
-const OTHER: Color32 = hex(0xb5c0ba);
+pub const FOLLOWED: Color32 = hex(0xf4f7f8);
+pub const OTHER: Color32 = hex(0xb5c0ba);
 pub const RUNWAY: Color32 = hex(0xc9d2d6);
 
 /// How much is left beyond the limits at the farthest distance.
@@ -75,7 +76,7 @@ impl Plot {
     }
 }
 
-fn text(size: f32) -> FontId {
+pub fn text(size: f32) -> FontId {
     FontId::proportional(size)
 }
 
@@ -177,13 +178,27 @@ fn draw_flights(app: &App, ui: &Ui, painter: &Painter, plot: &Plot, path: &Path,
     let others = (0..state.sequence.len()).filter(|&index| Some(index) != followed);
     for index in followed.into_iter().chain(others) {
         let inbound = &state.sequence[index];
-        let Some(fix) = inbound.fix.filter(|fix| fix.to_go_nm <= plot.range_nm) else { continue };
         let color = if followed == Some(index) { FOLLOWED } else { OTHER };
-        if let Some(trail) = state.trails.iter().find(|trail| trail.subject == inbound.subject) {
+        let trail = state.trails.iter().find(|trail| trail.subject == inbound.subject);
+        if inbound.is_lost() {
+            // the last places where it was seen, and no aircraft
+            if let Some((trail, last)) = trail.and_then(|trail| Some((trail, trail.points.first()?))).filter(|(_, last)| (0.0..=plot.range_nm).contains(&last.to_go_nm)) {
+                draw_trail(painter, plot, &trail.points, f64::MIN, color);
+                label(painter, plot.deviation(last.to_go_nm, last.right_ft), &[(tr!("Lost"), CAUTION, false), (inbound.name.as_str(), color, true)], &mut taken);
+            }
+            continue;
+        }
+        // those of the overhead fly along the same axis before their break, and after their base turn
+        let leg = inbound.leg_in_pattern().filter(|leg| matches!(leg, Leg::Initial | Leg::Final));
+        let Some(fix) = inbound.fix.or(leg.map(|_| inbound.seen)).filter(|fix| fix.to_go_nm <= plot.range_nm) else { continue };
+        if let Some(trail) = trail {
             draw_trail(painter, plot, &trail.points, fix.to_go_nm, color);
         }
         let beside = plot.deviation(fix.to_go_nm, fix.right_ft);
-        let (words, words_color) = course_words(fix.right_ft, path.course_amount(&fix), color);
+        let (words, words_color) = match leg {
+            Some(leg) => (super::leg_text(leg).to_string(), color),
+            None => course_words(fix.right_ft, path.course_amount(&fix), color),
+        };
         let over = fix.altitude_ft.zip(path.high_ft(&fix)).zip(path.glide_amount(&fix));
         if let Some(((altitude_ft, high_ft), amount)) = over {
             let place = plot.height(fix.to_go_nm, altitude_ft);
@@ -191,7 +206,7 @@ fn draw_flights(app: &App, ui: &Ui, painter: &Painter, plot: &Plot, path: &Path,
             if place.y > plot.side.top() - 8.0 {
                 cross(painter, place, color);
             }
-            let (glide_words, glide_color) = glide_words(high_ft, amount, color);
+            let (glide_words, glide_color) = if leg.is_some() { (words.clone(), color) } else { glide_words(high_ft, amount, color) };
             let at = pos2(place.x, place.y.max(plot.side.top() + 40.0));
             label(painter, at, &[(glide_words.as_str(), glide_color, false), (inbound.name.as_str(), color, true)], &mut taken);
             label(painter, beside, &[(words.as_str(), words_color, false)], &mut taken);
@@ -207,7 +222,7 @@ fn draw_flights(app: &App, ui: &Ui, painter: &Painter, plot: &Plot, path: &Path,
     response.clicked().then_some(index)
 }
 
-fn remember_nearest(nearest: &mut Option<(f32, usize)>, pointer: Option<Pos2>, place: Pos2, index: usize) {
+pub fn remember_nearest(nearest: &mut Option<(f32, usize)>, pointer: Option<Pos2>, place: Pos2, index: usize) {
     let distance = pointer.map_or(f32::MAX, |pointer| pointer.distance(place));
     if distance < 16.0 && nearest.is_none_or(|(least, _)| distance < least) {
         *nearest = Some((distance, index));
@@ -218,7 +233,7 @@ fn draw_trail(painter: &Painter, plot: &Plot, points: &[TrailPoint], to_go_nm: f
     let mut opacity = 0.72;
     for point in points {
         // not under the cross, nor farther than the picture
-        if plot.x(to_go_nm) - plot.x(point.to_go_nm) < 6.0 || point.to_go_nm > plot.range_nm {
+        if point.to_go_nm - to_go_nm < 6.0 / plot.side.width() as f64 * plot.range_nm || point.to_go_nm > plot.range_nm {
             continue;
         }
         let color = color.gamma_multiply(opacity);
@@ -233,14 +248,14 @@ fn draw_trail(painter: &Painter, plot: &Plot, points: &[TrailPoint], to_go_nm: f
     }
 }
 
-fn cross(painter: &Painter, at: Pos2, color: Color32) {
+pub fn cross(painter: &Painter, at: Pos2, color: Color32) {
     let stroke = Stroke::new(2.2_f32, color);
     painter.line_segment([at - vec2(8.0, 0.0), at + vec2(8.0, 0.0)], stroke);
     painter.line_segment([at - vec2(0.0, 8.0), at + vec2(0.0, 8.0)], stroke);
 }
 
 /// Lines above an aircraft, the lowest first: text, colour, whether it is a name. They go up when another one has the place.
-fn label(painter: &Painter, aircraft: Pos2, lines: &[(&str, Color32, bool)], taken: &mut Vec<Rect>) {
+pub fn label(painter: &Painter, aircraft: Pos2, lines: &[(&str, Color32, bool)], taken: &mut Vec<Rect>) {
     let galleys: Vec<_> = lines.iter().map(|&(words, color, is_name)| (painter.layout_no_wrap(words.to_string(), if is_name { theme::semibold(14.0) } else { text(14.0) }, color), color)).collect();
     let width = galleys.iter().map(|(galley, _)| galley.size().x).fold(0.0, f32::max);
     let height = 18.0 * lines.len() as f32;
@@ -259,7 +274,7 @@ fn label(painter: &Painter, aircraft: Pos2, lines: &[(&str, Color32, bool)], tak
 }
 
 /// Mode C comes by hundreds of feet and the tracker smooths it: more than tens would be a lie.
-fn rounded_feet(feet: f64) -> String {
+pub fn rounded_feet(feet: f64) -> String {
     i18n::group_digits((feet.abs() / 10.0).round() as i64 * 10)
 }
 
@@ -291,7 +306,7 @@ mod tests {
     #[test]
     fn the_picture_is_that_of_the_mock_up() {
         let runway = Runway { name: "07".into(), true_heading_deg: 69.0, length_ft: 7870.0, glide_path_deg: 3.0, decision_altitude_ft: 245.0 };
-        let airfield = Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [0.0, 0.0], elevation_ft: 45.0, runway };
+        let airfield = Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [0.0, 0.0], elevation_ft: 45.0, runway, pattern: Default::default() };
         let plot = Plot::new(Rect::from_min_size(Pos2::ZERO, vec2(1220.0, 642.0)), &Path::new(&airfield, 0.0), 10.0);
         let is_near = |place: Pos2, x: f32, y: f32| (place - pos2(x, y)).length() < 2.0;
         assert!(is_near(plot.height(0.0, 45.0), 1150.0, 327.8) && is_near(plot.height(10.0, 3229.0), 80.0, 98.0), "{:?}", plot.height(10.0, 3229.0));

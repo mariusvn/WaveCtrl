@@ -1,11 +1,14 @@
 //! Orders in plain words: the command line says what it understood, the status bar and Debrief what was done.
 
 use i18n::tr;
-use picture::Order;
+use picture::{Approach, BreakSide, Order};
 
 /// "Clear ENFLD11 to flight level 160".
 pub fn describe(name: &str, order: &Order) -> String {
     match order {
+        Order::Approach(Approach::Straight) => tr!("Bring {name} straight in", name = name),
+        Order::Approach(Approach::Break(BreakSide::Left)) => tr!("Bring {name} by the overhead, break left", name = name),
+        Order::Approach(Approach::Break(BreakSide::Right)) => tr!("Bring {name} by the overhead, break right", name = name),
         Order::Announce => tr!("Announce {name}", name = name),
         Order::Assume => tr!("Assume {name}", name = name),
         Order::Transfer(sector) => tr!("Transfer {name} to {sector}", name = name, sector = sector),
@@ -24,6 +27,9 @@ pub fn describe(name: &str, order: &Order) -> String {
         Order::DeclareHostile => tr!("Declare {name} hostile", name = name),
         Order::DeclareFriend => tr!("Declare {name} friend", name = name),
         Order::DeclareUnknown => tr!("Declare {name} unknown", name = name),
+        Order::DeclareNeutral => tr!("Declare {name} neutral", name = name),
+        Order::MatchPlan(callsign) => tr!("Match {name} with the plan of {callsign}", name = name, callsign = callsign),
+        Order::UnmatchPlan => tr!("Take the flight plan back from {name}", name = name),
         Order::Name(new_name) => tr!("Name {name} {new_name}", name = name, new_name = new_name),
         Order::Note(note) => tr!("Note on {name}: {note}", name = name, note = note),
     }

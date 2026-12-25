@@ -1,37 +1,83 @@
 //! What is being worked on: a recording played as if it were live, with its exercise, and what the controller does with it.
 
 use crate::player::{Moment, Player};
-use picture::{Board, Chart, Command, Conflict, Contact, Exercise, FlightPlan, Order, Picture, Subject, Work};
+use crate::practice;
+use crate::saved_session::{self, SavedSession};
+use i18n::tr;
+use picture::geometry::{METRES_PER_NM, distance_m};
+use picture::{Board, Chart, Command, Conflict, Contact, Exercise, Flat, FlightPlan, Order, Picture, Placement, Subject, Work};
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use world::{Side, Terrain, World};
 
-/// Read from the disk, off the interface's thread.
+/// The position held where the chart has no sector to give: it is shown as it is, and no sector has this code.
+const NO_POSITION: &str = "—";
+/// From the origin, the scope still finds the traffic by itself.
+const NEAR_CHART_M: f64 = 100.0 * METRES_PER_NM;
+/// Without any order, the moment where one stopped is worth keeping from there on.
+const WORTH_KEEPING_S: f64 = 60.0;
+
+/// A recording and what goes with it, from the disk or from the program itself.
+pub struct Files {
+    pub path: PathBuf,
+    /// Names what is kept of the recording (`saved_session::key_of`).
+    pub key: String,
+    pub recording: feed::Loaded,
+    pub terrain: Option<Cow<'static, [u8]>>,
+    pub exercise: Option<Cow<'static, str>>,
+}
+
+/// Made off the interface's thread.
 pub struct Opened {
     pub path: PathBuf,
+    pub key: String,
     pub world: Arc<World>,
+    /// Its traffic is where the chart is.
+    pub is_on_chart: bool,
+    /// The chart where this recording has it; an empty one elsewhere.
+    pub chart: Arc<Chart>,
     pub exercise: Exercise,
     pub relief: Option<scope::Relief>,
     /// Lines of the recording that could not be read.
     pub damaged_lines: usize,
+    /// What was done with this recording the last time: `saved_session::Reader` fills it.
+    pub saved: Option<SavedSession>,
+    /// Why what was done could not be taken back.
+    pub problem: Option<String>,
 }
 
 pub struct Session {
     /// "Senaki, morning traffic".
     pub title: String,
     pub path: PathBuf,
+    pub key: String,
     pub player: Player,
     pub relief: Option<scope::Relief>,
     pub damaged_lines: usize,
+    /// Otherwise its places, its coordinates and its bullseye mean nothing here.
+    pub is_on_chart: bool,
+    /// Where this recording has it.
+    pub chart: Arc<Chart>,
     pub exercise: Exercise,
     pub plans: Vec<Arc<FlightPlan>>,
+    /// The commands of the exercise and those of the user.
     pub board: Board,
-    /// How many commands came with the exercise or the user, before this session.
-    pub is_changed: bool,
+    /// Those of the user alone, in the order they were given, former sessions included.
+    given: Vec<Command>,
+    /// Another number after each thing done that must be kept.
+    pub change_number: u64,
+    /// Something of it is kept already.
+    is_kept: bool,
+    /// Told once the recording is open, and whether it is a problem.
+    opening_message: Option<(String, bool)>,
     pub start_unix_s: i64,
     pub duration_s: f64,
 
+    /// Debrief was last asked for what no radar sees.
+    explains: bool,
     /// The last moment the player gave, and what follows from it.
     pub moment: Moment,
     pub works: HashMap<Subject, Work>,
@@ -51,47 +97,159 @@ fn beside(path: &Path, extension: &str) -> PathBuf {
     path.with_file_name(format!("{stem}.{extension}"))
 }
 
+/// What a file beside a recording holds. None when there is no such file; one that cannot be read is an error: without its terrain a
+/// recording would show what the mountains hide.
+fn unless_absent<T>(path: &Path, read: io::Result<T>) -> Result<Option<T>, String> {
+    match read {
+        Ok(content) => Ok(Some(content)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+impl Files {
+    fn read(path: &Path) -> Result<Files, String> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let key = std::fs::File::open(path).and_then(|mut file| saved_session::key_of(&name, &mut file));
+        let (terrain, exercise) = (beside(path, "terrain"), beside(path, "exercise.ron"));
+        Ok(Files {
+            recording: feed::read(path)?,
+            key: key.map_err(|e| format!("{}: {e}", path.display()))?,
+            terrain: unless_absent(&terrain, std::fs::read(&terrain))?.map(Cow::Owned),
+            exercise: unless_absent(&exercise, std::fs::read_to_string(&exercise))?.map(Cow::Owned),
+            path: path.to_path_buf(),
+        })
+    }
+}
+
+/// `practice::path` opens what the program holds.
 pub fn open(path: &Path, chart: &Chart) -> Result<Opened, String> {
-    let loaded = feed::read(path)?;
-    let terrain_path = beside(path, "terrain");
-    let terrain = match std::fs::read(&terrain_path) {
-        Ok(bytes) => Terrain::parse(&bytes).map_err(|e| format!("{}: {e}", terrain_path.display()))?,
-        Err(_) => Terrain::flat(),
+    build(if practice::is_practice(path) { practice::files()? } else { Files::read(path)? }, chart)
+}
+
+fn build(files: Files, chart: &Chart) -> Result<Opened, String> {
+    let could_not_read = |extension: &str, error: String| format!("{}: {error}", beside(&files.path, extension).display());
+    let terrain = match &files.terrain {
+        Some(bytes) => Terrain::parse(bytes).map_err(|e| could_not_read("terrain", e))?,
+        None => Terrain::flat(),
     };
-    let exercise_path = beside(path, "exercise.ron");
-    let exercise: Exercise = match std::fs::read_to_string(&exercise_path) {
-        Ok(text) => ron::from_str(&text).map_err(|e| format!("{}: {e}", exercise_path.display()))?,
-        Err(_) => Exercise::default(),
+    let mut exercise: Exercise = match &files.exercise {
+        Some(text) => ron::from_str(text).map_err(|e| could_not_read("exercise.ron", e.to_string()))?,
+        None => Exercise::default(),
     };
-    let relief = (!terrain.is_flat()).then(|| scope::Relief::new(terrain.columns(), terrain.rows(), terrain.west_m(), terrain.south_m(), terrain.cell_m(), terrain.heights()));
-    let mut stations = radar::stations(&loaded.recording, &chart.airfield_radars, Side::Blue);
+    let recording = files.recording.recording;
+    let placement = Placement::of(chart, &recording.anchors);
+    let is_on_chart = placement.is_some();
+    // nothing of a chart of elsewhere holds here
+    let mut placed = placement.map_or_else(Chart::default, |placement| Chart { placement: placement.clone(), ..placement.placed(chart) });
+    placed.bullseye = recording.bullseye(Side::Blue).or(placed.bullseye);
+    placed.variation_deg = exercise.variation_deg.unwrap_or(placed.variation_deg);
+    if exercise.position.is_empty() {
+        exercise.position = placed.sectors.first().map_or(NO_POSITION, |sector| sector.code.as_str()).to_string();
+    }
+    let mut stations = radar::stations(&recording, &placed.airfield_radars, Side::Blue);
     // a controller calls their own AWACS as its flight plan does
     for station in &mut stations {
         if let Some(plan) = exercise.plans.iter().find(|plan| plan.spoken == station.name) {
             station.name = plan.callsign.clone();
         }
     }
-    let damaged_lines = loaded.damage_count;
-    Ok(Opened { path: path.to_path_buf(), world: Arc::new(World { recording: loaded.recording, terrain, stations }), exercise, relief, damaged_lines })
+    Ok(Opened {
+        path: files.path,
+        key: files.key,
+        relief: relief_of(&terrain),
+        world: Arc::new(World { recording, terrain, stations }),
+        is_on_chart,
+        chart: Arc::new(placed),
+        exercise,
+        damaged_lines: files.recording.damage_count,
+        saved: None,
+        problem: None,
+    })
+}
+
+/// None when there is no terrain.
+pub fn relief_of(terrain: &Terrain) -> Option<scope::Relief> {
+    (!terrain.is_flat()).then(|| scope::Relief::new(terrain.columns(), terrain.rows(), terrain.west_m(), terrain.south_m(), terrain.cell_m(), terrain.heights()))
+}
+
+/// In the middle of `places`, whatever a few strays do.
+fn median(places: impl Iterator<Item = Flat>) -> Option<Flat> {
+    let (mut easts, mut norths): (Vec<f64>, Vec<f64>) = places.map(|[east, north]| (east, north)).unzip();
+    let middle = |values: &mut Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        values.get(values.len() / 2).copied()
+    };
+    Some([middle(&mut easts)?, middle(&mut norths)?])
+}
+
+impl Opened {
+    /// Where one stopped the last time; none at the very end, where nothing is left to do.
+    pub fn resumes_at_s(&self) -> Option<f64> {
+        let last_s = self.world.recording.duration_s - 1.0;
+        self.saved.as_ref().map(|saved| saved.time_s).filter(|time_s| (1.0..last_s).contains(time_s))
+    }
+
+    /// The first that matters.
+    fn message(&self, start_unix_s: i64) -> Option<(String, bool)> {
+        if let Some(problem) = &self.problem {
+            return Some((problem.clone(), true));
+        }
+        if self.damaged_lines > 0 {
+            return Some((tr!("{count} damaged lines were skipped", count = self.damaged_lines), true));
+        }
+        if self.world.stations.is_empty() {
+            return Some((tr!("No radar of your side in this recording: the scope stays empty").to_string(), true));
+        }
+        if let Some(time_s) = self.resumes_at_s() {
+            return Some((tr!("Taken back where you stopped, at {time}", time = clock_text(start_unix_s, time_s)), false));
+        }
+        self.exercise.plans.is_empty().then(|| (tr!("No flight plan came with this recording: flights are tracks, with the code they answer").to_string(), false))
+    }
+}
+
+/// "09:42:18".
+fn clock_text(start_unix_s: i64, time_s: f64) -> String {
+    let second = second_of_day(start_unix_s, time_s);
+    format!("{:02}:{:02}:{:02}", second / 3600, second / 60 % 60, second % 60)
+}
+
+fn second_of_day(start_unix_s: i64, time_s: f64) -> u32 {
+    (start_unix_s + time_s.floor() as i64).rem_euclid(86_400) as u32
 }
 
 impl Session {
+    /// Computes the first picture: too long for the interface's thread.
     pub fn new(opened: Opened, start_s: f64, repaint: impl Fn() + Send + 'static) -> Session {
         let recording = &opened.world.recording;
         let file_stem = opened.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let title = [&opened.exercise.title, &recording.title].into_iter().find(|title| !title.is_empty()).cloned().unwrap_or(file_stem);
         let (start_unix_s, duration_s) = (recording.start_unix_s, recording.duration_s);
+        let opening_message = opened.message(start_unix_s);
         let player = Player::new(opened.world.clone(), Side::Blue, start_s, repaint);
+        let mut board = Board::new(opened.exercise.commands.clone());
+        let is_kept = opened.saved.is_some();
+        let mut given = opened.saved.map(|saved| saved.commands).unwrap_or_default();
+        // an exercise that was saved beside the recording holds some of them already
+        given.retain(|command| command.time_s.is_finite() && !opened.exercise.commands.contains(command));
+        given.iter().cloned().for_each(|command| board.give(command));
         let mut session = Session {
             title,
             path: opened.path,
+            key: opened.key,
             moment: player.moment(),
             player,
             relief: opened.relief,
             damaged_lines: opened.damaged_lines,
+            is_on_chart: opened.is_on_chart,
+            chart: opened.chart,
+            explains: false,
             plans: opened.exercise.plans.iter().cloned().map(Arc::new).collect(),
-            board: Board::new(opened.exercise.commands.clone()),
-            is_changed: false,
+            board,
+            given,
+            change_number: 0,
+            is_kept,
+            opening_message,
             exercise: opened.exercise,
             start_unix_s,
             duration_s,
@@ -112,10 +270,18 @@ impl Session {
         }
     }
 
+    /// What no radar sees is the truth: it is asked for while Debrief shows it, and at no other time. Call it at each frame.
+    pub fn explain(&mut self, is_wanted: bool) {
+        if self.explains != is_wanted {
+            self.explains = is_wanted;
+            self.player.explain(is_wanted);
+        }
+    }
+
     fn follow(&mut self) {
         self.works = self.board.works_at(self.moment.picture.time_s);
         self.contacts = picture::flight::contacts(&self.moment.picture, &self.plans, &self.works);
-        self.conflicts = picture::conflict::find(&self.contacts);
+        self.conflicts = picture::conflict::find(&self.contacts, &self.chart.airfields);
         // an alert that ended may come back: it must be seen again
         self.acknowledged.retain(|pair| self.conflicts.iter().any(|conflict| conflict.between == *pair));
     }
@@ -130,9 +296,72 @@ impl Session {
     }
 
     pub fn give(&mut self, subject: &Subject, order: Order) {
-        self.board.give(Command { time_s: self.time_s(), subject: subject.clone(), order });
-        self.is_changed = true;
+        let command = Command { time_s: self.time_s(), subject: subject.clone(), order };
+        self.board.give(command.clone());
+        self.given.push(command);
+        self.change_number += 1;
         self.follow();
+    }
+
+    /// Whether the user gave any order.
+    pub fn has_orders(&self) -> bool {
+        !self.given.is_empty()
+    }
+
+    /// Back to the commands of the exercise alone. Then call `Keeper::forget`.
+    pub fn forget_orders(&mut self) {
+        self.given.clear();
+        self.board = Board::new(self.exercise.commands.clone());
+        self.acknowledged.clear();
+        self.is_kept = false;
+        self.change_number += 1;
+        self.follow();
+    }
+
+    /// What must be found again at the next opening. None as long as nothing is worth it: a practice begun again does not erase the
+    /// former one before the first order.
+    pub fn to_save(&self) -> Option<SavedSession> {
+        let is_followed = self.time_s() >= WORTH_KEEPING_S && !practice::is_practice(&self.path);
+        (self.has_orders() || self.is_kept || is_followed).then(|| SavedSession { title: self.title.clone(), time_s: self.time_s(), commands: self.given.clone() })
+    }
+
+    /// The exercise as it is now, with every order given.
+    pub fn exercise_now(&self) -> Exercise {
+        let position = if self.exercise.position == NO_POSITION { String::new() } else { self.exercise.position.clone() };
+        Exercise {
+            title: self.title.clone(),
+            position,
+            plans: self.plans.iter().map(|plan| FlightPlan::clone(plan)).collect(),
+            commands: self.board.all().to_vec(),
+            ..self.exercise.clone()
+        }
+    }
+
+    /// Where an exercise is found again with the recording.
+    pub fn exercise_path(&self) -> PathBuf {
+        beside(&self.path, "exercise.ron")
+    }
+
+    /// "senaki.terrain": the file that would bring the mountains.
+    pub fn terrain_name(&self) -> String {
+        beside(&self.path, "terrain").file_name().unwrap_or_default().to_string_lossy().into_owned()
+    }
+
+    /// For the status bar, once the recording is open: what one should know first, and whether it is a problem.
+    pub fn take_opening_message(&mut self) -> Option<(String, bool)> {
+        self.opening_message.take()
+    }
+
+    /// Where the scope should look when the traffic is far from the chart: around what the radars see now, else around the radars
+    /// themselves. None: the chart's own place.
+    pub fn suggested_centre(&self) -> Option<Flat> {
+        if self.is_on_chart {
+            let placement = &self.chart.placement;
+            return (!placement.is_same_map()).then(|| placement.on_map([0.0, 0.0]));
+        }
+        let picture = self.picture();
+        let seen = median(picture.tracks.iter().map(|track| track.position)).or_else(|| median(picture.radars.iter().map(|radar| radar.position)));
+        seen.filter(|&centre| distance_m([0.0, 0.0], centre) > NEAR_CHART_M)
     }
 
     pub fn contact(&self, subject: &Subject) -> Option<&Contact> {
@@ -151,13 +380,12 @@ impl Session {
     }
 
     pub fn second_of_day(&self, time_s: f64) -> u32 {
-        (self.start_unix_s + time_s.floor() as i64).rem_euclid(86_400) as u32
+        second_of_day(self.start_unix_s, time_s)
     }
 
     /// "09:42:18".
     pub fn clock(&self, time_s: f64) -> String {
-        let second = self.second_of_day(time_s);
-        format!("{:02}:{:02}:{:02}", second / 3600, second / 60 % 60, second % 60)
+        clock_text(self.start_unix_s, time_s)
     }
 
     /// "09:42".
@@ -170,10 +398,89 @@ impl Session {
 mod tests {
     use super::*;
 
+    fn chart() -> Chart {
+        ron::from_str::<Chart>(include_str!("../data/georgia.ron")).unwrap().from_nautical()
+    }
+
+    /// Opens `content` alone in a folder of its own.
+    fn open_alone(name: &str, content: &[u8]) -> Opened {
+        let folder = std::env::temp_dir().join(format!("wavectrl-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(format!("{name}.acmi"));
+        std::fs::write(&path, content).unwrap();
+        let opened = open(&path, &chart());
+        std::fs::remove_dir_all(&folder).unwrap();
+        opened.unwrap()
+    }
+
     #[test]
     fn files_beside_a_recording() {
         for name in ["senaki.acmi", "senaki.zip.acmi", "senaki.txt.acmi"] {
             assert_eq!(beside(&Path::new("samples").join(name), "terrain"), Path::new("samples").join("senaki.terrain"));
         }
+    }
+
+    #[test]
+    fn a_recording_of_the_chart_opens_without_anything_beside_it() {
+        let opened = open_alone("alone", practice::RECORDING);
+        assert!(opened.relief.is_none() && opened.exercise.plans.is_empty() && opened.exercise.position == "SA");
+        let mut session = Session::new(opened, 300.0, || {});
+        assert!(!session.contacts.is_empty() && session.contacts.iter().all(|contact| contact.plan.is_none()));
+        assert_eq!(session.suggested_centre(), None);
+        assert!(session.take_opening_message().is_some_and(|(_, is_problem)| !is_problem));
+    }
+
+    /// Opened as a flat world, it would show what the mountains hide.
+    #[test]
+    fn a_terrain_that_cannot_be_read_is_an_error() {
+        let folder = std::env::temp_dir().join(format!("wavectrl-unreadable-{}", std::process::id()));
+        // a folder where the file should be: it exists, and no system reads it
+        std::fs::create_dir_all(folder.join("alone.terrain")).unwrap();
+        std::fs::write(folder.join("alone.acmi"), practice::RECORDING).unwrap();
+        let opened = open(&folder.join("alone.acmi"), &chart());
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(opened.err().is_some_and(|error| error.contains("alone.terrain")));
+    }
+
+    /// As DCS gives them: metres from an origin far away from Senaki.
+    #[test]
+    fn a_recording_of_elsewhere_is_shown_where_its_radars_are() {
+        let mut text = String::from("FileType=text/acmi/tacview\nFileVersion=2.2\n0,ReferenceTime=2026-12-24T09:00:00Z\n#0\n");
+        text += "1,T=0|0|100|0|0|0|650000|-280000|0,Type=Ground+Static+AntiAircraft,Name=55G6 EWR,Color=Blue\n";
+        for second in 0..60 {
+            text += &format!("#{second}\n2,T=0|0|8000|0|0|0|{}|-250000|90,Type=Air+FixedWing,Name=F-16C_50,Color=Red\n", 660_000 + second * 200);
+        }
+        let opened = open_alone("elsewhere", text.as_bytes());
+        assert_eq!((opened.world.stations.len(), opened.exercise.position.as_str()), (1, NO_POSITION));
+        let session = Session::new(opened, 50.0, || {});
+        let centre = session.suggested_centre().unwrap();
+        assert!(distance_m(centre, [650_000.0, -280_000.0]) < 60_000.0, "{centre:?}");
+        assert_eq!(session.exercise_now().position, "");
+    }
+
+    #[test]
+    fn a_session_is_taken_back_as_it_was_left() {
+        let chart = chart();
+        let open_practice = || open(&practice::path(), &chart).unwrap();
+        let mut session = Session::new(open_practice(), 100.0, || {});
+        assert_eq!(session.to_save(), None);
+        let subject = Subject::Callsign("HAWG41".into());
+        session.give(&subject, Order::Level(50));
+        let taken_back = |saved: Option<SavedSession>| {
+            let opened = Opened { saved, ..open_practice() };
+            let start_s = opened.resumes_at_s().unwrap_or(0.0);
+            Session::new(opened, start_s, || {})
+        };
+        let mut again = taken_back(session.to_save());
+        assert!(again.time_s() == 100.0 && again.board == session.board && again.works == session.works);
+        assert_eq!(again.to_save(), session.to_save());
+
+        // an exercise saved with the orders in it does not give them twice
+        let saved = session.to_save();
+        let opened = Opened { saved, exercise: session.exercise_now(), ..open_practice() };
+        assert_eq!(Session::new(opened, 100.0, || {}).board.all().len(), session.board.all().len());
+
+        again.forget_orders();
+        assert!(!again.has_orders() && again.to_save().is_none() && again.board.all() == again.exercise.commands);
     }
 }

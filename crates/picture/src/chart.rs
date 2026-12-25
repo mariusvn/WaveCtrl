@@ -1,7 +1,7 @@
 //! The published chart of a theatre: what is drawn under the traffic. Read from a data file (`crates/app/data/georgia.ron`).
 //! Positions in the file are nautical miles east and north of the origin; `Chart::from_nautical` turns them into flat metres.
 
-use crate::Flat;
+use crate::{BreakSide, Flat};
 use crate::geometry::METRES_PER_NM;
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,9 @@ pub struct Chart {
     pub minimum_areas: Vec<MinimumArea>,
     /// Radars of airfields, which are not objects of a recording.
     pub airfield_radars: Vec<AirfieldRadar>,
+    /// Where the recording has it; not in the file.
+    #[serde(skip)]
+    pub placement: crate::Placement,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,6 +42,28 @@ pub struct Airfield {
     pub position: Flat,
     pub elevation_ft: f64,
     pub runway: Runway,
+    /// Usual one when the file says nothing.
+    #[serde(default)]
+    pub pattern: Pattern,
+}
+
+/// The military overhead pattern of the runway in use (`crate::pattern`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pattern {
+    /// Above the airfield.
+    pub height_ft: f64,
+    pub side: BreakSide,
+    /// From the threshold back to the initial point.
+    pub initial_nm: f64,
+    /// Between two aircraft of one formation.
+    pub break_interval_s: f64,
+}
+
+impl Default for Pattern {
+    fn default() -> Pattern {
+        Pattern { height_ft: 1500.0, side: BreakSide::Left, initial_nm: 5.0, break_interval_s: 5.0 }
+    }
 }
 
 /// The runway in use, seen from its threshold.
@@ -114,6 +139,7 @@ impl Chart {
 
     /// Latitude and longitude of a flat position, to be read by a person: nothing is computed from them.
     pub fn latitude_longitude(&self, position: Flat) -> [f64; 2] {
+        let position = self.placement.on_chart(position);
         let latitude = self.origin_latitude + position[1] / METRES_PER_NM / 60.0;
         [latitude, self.origin_longitude + position[0] / METRES_PER_NM / (60.0 * self.origin_latitude.to_radians().cos())]
     }
@@ -141,7 +167,7 @@ mod tests {
     #[test]
     fn the_right_of_the_final_is_the_pilots_right() {
         let runway = Runway { name: "09".into(), true_heading_deg: 90.0, length_ft: 0.0, glide_path_deg: 3.0, decision_altitude_ft: 200.0 };
-        let airfield = Airfield { name: "Test".into(), code: "TST".into(), position: [1000.0, 0.0], elevation_ft: 0.0, runway };
+        let airfield = Airfield { name: "Test".into(), code: "TST".into(), position: [1000.0, 0.0], elevation_ft: 0.0, runway, pattern: Pattern::default() };
         let [before, right] = airfield.along_and_right_of_final([0.0, -50.0]);
         assert!((before - 1000.0).abs() < 1e-6 && (right - 50.0).abs() < 1e-6);
     }

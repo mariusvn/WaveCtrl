@@ -17,6 +17,8 @@ const SEARCH_MARGIN_M: f64 = 6000.0;
 /// What a hard turn may add between two plots, one standard deviation: metres for one second, then growing with the square of time.
 const TURN_ALLOWANCE_M: f64 = 16.0;
 const LARGEST_TURN_ALLOWANCE_M: f64 = 1500.0;
+/// Even between two radars that look at nearly the same moment: the track may not have noticed yet that the aircraft turns.
+const SMALLEST_TURN_ALLOWANCE_M: f64 = 100.0;
 
 /// Position and velocity, by a Kalman filter: each radar counts for what its error is worth, so that several refresh one track
 /// without a zigzag.
@@ -115,7 +117,7 @@ impl Movement {
         if distance_m > SEARCH_MARGIN_M + FASTEST_MPS * elapsed_s {
             return None;
         }
-        let allowance_m = (TURN_ALLOWANCE_M * elapsed_s * elapsed_s).min(LARGEST_TURN_ALLOWANCE_M);
+        let allowance_m = (TURN_ALLOWANCE_M * elapsed_s * elapsed_s).clamp(SMALLEST_TURN_ALLOWANCE_M, LARGEST_TURN_ALLOWANCE_M);
         let surprise = self.predicted(time_s, self.restlessness).surprise(position, spread, allowance_m * allowance_m);
         Some((surprise.squared, distance_m))
     }

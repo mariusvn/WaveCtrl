@@ -36,6 +36,13 @@ pub struct Look<'a> {
     pub terrain: &'a Terrain,
 }
 
+impl Look<'_> {
+    /// What its transponder says at that moment.
+    pub fn squawk(&self) -> Option<u16> {
+        self.aircraft.squawk_at(self.time_s)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Answer {
     /// Why there is no echo, if there is none.
@@ -71,7 +78,7 @@ impl Detector for OurModel {
 
         let echo_range_m = model.echo_range_m();
         let is_in_echo_range = distance_m <= echo_range_m;
-        let is_in_transponder_range = look.aircraft.squawk.is_some() && model.transponder_range_m().is_some_and(|range_m| distance_m <= range_m);
+        let is_in_transponder_range = look.squawk().is_some() && model.transponder_range_m().is_some_and(|range_m| distance_m <= range_m);
         if !is_in_echo_range && !is_in_transponder_range {
             return nothing(Reason::OutOfRange { distance_m, range_m: echo_range_m });
         }
@@ -141,7 +148,7 @@ mod tests {
     fn examine(east_nm: f64, altitude_m: f64, heading_deg: f64, speed_kt: f64, squawk: Option<u16>) -> Answer {
         let station =
             Station { name: "Test".into(), kind: "Approach".into(), mount: Mount::Fixed { position: [0.0, 0.0], mast_m: 25.0 }, side: Side::Blue };
-        let aircraft = Object { squawk, ..Object::default() };
+        let aircraft = Object { squawks: vec![(0.0, squawk)], ..Object::default() };
         let (sine, cosine) = heading_deg.to_radians().sin_cos();
         let velocity_mps = [sine, cosine].map(|part| part * speed_kt * MPS_PER_KNOT);
         let state = State { position: [east_nm * METRES_PER_NM, 0.0], altitude_m, heading_deg, velocity_mps, climb_mps: 0.0 };

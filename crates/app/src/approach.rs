@@ -1,6 +1,8 @@
-//! Precision approach: the glide path from the side and from above, and what to say to the pilot.
+//! Precision approach: the glide path from the side and from above, the overhead pattern, and what to say to the pilot.
 
 mod band;
+mod circuit;
+mod overhead;
 mod panels;
 mod radar;
 mod talkdown;
@@ -10,7 +12,10 @@ use crate::mode::Panel;
 use egui::{Sense, Ui};
 use i18n::tr;
 use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM};
+use overhead::OverheadTalk;
+use picture::pattern::{self, Leg, Shape};
 use picture::{Contact, Subject};
+use scope::Canvas;
 use talkdown::{Inbound, Path, Talkdown, Wind};
 use ui::panels::Dock;
 
@@ -19,6 +24,8 @@ const LONGEST_STEP_S: f64 = 40.0;
 const TRAIL_STEP_S: f64 = 4.8;
 const TRAIL_LENGTH: usize = 9;
 const LOG_LENGTH: usize = 40;
+/// The overhead pattern comes on the scope with the first flight that is this near.
+const PATTERN_SHOWN_WITHIN_NM: f64 = 25.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum Follows {
@@ -48,10 +55,13 @@ impl Default for Settings {
     }
 }
 
-/// Where a flight on final was.
+/// Where a flight on final or in the pattern was.
 #[derive(Clone, Copy, Debug)]
 struct TrailPoint {
+    /// Along the final, whichever way it flew.
     to_go_nm: f64,
+    /// Along the pattern, for those who fly it.
+    to_fly_nm: Option<f64>,
     right_ft: f64,
     altitude_ft: Option<f64>,
 }
@@ -80,6 +90,9 @@ pub struct State {
     /// What the trails were measured against: airfield and glide path.
     measured_against: (usize, f64),
     talkdown: Talkdown,
+    /// Instead of the talkdown, for a flight that comes by the overhead.
+    overhead: OverheadTalk,
+    /// Whom `talkdown` or `overhead` is about.
     talked_down: Option<Subject>,
     is_said: bool,
     /// Which of the phrases for quiet moments is shown instead of the talkdown.
@@ -92,6 +105,12 @@ pub struct State {
 impl State {
     fn followed(&self) -> Option<&Inbound> {
         self.sequence.get(self.followed?)
+    }
+
+    /// Miles of final wanted between that flight of the sequence and the one before it.
+    fn wanted_nm(&self, index: usize) -> f64 {
+        let is_by_overhead = |index: Option<usize>| index.and_then(|index| self.sequence.get(index)).is_some_and(|inbound| inbound.place.is_some());
+        if is_by_overhead(Some(index)) || is_by_overhead(index.checked_sub(1)) { self.settings.spacing_nm.min(overhead::SPACING_NM) } else { self.settings.spacing_nm }
     }
 
     /// The final that is shown, as published and as set.
@@ -117,6 +136,7 @@ impl State {
         };
         let time_s = session.time_s();
         if !(0.0..=LONGEST_STEP_S).contains(&(time_s - self.time_s)) {
+            self.sequence.clear();
             self.trails.clear();
             self.talked_down = None;
             self.log.retain(|said| said.time_s <= time_s);
@@ -136,37 +156,56 @@ impl State {
         let Some(path) = self.path(app) else { return };
         if self.measured_against != (self.airfield, path.glide_path_deg) {
             self.measured_against = (self.airfield, path.glide_path_deg);
+            self.sequence.clear();
             self.trails.clear();
             self.talked_down = None;
         }
-        self.sequence = talkdown::sequence(&path, &session.contacts);
+        self.sequence = talkdown::sequence(&path, &session.contacts, &self.sequence);
         self.lengthen_trails(&path, &session.contacts);
         let chosen = selected.filter(|_| self.settings.follows == Follows::Selected).and_then(|subject| self.sequence.iter().position(|inbound| inbound.subject == *subject));
-        self.followed = chosen.or_else(|| self.sequence.iter().position(|inbound| inbound.fix.is_some()));
+        // the pilot that was being talked to is not left when the radars lose him
+        let lost = || self.sequence.iter().position(|inbound| inbound.is_lost() && self.talked_down.as_ref() == Some(&inbound.subject));
+        let first = || self.sequence.iter().position(|inbound| inbound.fix.is_some() || inbound.leg_in_pattern().is_some());
+        self.followed = chosen.or_else(lost).or_else(first);
         self.talk(&path);
     }
 
     fn talk(&mut self, path: &Path) {
-        let followed = self.followed.and_then(|index| self.sequence.get(index));
-        let Some((inbound, fix)) = followed.and_then(|inbound| Some((inbound, inbound.fix.as_ref()?))) else {
+        let Some(index) = self.followed else {
             self.talked_down = None;
             return;
         };
-        if self.talked_down.as_ref() != Some(&inbound.subject) {
-            self.talked_down = Some(inbound.subject.clone());
+        let inbound = &self.sequence[index];
+        let is_known = self.talked_down.as_ref() == Some(&inbound.subject);
+        if !is_known {
             self.talkdown = Talkdown::default();
+            self.overhead = OverheadTalk::default();
         }
-        if self.talkdown.follow(path, fix, &inbound.spoken, self.time_s) {
+        let is_new = match (&inbound.fix, &inbound.place) {
+            (_, Some(place)) if inbound.is_lost() => is_known && self.overhead.lose(path, &inbound.spoken, place.leg),
+            _ if inbound.is_lost() => is_known && self.talkdown.lose(path, &inbound.spoken),
+            (_, Some(_)) => self.overhead.follow(path, &self.sequence, index, self.time_s),
+            (Some(fix), None) => self.talkdown.follow(path, fix, &inbound.spoken, self.time_s),
+            // it is still coming, and nothing is said to it yet
+            (None, None) => {
+                self.talked_down = None;
+                return;
+            }
+        };
+        self.talked_down = Some(inbound.subject.clone());
+        if is_new {
             self.is_said = false;
             self.other_phrase = None;
         }
     }
 
     fn lengthen_trails(&mut self, path: &Path, contacts: &[Contact]) {
-        self.trails.retain(|trail| self.sequence.iter().any(|inbound| inbound.fix.is_some() && inbound.subject == trail.subject));
-        for inbound in &self.sequence {
-            let Some(fix) = inbound.fix else { continue };
-            let point = TrailPoint { to_go_nm: fix.to_go_nm, right_ft: fix.right_ft, altitude_ft: fix.altitude_ft };
+        // that of a lost flight stays as it was: it is all that is known
+        let has_trail = |inbound: &Inbound| inbound.fix.is_some() || inbound.place.is_some() || inbound.is_lost();
+        self.trails.retain(|trail| self.sequence.iter().any(|inbound| has_trail(inbound) && inbound.subject == trail.subject));
+        for inbound in self.sequence.iter().filter(|inbound| has_trail(inbound) && !inbound.is_lost()) {
+            let seen = inbound.seen;
+            let point = TrailPoint { to_go_nm: seen.to_go_nm, to_fly_nm: inbound.place.map(|place| place.to_go_nm), right_ft: seen.right_ft, altitude_ft: seen.altitude_ft };
             if let Some(index) = self.trails.iter().position(|trail| trail.subject == inbound.subject) {
                 let trail = &mut self.trails[index];
                 if self.time_s - trail.last_time_s >= TRAIL_STEP_S {
@@ -177,10 +216,10 @@ impl State {
                 continue;
             }
             // the tracker remembers where it was, without its altitude
-            let history = contacts.iter().find(|contact| contact.subject() == inbound.subject).map(|contact| &contact.track.history);
+            let history = contacts.iter().find(|contact| inbound.is_of(contact)).map(|contact| &contact.track.history);
             let before = history.into_iter().flatten().map(|&position| {
                 let [before_threshold_m, right_m] = path.airfield.along_and_right_of_final(position);
-                TrailPoint { to_go_nm: before_threshold_m / METRES_PER_NM + path.threshold_nm(), right_ft: right_m / METRES_PER_FOOT, altitude_ft: None }
+                TrailPoint { to_go_nm: before_threshold_m / METRES_PER_NM + path.threshold_nm(), to_fly_nm: None, right_ft: right_m / METRES_PER_FOOT, altitude_ft: None }
             });
             let points = std::iter::once(point).chain(before).collect();
             self.trails.push(Trail { subject: inbound.subject.clone(), points, last_time_s: self.time_s });
@@ -191,7 +230,11 @@ impl State {
     fn phrase(&self, path: &Path) -> Option<talkdown::Phrase> {
         self.talked_down.as_ref()?;
         match self.other_phrase {
-            Some(index) => Some(talkdown::other_phrase(index, &self.followed()?.spoken, path)),
+            Some(index) => {
+                let inbound = self.followed()?;
+                Some(talkdown::other_phrase(index, &inbound.spoken, path, inbound.place.is_some()))
+            }
+            None if self.followed()?.place.is_some() => self.overhead.phrase().cloned(),
             None => self.talkdown.phrase().cloned(),
         }
     }
@@ -223,7 +266,47 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     let rect = ui.available_rect_before_wrap();
     let response = ui.allocate_rect(rect, Sense::click());
-    radar::show(app, ui, &response);
+    // the pattern and the final are not the same picture: that of the flight that is talked to
+    if app.approach.followed().is_some_and(|inbound| inbound.place.is_some()) {
+        circuit::show(app, ui, &response);
+    } else {
+        radar::show(app, ui, &response);
+    }
+}
+
+/// On the scope of Control: the overhead pattern of the airfields where a flight comes by it, with its initial point and its break.
+pub fn draw_pattern(app: &App, canvas: &mut Canvas) {
+    let Some(session) = &app.session else { return };
+    let color = app.theme.map_text.gamma_multiply(0.7);
+    for airfield in &app.chart.airfields {
+        let is_near = |contact: &&Contact| picture::geometry::distance_nm(contact.track.position, airfield.position) < PATTERN_SHOWN_WITHIN_NM;
+        let coming = |contact: &Contact| pattern::cleared_side(airfield, contact).or_else(|| pattern::place(airfield, &contact.track, None, None).map(|place| place.side));
+        let Some(side) = session.contacts.iter().filter(is_near).find_map(coming) else { continue };
+        let shape = Shape::new(airfield, side);
+        let on_screen = |past_nm: f64, aside_nm: f64| app.view.to_screen(shape.point(past_nm, aside_nm));
+        let oval: Vec<egui::Pos2> = shape.oval().into_iter().map(|position| app.view.to_screen(position)).collect();
+        // too small to be read
+        if app.view.points_per_nm() < 4.0 || !oval.iter().any(|&place| app.view.is_visible(place, 100.0)) {
+            continue;
+        }
+        canvas.dashed_polyline(&oval, 1.0, color, 4.0, 4.0);
+        canvas.dashed_line(on_screen(shape.initial_nm(), 0.0), on_screen(shape.break_nm(), 0.0), 1.0, color, 4.0, 4.0);
+        for (past_nm, half_nm) in [(shape.initial_nm(), 0.35), (shape.break_nm(), 0.2)] {
+            canvas.line(on_screen(past_nm, -half_nm), on_screen(past_nm, half_nm), 1.4, color);
+        }
+    }
+}
+
+/// In the interface; the words said to pilots are in `overhead`.
+fn leg_text(leg: Leg) -> &'static str {
+    match leg {
+        Leg::Inbound => tr!("Overhead"),
+        Leg::Initial => tr!("Initial"),
+        Leg::Break => tr!("Break"),
+        Leg::Downwind => tr!("Downwind"),
+        Leg::Base => tr!("Base"),
+        Leg::Final | Leg::Landed => tr!("On final"),
+    }
 }
 
 /// Casing draws the columns and the bottom band at once. Here the columns go down to the status bar and the band stops above the

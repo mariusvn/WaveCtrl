@@ -1,11 +1,12 @@
 //! The column of the precision approach: what to say, who comes, the settings, and what to do when the approach is broken off.
 
 use super::talkdown::{self, Progress};
-use super::{Follows, runway_name, short_decimal};
+use super::{Follows, leg_text, runway_name, short_decimal};
 use crate::app::App;
 use crate::widgets::{self, Cell, Column};
 use egui::{Align, Color32, Frame, ImageSource, Label, Layout, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2};
 use i18n::tr;
+use picture::{Approach, BreakSide, Order};
 use ui::dialog::{self, ButtonKind};
 use ui::panels::{body_font, fit_text, message};
 use ui::theme;
@@ -39,11 +40,12 @@ pub fn say_now(app: &mut App, ui: &mut Ui) {
                     is_said = said_button(ui);
                     is_next = dialog::button(ui, tr!("Next Phrase"), ButtonKind::Plain, true).clicked();
                     let miles = inbound.to_go_nm.round().max(0.0) as u32;
-                    let distance = if miles == 1 { tr!("1 mile from touchdown").to_string() } else { tr!("{count} miles from touchdown", count = miles) };
+                    let distance = if inbound.is_lost() { tr!("Lost").to_string() } else if miles == 1 { tr!("1 mile from touchdown").to_string() } else { tr!("{count} miles from touchdown", count = miles) };
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.add(Label::new(RichText::new(distance).color(theme::WEAK)).truncate().selectable(false)));
                 });
             });
         }
+        (_, Some(inbound)) if inbound.is_lost() => message(ui, &tr!("No radar sees {callsign} any more", callsign = inbound.name)),
         (_, Some(inbound)) => message(ui, &tr!("{callsign} is not on final yet", callsign = inbound.name)),
         _ => message(ui, tr!("Nobody is on final")),
     }
@@ -100,11 +102,11 @@ pub fn sequence(app: &mut App, ui: &mut Ui) {
     }
     let miles = |nm: f64| tr!("{distance} NM", distance = i18n::format_decimal(nm.max(0.0), if nm < 20.0 { 1 } else { 0 }));
     let columns = [
-        Column::left(tr!("Callsign"), 76.0),
+        Column::left(tr!("Callsign"), 72.0),
         Column::left(tr!("Type"), 76.0),
-        Column::right(tr!("To go"), 62.0),
-        Column::right(tr!("Behind"), 66.0),
-        Column::left(tr!("State"), 73.0),
+        Column::right(tr!("To go"), 60.0),
+        Column::right(tr!("Behind"), 62.0),
+        Column::left(tr!("State"), 84.0),
     ];
     let rows: Vec<Vec<Cell>> = state
         .sequence
@@ -114,16 +116,18 @@ pub fn sequence(app: &mut App, ui: &mut Ui) {
             let progress = match inbound.progress {
                 Progress::OnFinal if state.followed == Some(index) => tr!("Talkdown"),
                 Progress::OnFinal => tr!("On final"),
+                Progress::Overhead(leg) => leg_text(leg),
                 Progress::Vectors => tr!("Vectors"),
                 Progress::Expected => tr!("Expected"),
+                Progress::Lost => tr!("Lost"),
             };
-            let behind_color = if inbound.behind_nm.is_some_and(|gap_nm| gap_nm < state.settings.spacing_nm) { theme::WARN } else { theme::TEXT };
+            let behind_color = if inbound.behind_nm.is_some_and(|gap_nm| gap_nm < state.wanted_nm(index)) { theme::WARN } else { theme::TEXT };
             vec![
                 Cell::new(inbound.name.as_str()).strong(),
                 Cell::new(inbound.aircraft_type.as_str()),
-                Cell::new(miles(inbound.to_go_nm)),
+                Cell::new(if inbound.is_lost() { String::new() } else { miles(inbound.to_go_nm) }),
                 Cell::colored(inbound.behind_nm.map(miles).unwrap_or_default(), behind_color),
-                Cell::new(progress),
+                if inbound.is_lost() { Cell::colored(progress, theme::WARN) } else { Cell::new(progress) },
             ]
         })
         .collect();
@@ -140,6 +144,11 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
     let (glide_path_deg, decision_altitude_ft, wind) = (path.glide_path_deg, path.decision_altitude_ft, path.wind);
     let runways: Vec<String> = (0..app.chart.airfields.len()).map(|index| runway_name(app, index)).collect();
     let shown = runways.get(app.approach.airfield).cloned().unwrap_or_default();
+    // how the flight that is talked to comes: only for one that is bound for this runway
+    let contacts = app.session.as_ref().map(|session| session.contacts.as_slice()).unwrap_or_default();
+    let contact = app.approach.followed().and_then(|inbound| contacts.iter().find(|contact| inbound.is_of(contact)));
+    let coming = contact.filter(|contact| path.is_bound_here(contact)).map(|contact| (contact.subject(), contact.name(), contact.approach()));
+    let usual_side = path.airfield.pattern.side;
     let settings = &mut app.approach.settings;
     let degrees = |deg: f64| format!("{}°", i18n::format_decimal(deg, 1));
     ui.add_space(5.0);
@@ -182,6 +191,24 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
             ui.selectable_value(&mut settings.follows, possible, follows(possible));
         }
     });
+    if let Some((subject, name, approach)) = coming {
+        let place = value_place(ui, &name);
+        let words = |approach: Approach| match approach {
+            Approach::Straight => tr!("Straight in"),
+            Approach::Break(BreakSide::Left) => tr!("Overhead, break left"),
+            Approach::Break(BreakSide::Right) => tr!("Overhead, break right"),
+        };
+        let other_side = if usual_side == BreakSide::Left { BreakSide::Right } else { BreakSide::Left };
+        let mut chosen = approach;
+        choice(ui, place, "approach", words(approach), |ui| {
+            for possible in [Approach::Straight, Approach::Break(usual_side), Approach::Break(other_side)] {
+                ui.selectable_value(&mut chosen, possible, words(possible));
+            }
+        });
+        if chosen != approach {
+            crate::work::give(app, &subject, Order::Approach(chosen));
+        }
+    }
     ui.add_space(3.0);
 }
 

@@ -2,10 +2,12 @@
 
 use crate::action::Action;
 use crate::control::floating::FloatingWindow;
-use crate::mode::Mode;
-use crate::session::{self, Opened, Session};
+use crate::mode::{Mode, Panel};
+use crate::saved_session::{self, Keeper};
+use crate::session::{self, Session};
 use crate::work::{Tool, WorkState};
-use crate::{Args, approach, bars, control, coverage, debrief, labels, title_bar};
+use crate::{Args, approach, bars, control, coverage, debrief, labels, practice, preferences, title_bar, views, welcome};
+use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Key, Rect, RichText, Ui};
 use i18n::tr;
 use picture::{Chart, Order, Subject};
@@ -19,16 +21,25 @@ use std::sync::mpsc::{Receiver, channel};
 use ui::automation::{Screenshot, Script};
 use ui::dialog::{self, ButtonKind, DialogHeader};
 use ui::keymap::{Action as _, Keymap};
-use ui::palette::Palette;
 use ui::panels::Panels;
 use ui::theme;
 
 const CHART: &str = include_str!("../data/georgia.ron");
 
+/// A recording that was opened, with its first picture.
+struct Ready {
+    session: Session,
+    /// At a moment that was chosen: it waits there. Otherwise it plays at once.
+    is_paused: bool,
+}
+
 pub struct App {
     pub session: Option<Session>,
-    opening: Option<Receiver<Result<Opened, String>>>,
+    opening: Option<Receiver<Result<Ready, String>>>,
+    /// Where the recording has it.
     pub chart: Arc<Chart>,
+    /// As its file gives it: each recording places it anew.
+    published_chart: Arc<Chart>,
     pub map_shapes: MapShapes,
 
     /// The scope of Control and Debrief.
@@ -42,6 +53,7 @@ pub struct App {
     /// Label profile in use.
     pub profile: LabelProfile,
     pub layers: Layers,
+    pub views: views::State,
     pub selected: Option<Subject>,
     pub hovered: Option<Subject>,
     /// Floating panels drawn over the scope in the last frame: labels avoid them.
@@ -59,14 +71,24 @@ pub struct App {
     pub debrief: debrief::State,
 
     pub keymap: Keymap<Action>,
+    /// Escape already closes something in this frame, or leaves a field: the scope must not take it as well.
+    pub is_escape_taken: bool,
+    /// At the end of the last frame: egui takes the focus away before anybody sees the Escape.
+    had_focus: bool,
+    /// Tab goes from one field to the next in a dialog or a form. Elsewhere it would give the keyboard to a button without a sign, and
+    /// every shortcut would be dead.
+    takes_tab: bool,
     /// Actions asked by a menu, a key or a button, run at the end of the frame.
     pub pending: Vec<Action>,
-    command_palette: Option<Palette>,
     shortcuts_open: bool,
     about_open: bool,
-    preferences_open: bool,
-    language_at_next_start: i18n::Language,
-    recent_recordings: Vec<PathBuf>,
+    pub preferences_open: bool,
+    pub preferences: preferences::Preferences,
+    pub language_at_next_start: i18n::Language,
+    pub recent_recordings: Vec<PathBuf>,
+    pub welcome: welcome::State,
+    /// Writes what the user does on a recording, to give it back the next time.
+    keeper: Keeper,
     /// Last message of the status bar, and whether it is an error.
     pub status: Option<(String, bool)>,
     /// Time the processor spent on the last frame.
@@ -95,6 +117,7 @@ impl App {
             session: None,
             opening: None,
             map_shapes: MapShapes::new(&chart),
+            published_chart: chart.clone(),
             chart,
             view: View::default(),
             is_view_placed: false,
@@ -103,6 +126,7 @@ impl App {
             theme: Theme::night(),
             profile: LabelProfile::night(),
             layers: Layers::default(),
+            views: Default::default(),
             selected: None,
             hovered: None,
             obstacles: Vec::new(),
@@ -117,13 +141,18 @@ impl App {
             debrief: Default::default(),
             // a check must not depend on the user's own keys
             keymap: if automated { Keymap::with_changes(None, "") } else { Keymap::load() },
+            is_escape_taken: false,
+            had_focus: false,
+            takes_tab: false,
             pending: args.exec.iter().map(find).collect(),
-            command_palette: None,
             shortcuts_open: false,
             about_open: false,
             preferences_open: false,
+            preferences: Default::default(),
             language_at_next_start: i18n::language(),
             recent_recordings: Vec::new(),
+            welcome: Default::default(),
+            keeper: Keeper::new(saved_session::folder(automated)),
             status: None,
             frame_ms: 0.0,
             at_s: args.at_s,
@@ -133,11 +162,17 @@ impl App {
         if let Some(storage) = cc.storage.filter(|_| !automated) {
             app.restore(storage);
         }
+        app.view.up_deg = app.preferences.north_deg(app.chart.variation_deg);
+        app.apply_preferences(&cc.egui_ctx);
         if !app.keymap.errors.is_empty() {
             app.status = Some((tr!("keymap.txt: {errors}", errors = app.keymap.errors.join("; ")), true));
         }
         if let Some(path) = &args.recording {
             app.open_file(&cc.egui_ctx, path);
+        } else if app.preferences.reopens_last && let Some(last) = app.recent_recordings.first().filter(|last| last.exists() || practice::is_practice(last)).cloned() {
+            app.open_file(&cc.egui_ctx, &last);
+        } else if args.exec.is_empty() {
+            app.welcome.open();
         }
         app
     }
@@ -152,7 +187,23 @@ impl App {
             panels.restore(&storage.get_string(&format!("panels_{mode:?}")).unwrap_or_default());
         }
         self.recent_recordings = storage.get_string("recent_recordings").unwrap_or_default().lines().map(PathBuf::from).collect();
+        let read = |key: &str| storage.get_string(key).unwrap_or_default();
+        self.preferences = preferences::Preferences::from_setting(&read("preferences"));
+        self.layers = ron::from_str::<Layers>(&read("layers")).unwrap_or_default().within_limits();
+        self.views = views::State::from_setting(&read("saved_views"));
+        self.welcome.restore(storage);
         labels::restore(self, storage);
+    }
+
+    /// The size of the interface and the colours of the scope, which the label profile and the brightness of the relief change too.
+    fn apply_preferences(&mut self, ctx: &egui::Context) {
+        // does nothing when it is the same
+        ctx.set_zoom_factor(self.preferences.interface_size as f32 / 100.0);
+        let theme = self.preferences.theme(self.profile.theme, &self.layers);
+        if theme != self.theme {
+            self.theme = theme;
+            ctx.request_repaint();
+        }
     }
 
     /// Code of the sector the controller holds; without a recording, the first one of the chart.
@@ -168,52 +219,117 @@ impl App {
     // ---------------- recordings ----------------
 
     pub fn open_file(&mut self, ctx: &egui::Context, path: &Path) {
+        self.open(ctx, path, true);
+    }
+
+    /// From its beginning; what was done the last time is still in the recent recordings.
+    pub fn practise(&mut self, ctx: &egui::Context) {
+        self.open(ctx, &practice::path(), false);
+    }
+
+    fn open(&mut self, ctx: &egui::Context, path: &Path, takes_back: bool) {
+        if let Some(session) = &self.session {
+            self.keeper.keep(session);
+        }
+        self.welcome.close();
+        let reader = takes_back.then(|| self.keeper.reader());
         let (sender, receiver) = channel();
-        let (path, chart, ctx) = (path.to_path_buf(), self.chart.clone(), ctx.clone());
+        let (path, chart, ctx) = (path.to_path_buf(), self.published_chart.clone(), ctx.clone());
         self.status = Some((tr!("Opening {file}…", file = path.file_name().unwrap_or_default().to_string_lossy()), false));
+        // for the recording of the command line only
+        let asked_s = self.at_s.take();
         std::thread::spawn(move || {
+            let ready = session::open(&path, &chart).map(|mut opened| {
+                if let Some(reader) = &reader {
+                    reader.take_back(&mut opened);
+                }
+                let start_s = asked_s.or(opened.resumes_at_s());
+                let repaint = ctx.clone();
+                // here: the first picture may be an hour of radar later
+                Ready { session: Session::new(opened, start_s.unwrap_or(0.0), move || repaint.request_repaint()), is_paused: start_s.is_some() }
+            });
             // the window may have been closed meanwhile
-            let _ = sender.send(session::open(&path, &chart));
+            let _ = sender.send(ready);
             ctx.request_repaint();
         });
         self.opening = Some(receiver);
     }
 
-    fn receive_recording(&mut self, ctx: &egui::Context) {
+    fn receive_recording(&mut self) {
         let Some(result) = self.opening.as_ref().and_then(|receiver| receiver.try_recv().ok()) else { return };
         self.opening = None;
         match result {
-            Ok(opened) => {
-                self.recent_recordings.retain(|recent| *recent != opened.path);
-                self.recent_recordings.insert(0, opened.path.clone());
+            Ok(Ready { mut session, is_paused }) => {
+                self.recent_recordings.retain(|recent| *recent != session.path);
+                self.recent_recordings.insert(0, session.path.clone());
                 self.recent_recordings.truncate(8);
-                self.status = (opened.damaged_lines > 0).then(|| (tr!("{count} damaged lines were skipped", count = opened.damaged_lines), true));
-                let repaint = ctx.clone();
-                let session = Session::new(opened, self.at_s.unwrap_or(0.0), move || repaint.request_repaint());
-                if self.at_s.is_none() && !self.is_automated() {
+                self.status = session.take_opening_message();
+                if !is_paused && !self.is_automated() {
                     session.player.play(true);
                 }
-                self.traffic = Traffic::default();
-                self.selected = None;
-                self.hovered = None;
-                self.session = Some(session);
-                control::opened(self);
+                // orders given while the other one was being opened
+                if let Some(former) = self.session.as_ref().filter(|former| former.key != session.key) {
+                    self.keeper.keep(former);
+                }
+                self.hold(Some(session));
             }
-            Err(e) => self.status = Some((tr!("The recording could not be opened: {error}", error = e), true)),
+            Err(e) => {
+                self.status = Some((tr!("The recording could not be opened: {error}", error = e), true));
+                if self.session.is_none() {
+                    self.welcome.open();
+                }
+            }
         }
     }
 
+    /// Puts a recording in place of the one that was open, of which nothing stays; or none.
+    fn hold(&mut self, session: Option<Session>) {
+        self.chart = session.as_ref().map_or_else(|| self.published_chart.clone(), |session| session.chart.clone());
+        self.map_shapes = MapShapes::new(&self.chart);
+        if let Some(session) = &session {
+            self.welcome.remember(session, &self.chart);
+        }
+        self.map_shapes.rings_centre = session.as_ref().and_then(Session::suggested_centre).unwrap_or_default();
+        self.is_view_placed = false;
+        self.session = session;
+        control::opened(self);
+    }
+
     // ---------------- actions ----------------
+
+    /// The view of the scope that is shown, or of the one that Control will show.
+    pub fn view_on_show(&self) -> &View {
+        if self.mode == Mode::Coverage { self.coverage.view() } else { &self.view }
+    }
+
+    /// And whether it is placed.
+    pub fn view_on_show_mut(&mut self) -> (&mut View, &mut bool) {
+        if self.mode == Mode::Coverage { self.coverage.view_mut() } else { (&mut self.view, &mut self.is_view_placed) }
+    }
+
+    /// Where the selected flight goes next, by its plan.
+    fn next_sector_of_selected(&self) -> Option<String> {
+        let plan = self.session.as_ref()?.contact(self.selected.as_ref()?)?.plan.as_ref()?;
+        Some(plan.next_sector.clone()).filter(|sector| !sector.is_empty())
+    }
 
     /// Whether it can run now.
     pub fn is_available(&self, action: Action) -> bool {
         use Action::*;
         let selected = || self.session.as_ref().zip(self.selected.as_ref()).and_then(|(session, subject)| session.contact(subject));
+        let has_scope = matches!(self.mode, Mode::Control | Mode::Coverage | Mode::Debrief);
         match action {
-            CloseRecording | PlayPause | Faster | Slower | JumpBack | JumpForward | CentreOnPosition | CommandLine => self.session.is_some(),
-            Assume | Transfer => selected().is_some_and(|contact| contact.plan.is_some()),
+            CloseRecording | PlayPause | Faster | Slower | JumpBack | JumpForward | CommandLine | SaveExercise => self.session.is_some(),
+            CentreOnPosition => has_scope && self.session.is_some(),
+            ZoomIn | ZoomOut | NorthUp | RotateLeft | RotateRight => has_scope,
+            HidePanels => self.mode != Mode::Labels,
+            ForgetOrders => self.session.as_ref().is_some_and(Session::has_orders),
+            Assume => selected().is_some_and(|contact| contact.plan.is_some()),
+            Transfer => self.next_sector_of_selected().is_some(),
             DeclareHostile | DeclareUnknown => selected().is_some_and(|contact| contact.plan.is_none()),
-            AcknowledgeConflict => self.session.as_ref().is_some_and(|session| session.alert().is_some()),
+            // the box that says what one acknowledges is in Control
+            AcknowledgeConflict if self.mode != Mode::Control => false,
+            AcknowledgeConflict => self.session.as_ref().is_some_and(|session| session.alert().is_some()) || self.control.alerts.has_emergency(),
             SaveProfile => labels::is_changed(self),
             _ => true,
         }
@@ -221,7 +337,6 @@ impl App {
 
     fn run(&mut self, ctx: &egui::Context, action: Action) {
         use Action::*;
-        let scope_centre = self.view.rect.center();
         match action {
             OpenRecording => {
                 let dialog = rfd::FileDialog::new().add_filter(tr!("Tacview recordings"), &["acmi", "zip", "txt"]);
@@ -229,18 +344,48 @@ impl App {
                     self.open_file(ctx, &path);
                 }
             }
-            CloseRecording => self.session = None,
+            CloseRecording => {
+                if let Some(session) = &self.session {
+                    self.keeper.keep(session);
+                }
+                self.hold(None);
+                self.welcome.open();
+            }
+            Practise => self.practise(ctx),
+            ShowWelcome => self.welcome.open(),
+            SaveExercise => {
+                if let Some(status) = self.session.as_ref().and_then(saved_session::save_exercise_as) {
+                    self.status = Some(status);
+                }
+            }
+            ForgetOrders => {
+                if let Some(session) = &mut self.session {
+                    session.forget_orders();
+                    self.keeper.forget(session);
+                    self.status = Some((tr!("What you did on this recording is forgotten").to_string(), false));
+                }
+            }
             SaveProfile => labels::save(self),
             Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            ZoomIn => self.view.zoom_at(1.25, scope_centre),
-            ZoomOut => self.view.zoom_at(0.8, scope_centre),
-            CentreOnPosition => self.is_view_placed = false,
-            NorthUp => self.view.up_deg = 0.0,
-            RotateLeft => self.view.turn(-10.0),
-            RotateRight => self.view.turn(10.0),
+            ZoomIn | ZoomOut => {
+                let (view, _) = self.view_on_show_mut();
+                view.zoom_at(if action == ZoomIn { 1.25 } else { 0.8 }, view.rect.center());
+            }
+            CentreOnPosition => *self.view_on_show_mut().1 = false,
+            NorthUp => {
+                let north_deg = self.preferences.north_deg(self.chart.variation_deg).rem_euclid(360.0);
+                self.view_on_show_mut().0.up_deg = north_deg;
+            }
+            RotateLeft => self.view_on_show_mut().0.turn(-10.0),
+            RotateRight => self.view_on_show_mut().0.turn(10.0),
+            SaveView => views::ask_name(self),
+            LargerInterface => self.preferences.enlarge(),
+            SmallerInterface => self.preferences.reduce(),
+            UsualInterfaceSize => self.preferences.interface_size = 100,
             HidePanels => self.panels_hidden = !self.panels_hidden,
             ToggleSectorInbound => self.control.floating.toggle(FloatingWindow::SectorInbound),
             ToggleFinal => self.control.floating.toggle(FloatingWindow::Final),
+            ToggleAlerts => self.control.floating.toggle(FloatingWindow::Alerts),
             ShowControl => self.mode = Mode::Control,
             ShowLabels => self.mode = Mode::Labels,
             ShowCoverage => self.mode = Mode::Coverage,
@@ -259,21 +404,25 @@ impl App {
             ReplaceLabels => self.traffic.put_labels_back(),
             Assume => self.order(Order::Assume),
             Transfer => {
-                let next_sector = self.session.as_ref().zip(self.selected.as_ref()).and_then(|(session, subject)| session.contact(subject)?.plan.as_ref().map(|plan| plan.next_sector.clone()));
-                if let Some(sector) = next_sector {
+                if let Some(sector) = self.next_sector_of_selected() {
                     self.order(Order::Transfer(sector));
                 }
             }
             DeclareHostile => self.order(Order::DeclareHostile),
             DeclareUnknown => self.order(Order::DeclareUnknown),
-            AcknowledgeConflict => {
-                if let Some(session) = &mut self.session {
-                    session.acknowledge();
-                }
-            }
+            AcknowledgeConflict => match &mut self.session {
+                Some(session) if session.alert().is_some() => session.acknowledge(),
+                _ => self.control.alerts.acknowledge(),
+            },
             PlayPause | Faster | Slower | JumpBack | JumpForward => self.run_playback(action),
-            CommandLine => self.work.focus_command_line(),
-            CommandPalette => self.command_palette = Some(Palette::default()),
+            CommandLine => {
+                // the other views have none: the field would take the keyboard once one is back
+                if !matches!(self.mode, Mode::Control | Mode::Approach) {
+                    self.mode = Mode::Control;
+                }
+                self.work.focus_command_line();
+            }
+            CommandPalette => self.work.search.open(),
             Preferences => self.preferences_open = true,
             Shortcuts => self.shortcuts_open = true,
             About => self.about_open = true,
@@ -294,9 +443,9 @@ impl App {
     }
 
     /// Gives an order to the selected flight.
-    pub fn order(&mut self, order: Order) {
-        if let (Some(session), Some(subject)) = (&mut self.session, &self.selected) {
-            session.give(subject, order);
+    fn order(&mut self, order: Order) {
+        if let Some(subject) = self.selected.clone() {
+            crate::work::give(self, &subject, order);
         }
     }
 
@@ -338,6 +487,7 @@ impl App {
             HidePanels => self.panels_hidden,
             ToggleSectorInbound => self.control.floating.is_open(FloatingWindow::SectorInbound),
             ToggleFinal => self.control.floating.is_open(FloatingWindow::Final),
+            ToggleAlerts => self.control.floating.is_open(FloatingWindow::Alerts),
             _ => false,
         }
     }
@@ -351,17 +501,26 @@ impl App {
             let titles = [
                 ui.menu_button(tr!("File"), |ui| self.file_menu(ui)).response,
                 ui.menu_button(tr!("View"), |ui| {
-                    self.menu_groups(ui, &[&[ShowControl, ShowLabels, ShowCoverage, ShowApproach, ShowDebrief], &[ZoomIn, ZoomOut, CentreOnPosition], &[RotateLeft, RotateRight, NorthUp], &[ToggleSectorInbound, ToggleFinal], &[HidePanels]]);
+                    self.menu_groups(ui, &[&[ShowControl, ShowLabels, ShowCoverage, ShowApproach, ShowDebrief], &[ZoomIn, ZoomOut, CentreOnPosition], &[RotateLeft, RotateRight, NorthUp]]);
+                    ui.separator();
+                    ui.menu_button((ui::bars::menu_icon(None), tr!("Saved Views")), |ui| views::menu(self, ui));
+                    ui.separator();
+                    self.menu_groups(ui, &[&[ToggleSectorInbound, ToggleFinal, ToggleAlerts], &[LargerInterface, SmallerInterface, UsualInterfaceSize]]);
+                    ui.separator();
+                    // Labels has columns of its own
+                    ui.add_enabled_ui(self.mode != Mode::Labels, |ui| ui.menu_button((ui::bars::menu_icon(None), tr!("Panels")), |ui| self.panels_menu(ui)));
+                    self.menu_groups(ui, &[&[HidePanels]]);
                 })
                 .response,
-                ui.menu_button(tr!("Radar"), |ui| self.menu_groups(ui, &[&[ToggleRelief, ToggleRings, ToggleSectors, TogglePoints]])).response,
+                // it stays open while one tries
+                MenuButton::new(tr!("Radar")).config(MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| bars::layers(self, ui)).0,
                 ui.menu_button(tr!("Traffic"), |ui| {
                     self.menu_groups(ui, &[&[Assume, Transfer], &[DeclareHostile, DeclareUnknown], &[AcknowledgeConflict], &[ToggleHistory, ToggleVectors, ReplaceLabels]]);
                 })
                 .response,
                 ui.menu_button(tr!("Tools"), |ui| self.menu_groups(ui, &[&[ToolSelect, ToolMeasure, ToolSeparation, ToolCircle], &[CommandLine]])).response,
-                ui.menu_button(tr!("Session"), |ui| self.menu_groups(ui, &[&[PlayPause, Slower, Faster], &[JumpBack, JumpForward]])).response,
-                ui.menu_button(tr!("Help"), |ui| self.menu_groups(ui, &[&[CommandPalette, Shortcuts], &[About]])).response,
+                ui.menu_button(tr!("Session"), |ui| self.menu_groups(ui, &[&[PlayPause, Slower, Faster], &[JumpBack, JumpForward], &[ForgetOrders]])).response,
+                ui.menu_button(tr!("Help"), |ui| self.menu_groups(ui, &[&[ShowWelcome, CommandPalette, Shortcuts], &[About]])).response,
             ];
             ui::bars::open_menus_on_hover(ui, &titles);
             titles[titles.len() - 1].rect.right()
@@ -369,9 +528,30 @@ impl App {
         .inner
     }
 
+    /// Those of the view that is shown: one that was closed comes back from here.
+    fn panels_menu(&mut self, ui: &mut Ui) {
+        let mode = self.mode;
+        for panel in Panel::ALL.into_iter().filter(|&panel| mode.has_panel(panel)) {
+            let is_shown = !self.panels_hidden && self.panels().state(panel as usize).open;
+            if ui::bars::menu_line(ui, None, panel.title(), String::new(), true, is_shown).clicked() {
+                if is_shown {
+                    self.panels().toggle(panel as usize);
+                } else {
+                    self.panels_hidden = false;
+                    self.panels().show(panel as usize);
+                }
+            }
+        }
+        ui.separator();
+        if ui::bars::menu_line(ui, None, tr!("Put Panels Back"), String::new(), true, false).clicked() {
+            self.panels_hidden = false;
+            *self.panels() = mode.panels();
+        }
+    }
+
     fn file_menu(&mut self, ui: &mut Ui) {
         use Action::*;
-        self.menu_groups(ui, &[&[OpenRecording]]);
+        self.menu_groups(ui, &[&[OpenRecording, Practise]]);
         ui.add_enabled_ui(!self.recent_recordings.is_empty(), |ui| {
             ui.menu_button((ui::bars::menu_icon(None), tr!("Open Recent")), |ui| {
                 for recent in self.recent_recordings.clone() {
@@ -382,7 +562,7 @@ impl App {
                 }
             });
         });
-        self.menu_groups(ui, &[&[CloseRecording], &[SaveProfile], &[Preferences], &[Exit]]);
+        self.menu_groups(ui, &[&[CloseRecording], &[SaveExercise, SaveProfile], &[Preferences], &[Exit]]);
     }
 
     fn title(&self) -> String {
@@ -420,31 +600,6 @@ impl App {
         });
         self.about_open = !(close_clicked || x_clicked || ctx.input(|input| input.key_pressed(Key::Escape)));
     }
-
-    fn preferences(&mut self, ctx: &egui::Context) {
-        if !self.preferences_open {
-            return;
-        }
-        let (close_clicked, x_clicked) = dialog::modal(ctx, "preferences", 450.0, DialogHeader::new(Action::Preferences.label().trim_end_matches('…')), |ui| {
-            dialog::body(ui, |ui| {
-                egui::Grid::new("preferences").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                    dialog::label(ui, tr!("Language"));
-                    ui.vertical(|ui| {
-                        let mut chosen = i18n::Language::ALL.iter().position(|&language| language == self.language_at_next_start).unwrap_or(0);
-                        if dialog::segmented(ui, &mut chosen, &i18n::Language::ALL.map(i18n::Language::native_name)) {
-                            self.language_at_next_start = i18n::Language::ALL[chosen];
-                        }
-                        if self.language_at_next_start != i18n::language() {
-                            dialog::hint(ui, tr!("Applied at the next start"));
-                        }
-                    });
-                    ui.end_row();
-                });
-            });
-            dialog::footer(ui, |ui| dialog::button(ui, tr!("Close"), ButtonKind::Plain, true).clicked())
-        });
-        self.preferences_open = !(close_clicked || x_clicked || ctx.input(|input| input.key_pressed(Key::Escape)));
-    }
 }
 
 impl eframe::App for App {
@@ -453,14 +608,26 @@ impl eframe::App for App {
         ui::startup::begin_frame(&ctx);
         title_bar::resize_edges(&ctx);
         self.frame_ms = frame.info().cpu_usage.unwrap_or_default() * 1e3;
-        self.receive_recording(&ctx);
+        self.receive_recording();
         if let Some(session) = &mut self.session {
             session.update();
+            session.explain(self.mode == Mode::Debrief);
+            self.keeper.follow(session);
         }
-        let typing = ctx.egui_wants_keyboard_input() || self.command_palette.is_some() || ctx.memory(|memory| memory.top_modal_layer().is_some());
+        if let Some(problem) = self.keeper.problem() {
+            self.status = Some((problem, true));
+        }
+        let has_modal = ctx.memory(|memory| memory.top_modal_layer().is_some());
+        let typing = ctx.egui_wants_keyboard_input() || self.work.search.is_open || has_modal;
+        let closes_something = self.had_focus || has_modal || egui::Popup::is_any_open(&ctx) || self.work.search.is_open || self.shortcuts_open || self.work.identify.is_some();
+        self.is_escape_taken = closes_something || self.welcome.is_open();
         if !typing && let Some(action) = self.keymap.pressed(&ctx) {
             self.pending.push(action);
         }
+        if !typing {
+            views::follow_keys(self, &ctx);
+        }
+        views::glide(self, &ctx);
         let bar = |fill| egui::Frame::NONE.fill(fill);
         let title = self.title();
         egui::Panel::top("title").exact_size(title_bar::HEIGHT).show_separator_line(false).frame(egui::Frame::NONE).show_inside(ui, |ui| title_bar::show(ui, &title, |ui| self.menus(ui)));
@@ -475,15 +642,15 @@ impl eframe::App for App {
             Mode::Debrief => debrief::show(self, ui),
         });
         ui::panels::drop_overlay(self, &ctx);
+        welcome::show(self, &ctx, closes_something);
         if let Some(path) = ctx.input(|input| input.raw.dropped_files.iter().find_map(|file| file.path.clone())) {
             self.open_file(&ctx, &path);
         }
-        let mut palette = self.command_palette.take();
-        self.pending.extend(ui::palette::show(&ctx, &mut palette, &self.keymap, |action: Action| (action.icon(), self.is_available(action))));
-        self.command_palette = palette;
+        crate::work::search::show(self, &ctx);
         self.keymap.window(&ctx, &mut self.shortcuts_open);
         self.about(&ctx);
-        self.preferences(&ctx);
+        preferences::show(self, &ctx);
+        views::save_dialog(self, &ctx);
         // those of the command line are for the recording that is being opened
         if !self.pending.is_empty() && !(self.is_automated() && self.opening.is_some()) {
             for action in std::mem::take(&mut self.pending) {
@@ -493,7 +660,13 @@ impl eframe::App for App {
             }
             ctx.request_repaint();
         }
-        let script_done = self.script.as_ref().is_none_or(Script::done) && self.opening.is_none();
+        self.apply_preferences(&ctx);
+        self.had_focus = ctx.egui_wants_keyboard_input();
+        let is_in_command_line = std::mem::take(&mut self.work.command.has_focus);
+        self.takes_tab = self.had_focus && !is_in_command_line || has_modal || self.welcome.is_open() || self.work.identify.is_some();
+        // what no radar sees comes after Debrief asked for it
+        let is_explained = self.mode != Mode::Debrief || self.session.as_ref().is_none_or(|session| session.moment.is_explained);
+        let script_done = self.script.as_ref().is_none_or(Script::done) && self.opening.is_none() && is_explained;
         if let Some(screenshot) = &mut self.screenshot {
             // a few frames first: icons load, panels and labels settle
             screenshot.end_frame(&ctx, script_done && ctx.cumulative_frame_nr() > 12);
@@ -501,11 +674,15 @@ impl eframe::App for App {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::action::read_digits_by_place(&mut raw.events);
         // it plays on the recording of the command line, not while it is being opened
         let is_opening = self.opening.is_some();
         if let Some(script) = self.script.as_mut().filter(|_| !is_opening) {
             script.feed(raw);
             ctx.request_repaint();
+        }
+        if !self.takes_tab {
+            raw.events.retain(|event| !matches!(event, egui::Event::Key { key: Key::Tab, .. }));
         }
     }
 
@@ -516,7 +693,18 @@ impl eframe::App for App {
         let recent: Vec<String> = self.recent_recordings.iter().map(|path| path.display().to_string()).collect();
         storage.set_string("recent_recordings", recent.join("\n"));
         storage.set_string("language", self.language_at_next_start.code().into());
+        storage.set_string("preferences", self.preferences.to_setting());
+        storage.set_string("layers", ron::to_string(&self.layers).unwrap_or_default());
+        storage.set_string("saved_views", self.views.to_setting());
+        self.welcome.store(storage);
         labels::store(self, storage);
+    }
+
+    fn on_exit(&mut self) {
+        if let Some(session) = &self.session {
+            self.keeper.keep(session);
+        }
+        self.keeper.finish();
     }
 }
 

@@ -43,8 +43,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{count} damaged lines were skipped", "{count} lignes abîmées ont été ignorées"),
     ("The recording could not be opened: {error}", "L'enregistrement n'a pas pu être ouvert : {error}"),
     ("Tacview recordings", "Enregistrements Tacview"),
+    ("Panels", "Panneaux"),
+    ("Put Panels Back", "Remettre les panneaux en place"),
     ("Open Recent", "Ouvrir récent"),
     ("The labels use B612 Mono, under the SIL Open Font License.", "Les étiquettes utilisent B612 Mono, sous licence SIL Open Font License."),
-    ("Language", "Langue"),
-    ("Applied at the next start", "Appliqué au prochain démarrage"),
 ];

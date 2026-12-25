@@ -10,6 +10,8 @@ pub struct Exercise {
     pub title: String,
     /// Code of the sector of the controller (`chart::Sector`).
     pub position: String,
+    /// Instead of the chart's: the sample counts from true north.
+    pub variation_deg: Option<f64>,
     pub weather: Vec<Weather>,
     pub plans: Vec<FlightPlan>,
     pub commands: Vec<Command>,

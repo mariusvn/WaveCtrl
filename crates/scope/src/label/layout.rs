@@ -263,6 +263,14 @@ impl Layout {
         self.order.iter().rev().map(move |&index| &self.previous[index])
     }
 
+    /// Time went by without a frame: labels are rested, and none glides.
+    pub fn wait(&mut self, idle_s: f32) {
+        for place in &mut self.places {
+            place.since_move_s += idle_s;
+            place.since_shape_s += idle_s;
+        }
+    }
+
     /// Finds a place for every label of `requests`. `delta_s` is real time.
     pub fn arrange(&mut self, requests: &[Request], ground: &Ground, delta_s: f32) {
         let is_unchanged = self.previous == requests && self.around.obstacles == ground.obstacles && self.around.bounds == Some(ground.bounds);

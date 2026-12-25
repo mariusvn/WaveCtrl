@@ -7,12 +7,13 @@ pub mod words;
 use crate::app::App;
 use crate::mode::Panel;
 use crate::widgets::{self, Cell, Column};
-use egui::{Color32, FontId, Rect, Stroke, Ui, Vec2};
+use egui::{Color32, FontId, Pos2, Rect, Stroke, Ui, Vec2, pos2, vec2};
 use i18n::tr;
 use picture::geometry::{self, METRES_PER_FOOT, METRES_PER_NM, MPS_PER_KNOT};
 use radar::{Hidden, Reason};
 use scope::Canvas;
 use scope::canvas::text_width;
+use scope::traffic::Traffic;
 use summary::Summary;
 use ui::theme;
 
@@ -34,6 +35,8 @@ pub struct State {
     /// Kind of the hidden aircraft whose reasons are detailed, and where it was: the truth's identifiers stop at the radar.
     chosen: Option<(String, picture::Flat)>,
     summary: Option<Summary>,
+    /// Without any aircraft, for "What no radar saw": the labels wait in the other one.
+    empty_traffic: Traffic,
 }
 
 fn hidden(app: &App) -> &[Hidden] {
@@ -52,77 +55,139 @@ fn chosen_index(app: &App) -> Option<usize> {
 pub fn show(app: &mut App, ui: &mut Ui) {
     crate::bars::tool_palette(app, ui);
     follow_summary(app, ui);
-    ui::panels::docks(app, ui, "Debrief");
-    let boxes = if app.debrief.shown == Shown::WhatYouSaw { Vec::new() } else { explanation_boxes(app) };
-    app.obstacles.extend(boxes.iter().map(|explained| explained.rect));
+    if !app.panels_hidden {
+        ui::panels::docks(app, ui, "Debrief");
+    }
+    let shown = app.debrief.shown;
+    let on_scope = if shown == Shown::WhatYouSaw { Vec::new() } else { unseen_on_scope(app) };
+    app.obstacles.extend(on_scope.iter().filter_map(|unseen| Some(unseen.explanation.as_ref()?.rect)));
     let nothing: &[picture::Contact] = &[];
-    let contacts = (app.debrief.shown == Shown::WhatNoRadarSaw).then_some(nothing);
-    let (response, click) = crate::scope_area::show(app, ui, contacts, |_, _| {}, |app, canvas| draw_hidden(app, canvas, &boxes));
+    let contacts = (shown == Shown::WhatNoRadarSaw).then_some(nothing);
+    if contacts.is_some() {
+        std::mem::swap(&mut app.traffic, &mut app.debrief.empty_traffic);
+    }
+    let (response, click) = crate::scope_area::show(app, ui, contacts, |_, _| {}, |app, canvas| draw_hidden(app, canvas, &on_scope));
     if let Some(at) = click.as_ref().and(response.interact_pointer_pos())
-        && let Some(explained) = boxes.iter().find(|explained| explained.rect.contains(at) || explained.symbol.distance(at) < 12.0)
+        && let Some(unseen) = on_scope.iter().find(|unseen| unseen.is_at(at))
     {
-        app.debrief.chosen = Some((explained.kind.clone(), explained.position));
+        let aircraft = &hidden(app)[unseen.index];
+        app.debrief.chosen = Some((aircraft.kind.clone(), aircraft.position));
     } else {
         crate::work::follow(app, ui, &response, click);
+    }
+    if contacts.is_some() {
+        std::mem::swap(&mut app.traffic, &mut app.debrief.empty_traffic);
     }
     switches(app, ui, response.rect);
 }
 
 fn follow_summary(app: &mut App, ui: &Ui) {
     let Some(session) = &app.session else { return };
+    if app.debrief.summary.as_ref().is_some_and(|summary| !summary.is_about(session)) {
+        app.debrief.chosen = None;
+    }
     if app.debrief.summary.as_ref().is_none_or(|summary| !summary.is_of(session)) {
-        app.debrief.summary = Some(Summary::start(session, ui.ctx()));
+        app.debrief.summary = Some(Summary::start(session, app.debrief.summary.as_ref(), ui.ctx()));
     }
     if let Some(summary) = &mut app.debrief.summary {
         summary.receive();
     }
 }
 
-/// One aircraft that no radar saw, as it is explained on the scope.
-struct Explained {
-    kind: String,
-    text: String,
-    position: picture::Flat,
-    symbol: egui::Pos2,
-    trail_end: egui::Pos2,
-    rect: Rect,
+/// An aircraft that no radar saw, on the scope.
+struct Unseen {
+    /// In `hidden`.
+    index: usize,
+    symbol: Pos2,
+    trail_end: Pos2,
+    explanation: Option<Explanation>,
 }
 
-fn explanation_boxes(app: &App) -> Vec<Explained> {
+impl Unseen {
+    fn is_at(&self, pointer: Pos2) -> bool {
+        self.symbol.distance(pointer) < 12.0 || self.explanation.as_ref().is_some_and(|explanation| explanation.rect.contains(pointer))
+    }
+}
+
+/// Its box: the type, and why.
+struct Explanation {
+    text: String,
+    rect: Rect,
+    /// Others were in its place: a line then joins it to its aircraft.
+    is_moved: bool,
+}
+
+/// More boxes would hide the map; the other aircraft have their type only, until they are clicked.
+const MOST_EXPLAINED: usize = 12;
+
+fn unseen_on_scope(app: &App) -> Vec<Unseen> {
     let size = app.theme.label_size;
-    let mut placed: Vec<Explained> = Vec::new();
-    for aircraft in hidden(app) {
+    let bounds = app.view.rect;
+    let chosen = chosen_index(app);
+    let mut on_scope: Vec<Unseen> = Vec::new();
+    let mut taken: Vec<Rect> = Vec::new();
+    for (index, aircraft) in hidden(app).iter().enumerate() {
         let symbol = app.view.to_screen(aircraft.position);
         if !app.view.is_visible(symbol, 40.0) {
             continue;
         }
-        let text = words::sentence(&aircraft.reason, &words::radar_of(aircraft));
-        let box_size = egui::vec2(text_width(&text, size - 0.5).max(text_width(&aircraft.kind, size)) + 14.0, 40.0);
-        // to the right, else to the left; then down until nothing is under it
-        let is_left = symbol.x + 16.0 + box_size.x > app.view.rect.right();
-        let left = if is_left { symbol.x - 16.0 - box_size.x } else { symbol.x + 16.0 };
-        let mut rect = Rect::from_min_size(egui::pos2(left, symbol.y - 22.0), box_size);
-        while let Some(other) = placed.iter().find(|other| other.rect.expand(3.0).intersects(rect)) {
-            rect = rect.translate(egui::vec2(0.0, other.rect.bottom() + 6.0 - rect.top()));
-        }
+        let explanation = (on_scope.len() < MOST_EXPLAINED || chosen == Some(index)).then(|| {
+            let text = words::sentence(&aircraft.reason, &words::radar_of(aircraft));
+            let box_size = vec2(text_width(&text, size - 0.5).max(text_width(&aircraft.kind, size)) + 14.0, 40.0);
+            // to the right, else to the left
+            let left = if symbol.x + 16.0 + box_size.x > bounds.right() { symbol.x - 16.0 - box_size.x } else { symbol.x + 16.0 };
+            let wanted = Rect::from_min_size(pos2(left, symbol.y - 22.0), box_size);
+            let rect = free_place(wanted, &taken, bounds);
+            taken.push(rect);
+            Explanation { text, rect, is_moved: rect != wanted }
+        });
         // where it was a minute ago
         let backwards = aircraft.velocity_mps.map(|part| -part * 60.0);
-        placed.push(Explained { kind: aircraft.kind.clone(), text, position: aircraft.position, symbol, trail_end: symbol + app.view.direction_to_screen(backwards), rect });
+        on_scope.push(Unseen { index, symbol, trail_end: symbol + app.view.direction_to_screen(backwards), explanation });
     }
-    placed
+    on_scope
 }
 
-fn draw_hidden(app: &App, canvas: &mut Canvas, boxes: &[Explained]) {
+/// `wanted`, moved down until nothing is under it, or up when that would leave `bounds` and moving up does not.
+fn free_place(wanted: Rect, taken: &[Rect], bounds: Rect) -> Rect {
+    const GAP: f32 = 6.0;
+    let slide = |is_down: bool| {
+        let mut rect = wanted;
+        while let Some(other) = taken.iter().find(|other| other.expand(GAP / 2.0).intersects(rect)) {
+            let shift = if is_down { other.bottom() + GAP - rect.top() } else { other.top() - GAP - rect.bottom() };
+            rect = rect.translate(vec2(0.0, shift));
+        }
+        rect
+    };
+    let below = slide(true);
+    if below == wanted || below.bottom() <= bounds.bottom() {
+        return below;
+    }
+    let above = slide(false);
+    if above.top() >= bounds.top() { above } else { below }
+}
+
+fn draw_hidden(app: &App, canvas: &mut Canvas, on_scope: &[Unseen]) {
     let (color, size) = (app.theme.unseen, app.theme.label_size);
-    let chosen = chosen_index(app).map(|i| hidden(app)[i].position);
-    for explained in boxes {
-        canvas.dashed_line(explained.symbol, explained.trail_end, 1.5, color, 5.0, 4.0);
-        dashed_circle(canvas, explained.symbol, 7.0, color);
-        let is_chosen = chosen == Some(explained.position);
-        canvas.rect(explained.rect, BOX_FILL, Stroke::new(if is_chosen { 2.0 } else { 1.0_f32 }, color));
-        let left = explained.rect.left() + 7.0;
-        canvas.text(egui::pos2(left, explained.rect.top() + 16.0), &explained.kind, size, true, NAME);
-        canvas.text(egui::pos2(left, explained.rect.top() + 33.0), &explained.text, size - 0.5, false, Color32::from_rgb(0xd2, 0xb5, 0xf5));
+    let (all, chosen) = (hidden(app), chosen_index(app));
+    for unseen in on_scope {
+        canvas.dashed_line(unseen.symbol, unseen.trail_end, 1.5, color, 5.0, 4.0);
+        dashed_circle(canvas, unseen.symbol, 7.0, color);
+        if unseen.explanation.is_none() {
+            canvas.text(unseen.symbol + vec2(12.0, 4.0), &all[unseen.index].kind, size, false, NAME);
+        }
+    }
+    for unseen in on_scope {
+        let Some(Explanation { text, rect, is_moved }) = &unseen.explanation else { continue };
+        if *is_moved {
+            let end = rect.clamp(unseen.symbol);
+            let towards = (end - unseen.symbol).normalized();
+            canvas.line(unseen.symbol + towards * 8.0, end, 0.9, color.gamma_multiply(0.6));
+        }
+        canvas.rect(*rect, BOX_FILL, Stroke::new(if chosen == Some(unseen.index) { 2.0 } else { 1.0_f32 }, color));
+        let left = rect.left() + 7.0;
+        canvas.text(pos2(left, rect.top() + 16.0), &all[unseen.index].kind, size, true, NAME);
+        canvas.text(pos2(left, rect.top() + 33.0), text, size - 0.5, false, Color32::from_rgb(0xd2, 0xb5, 0xf5));
     }
 }
 
@@ -185,7 +250,11 @@ pub fn panel_note(app: &App, panel: Panel) -> String {
 fn unseen(app: &mut App, ui: &mut Ui) {
     let aircraft = hidden(app);
     if aircraft.is_empty() {
-        return ui::panels::message(ui, tr!("The radars see every aircraft"));
+        // not known yet in the first frames
+        if app.session.as_ref().is_some_and(|session| session.moment.is_explained) {
+            ui::panels::message(ui, tr!("The radars see every aircraft"));
+        }
+        return;
     }
     let row = |aircraft: &Hidden| {
         let unseen_for = crate::work::duration_text(aircraft.unseen_for_s);
@@ -265,4 +334,22 @@ fn miles(distance_m: f64) -> String {
 
 fn feet_of_metres(metres: f64) -> String {
     widgets::feet(metres / METRES_PER_FOOT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boxes_never_cover_one_another_and_stay_on_the_scope() {
+        let bounds = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+        let wanted = Rect::from_min_size(pos2(300.0, 600.0), vec2(200.0, 40.0));
+        let mut taken = vec![wanted];
+        assert_eq!(free_place(wanted.translate(vec2(0.0, 100.0)), &taken, bounds), wanted.translate(vec2(0.0, 100.0)));
+        for _ in 0..10 {
+            let place = free_place(wanted, &taken, bounds);
+            assert!(bounds.contains_rect(place) && taken.iter().all(|other| !other.intersects(place)), "{place:?}");
+            taken.push(place);
+        }
+    }
 }

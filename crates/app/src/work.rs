@@ -1,18 +1,22 @@
 //! The controller's hands: tools of the scope, menus of the labels, command line.
 
 pub mod command_line;
+pub mod identify;
+pub mod measure;
 mod menu;
+pub mod search;
 pub mod speech;
+pub mod vectoring;
 
 use crate::action::Action;
 use crate::app::App;
-use crate::scope_area::Click;
-use egui::{Align2, Pos2, Rect, Ui};
+use crate::mode::Mode;
+use crate::scope_area::{Click, Wheel};
+use egui::{Key, Modifiers, Ui};
 use i18n::tr;
 use picture::geometry::{self, METRES_PER_NM};
 use picture::{ControlState, Flat, Order, Subject};
 use scope::Canvas;
-use scope::canvas::text_width;
 use scope::label::{ClickAction, FieldKind};
 pub use command_line::command_line;
 pub use menu::{Menu, MenuKind};
@@ -29,13 +33,6 @@ pub enum Tool {
     Circle,
 }
 
-/// One end of a measure: it follows a flight, or stays on the map.
-#[derive(Clone, PartialEq, Debug)]
-pub enum End {
-    Flight(Subject),
-    Place(Flat),
-}
-
 #[derive(Default)]
 pub struct WorkState {
     pub tool: Tool,
@@ -44,14 +41,29 @@ pub struct WorkState {
     pub menu: Option<Menu>,
     pub command: command_line::CommandLine,
     /// The last one may still be drawn by the mouse.
-    pub measures: Vec<[End; 2]>,
+    pub measures: Vec<[measure::End; 2]>,
     is_measuring: bool,
-    /// Turned over a field and not yet worth a step.
-    pub wheel_points: f32,
+    /// The one under the mouse in their list, drawn thicker.
+    pub pointed_measure: Option<usize>,
+    /// The flight that the mouse turns.
+    pub vectoring: Option<vectoring::Vectoring>,
+    pub search: search::Search,
+    pub identify: Option<identify::Identify>,
+    /// A place that was just searched for, and since when.
+    found: Option<Found>,
+    pub wheel: Wheel,
     /// The first flight of the separation tool, then both.
     pub separation: Vec<Subject>,
     pub circles: Vec<Subject>,
 }
+
+/// Shown by a ring that closes on it.
+struct Found {
+    position: Flat,
+    since: std::time::Instant,
+}
+
+const FOUND_SHOWN_S: f32 = 1.6;
 
 impl WorkState {
     pub fn set_tool(&mut self, tool: Tool) {
@@ -60,6 +72,19 @@ impl WorkState {
         if tool != Tool::Separation {
             self.separation.clear();
         }
+    }
+
+    /// Another recording: the tool stays, without what it held.
+    pub fn forget(&mut self) {
+        self.clear_measures();
+        self.let_go();
+        (self.menu, self.identify, self.found) = (None, None, None);
+        self.wheel = Wheel::default();
+    }
+
+    /// The mouse holds nothing any more, whatever it was doing: no order is given.
+    pub fn let_go(&mut self) {
+        (self.dragged_label, self.vectoring, self.is_measuring) = (None, None, false);
     }
 
     pub fn focus_command_line(&mut self) {
@@ -77,20 +102,6 @@ impl WorkState {
     }
 }
 
-fn position_of(app: &App, end: &End) -> Option<Flat> {
-    match end {
-        End::Place(position) => Some(*position),
-        End::Flight(subject) => app.session.as_ref()?.contact(subject).map(|contact| contact.track.position),
-    }
-}
-
-fn end_at(app: &App, pointer: Pos2) -> End {
-    match app.traffic.hit(pointer) {
-        Some(hit) => End::Flight(hit.subject),
-        None => End::Place(app.view.to_flat(pointer)),
-    }
-}
-
 /// "1 min 24 s".
 pub fn duration_text(seconds: f64) -> String {
     let seconds = seconds.max(0.0).round() as u64;
@@ -103,62 +114,16 @@ pub fn duration_text(seconds: f64) -> String {
     }
 }
 
-/// Where the text of a measure begins, and its lines.
-struct MeasureText {
-    ends: [Pos2; 2],
-    at: Pos2,
-    lines: Vec<String>,
-}
-
-impl MeasureText {
-    fn rect(&self, size: f32) -> Rect {
-        let width = self.lines.iter().map(|line| text_width(line, size)).fold(0.0, f32::max);
-        Rect::from_min_size(self.at - egui::vec2(0.0, size), egui::vec2(width, MEASURE_LINE * self.lines.len() as f32 + 2.0))
-    }
-}
-
-const MEASURE_LINE: f32 = 14.0;
-
-fn measure_texts(app: &App) -> Vec<MeasureText> {
-    let Some(session) = &app.session else { return Vec::new() };
-    let of_measure = |ends: &[End; 2]| {
-        let (from, to) = (position_of(app, &ends[0])?, position_of(app, &ends[1])?);
-        let (from_screen, to_screen) = (app.view.to_screen(from), app.view.to_screen(to));
-        // beside the middle of the line, on the side where it does not cross it
-        let is_descending = (to_screen.y - from_screen.y) * (to_screen.x - from_screen.x) > 0.0;
-        let at = from_screen.lerp(to_screen, 0.5) + egui::vec2(8.0, if is_descending { -6.0 } else { 14.0 });
-        let mut lines = vec![geometry::bearing_and_range_text(from, to, app.chart.variation_deg)];
-        // how long the first flight needs to be there
-        if let (End::Flight(subject), End::Place(_)) = (&ends[0], &ends[1])
-            && let Some(contact) = session.contact(subject).filter(|contact| contact.track.has_velocity && contact.track.speed_kt() > 30.0)
-        {
-            lines.push(duration_text(geometry::distance_nm(from, to) / contact.track.speed_kt() * 3600.0));
-        }
-        Some(MeasureText { ends: [from_screen, to_screen], at, lines })
-    };
-    app.work.measures.iter().filter_map(of_measure).collect()
-}
-
-/// Labels leave them free.
-pub fn measure_rects(app: &App) -> Vec<Rect> {
-    measure_texts(app).iter().map(|text| text.rect(app.theme.label_size - 0.5)).collect()
-}
-
 /// Measures and circles, above the traffic.
 pub fn draw_tools(app: &App, canvas: &mut Canvas) {
     let Some(session) = &app.session else { return };
     let (theme, view) = (&app.theme, &app.view);
     let size = theme.label_size - 0.5;
-    for (measure, ends) in measure_texts(app).iter().zip(&app.work.measures) {
-        canvas.line(measure.ends[0], measure.ends[1], 1.2, theme.caution);
-        for (end, place) in ends.iter().zip(measure.ends) {
-            if matches!(end, End::Place(_)) {
-                canvas.disc(place, 2.0, theme.caution);
-            }
-        }
-        for (i, line) in measure.lines.iter().enumerate() {
-            canvas.text(measure.at + egui::vec2(0.0, i as f32 * MEASURE_LINE), line, size, false, theme.caution);
-        }
+    measure::draw(app, canvas);
+    vectoring::draw(app, canvas);
+    if let Some(found) = &app.work.found {
+        let left = 1.0 - (found.since.elapsed().as_secs_f32() / FOUND_SHOWN_S).min(1.0);
+        canvas.ring(view.to_screen(found.position), 12.0 + 40.0 * left * left, 1.8, theme.speaking.gamma_multiply(left.sqrt()));
     }
     for subject in &app.work.circles {
         if let Some(contact) = session.contact(subject) {
@@ -169,47 +134,67 @@ pub fn draw_tools(app: &App, canvas: &mut Canvas) {
     if let [one, other] = &app.work.separation[..]
         && let (Some(one), Some(other)) = (session.contact(one), session.contact(other))
     {
-        let ([in_s, distance_nm], places) = closest_point(&one.track, &other.track);
+        let (in_s, distance_nm, places) = closest_point(&one.track, &other.track);
         let [one_there, other_there] = places.map(|place| view.to_screen(place));
         canvas.dashed_line(view.to_screen(one.track.position), one_there, 1.0, theme.caution, 5.0, 4.0);
         canvas.dashed_line(view.to_screen(other.track.position), other_there, 1.0, theme.caution, 5.0, 4.0);
         canvas.line(one_there, other_there, 1.6, theme.caution);
         canvas.ring(one_there, 4.0, 1.2, theme.caution);
         canvas.ring(other_there, 4.0, 1.2, theme.caution);
-        let text = if in_s > 0.0 { tr!("{distance} NM in {time}", distance = i18n::format_decimal(distance_nm, 1), time = duration_text(in_s)) } else { tr!("{distance} NM, moving apart", distance = i18n::format_decimal(distance_nm, 1)) };
+        let distance = i18n::format_decimal(distance_nm, 1);
+        let text = match in_s {
+            Some(in_s) if in_s > 0.0 => tr!("{distance} NM in {time}", distance = distance, time = duration_text(in_s)),
+            Some(_) => tr!("{distance} NM, moving apart", distance = distance),
+            None => tr!("{distance} NM", distance = distance),
+        };
         canvas.text(one_there.lerp(other_there, 0.5) + egui::vec2(9.0, -7.0), &text, size, true, theme.caution);
     }
 }
 
-/// In how many seconds two tracks are closest and how near, in NM; and where both are then.
-fn closest_point(one: &picture::Track, other: &picture::Track) -> ([f64; 2], [Flat; 2]) {
+/// In how many seconds two tracks are closest and how near, in NM; and where both are then. None: they stay as far from each other, or no
+/// radar has given the speed of one yet; then it is said of now.
+fn closest_point(one: &picture::Track, other: &picture::Track) -> (Option<f64>, f64, [Flat; 2]) {
+    /// Less is the error of the measure: two flights in line at the same speed.
+    const LEAST_CLOSING_MPS: f64 = 5.0;
     let relative = [other.position[0] - one.position[0], other.position[1] - one.position[1]];
     let closing = [other.velocity_mps[0] - one.velocity_mps[0], other.velocity_mps[1] - one.velocity_mps[1]];
     let closing_squared = closing[0] * closing[0] + closing[1] * closing[1];
-    let in_s = if closing_squared < 1.0 { 0.0 } else { (-(relative[0] * closing[0] + relative[1] * closing[1]) / closing_squared).max(0.0) };
+    let is_told = one.has_velocity && other.has_velocity && closing_squared >= LEAST_CLOSING_MPS * LEAST_CLOSING_MPS;
+    let closest_in_s = is_told.then(|| (-(relative[0] * closing[0] + relative[1] * closing[1]) / closing_squared).max(0.0));
+    let in_s = closest_in_s.unwrap_or(0.0);
     let after = |track: &picture::Track| [track.position[0] + track.velocity_mps[0] * in_s, track.position[1] + track.velocity_mps[1] * in_s];
     let places = [after(one), after(other)];
-    ([in_s, geometry::distance_m(places[0], places[1]) / METRES_PER_NM], places)
+    (closest_in_s, geometry::distance_m(places[0], places[1]) / METRES_PER_NM, places)
 }
 
 /// What the mouse asked on the scope, and the menu that is open. Call it after the scope is drawn.
 pub fn follow(app: &mut App, ui: &mut Ui, response: &egui::Response, click: Option<Click>) {
-    // a measure to a flight that the radars lost ends with it
-    if app.session.is_some() {
-        let mut measures = std::mem::take(&mut app.work.measures);
-        measures.retain(|ends| ends.iter().all(|end| position_of(app, end).is_some()));
-        app.work.measures = measures;
+    measure::forget_lost(app);
+    if let Some(found) = &app.work.found {
+        if found.since.elapsed().as_secs_f32() < FOUND_SHOWN_S { ui.ctx().request_repaint() } else { app.work.found = None }
     }
     match app.work.tool {
         Tool::Select => {}
-        Tool::Measure => measure(app, ui, response),
+        Tool::Measure => measure::follow(app, ui, response),
         Tool::Separation | Tool::Circle => {}
     }
     if let Some(click) = click {
         app.work.menu = None;
-        take_click(app, click);
+        let on_measure = matches!(click, Click::Map { is_secondary: true }).then(|| response.interact_pointer_pos().and_then(|at| measure::under(app, at))).flatten();
+        match on_measure {
+            Some(index) => {
+                app.work.measures.remove(index);
+                ui.ctx().request_repaint();
+            }
+            None => take_click(app, click),
+        }
     }
-    if ui.input(|input| input.key_pressed(egui::Key::Escape)) && !ui.ctx().egui_wants_keyboard_input() {
+    if ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F)) {
+        app.work.search.open();
+    }
+    // before the rest: they take the Escape that closes them
+    identify::show(app, ui.ctx());
+    if ui.input(|input| input.key_pressed(Key::Escape)) && !app.is_escape_taken {
         if app.work.menu.take().is_none() {
             if app.work.has_measures() {
                 app.work.clear_measures();
@@ -221,34 +206,6 @@ pub fn follow(app: &mut App, ui: &mut Ui, response: &egui::Response, click: Opti
         }
     }
     menu::show(app, ui.ctx());
-    if app.session.is_none() {
-        invitation(app, ui);
-    }
-}
-
-fn measure(app: &mut App, ui: &Ui, response: &egui::Response) {
-    if response.drag_started_by(egui::PointerButton::Primary)
-        && let Some(origin) = ui.input(|input| input.pointer.press_origin())
-    {
-        let start = end_at(app, origin);
-        // one measure at a time, more with Shift
-        if !ui.input(|input| input.modifiers.shift) {
-            app.work.measures.clear();
-        }
-        app.work.measures.push([start.clone(), start]);
-        app.work.is_measuring = true;
-    }
-    if app.work.is_measuring
-        && let Some(pointer) = response.interact_pointer_pos()
-    {
-        let end = end_at(app, pointer);
-        if let Some(measure) = app.work.measures.last_mut() {
-            measure[1] = end;
-        }
-    }
-    if response.drag_stopped() {
-        app.work.is_measuring = false;
-    }
 }
 
 fn take_click(app: &mut App, click: Click) {
@@ -285,7 +242,7 @@ fn take_click(app: &mut App, click: Click) {
     }
     app.selected = Some(subject.clone());
     let has_plan = matches!(subject, Subject::Callsign(_));
-    let mut open = |kind| app.work.menu = Some(Menu { subject: subject.clone(), kind, at });
+    let mut open = |kind| app.work.menu = Some(Menu::new(app, subject.clone(), kind, at));
     match field_action {
         // an echo has nothing to be cleared to: its menu says what it is
         None if is_secondary => open(if has_plan { MenuKind::Level } else { MenuKind::Identity }),
@@ -299,7 +256,8 @@ fn take_click(app: &mut App, click: Click) {
         Some(ClickAction::Transfer) => app.pending.push(Action::Transfer),
         Some(ClickAction::ConfirmLevel) => {
             // what the aircraft holds now becomes its clearance
-            let level = app.session.as_ref().and_then(|session| session.contact(&subject)?.track.flight_level());
+            let measured = |track: &picture::Track| track.flight_level().filter(|_| track.coasting_s.is_none());
+            let level = app.session.as_ref().and_then(|session| measured(&session.contact(&subject)?.track));
             if let Some(level) = level.and_then(|level| u16::try_from(level).ok()) {
                 give(app, &subject, Order::Level(level / 10 * 10));
             }
@@ -308,25 +266,51 @@ fn take_click(app: &mut App, click: Click) {
     }
 }
 
+/// Whether `turn_value` would do anything.
+pub fn can_turn(app: &App, subject: &Subject, field: FieldKind) -> bool {
+    turned(app, subject, field, 0).is_some()
+}
+
 /// Tens up or down of a cleared level, a heading or a speed, of a flight one has assumed.
 pub fn turn_value(app: &mut App, subject: &Subject, field: FieldKind, steps: i32) {
-    let Some(contact) = app.session.as_ref().and_then(|session| session.contact(subject)).filter(|contact| contact.work.state == ControlState::Assumed) else { return };
+    if let Some(order) = turned(app, subject, field, steps) {
+        give(app, subject, order);
+    }
+}
+
+/// None when there is nothing to start from: neither an order nor a measure.
+fn turned(app: &App, subject: &Subject, field: FieldKind, steps: i32) -> Option<Order> {
+    let contact = app.session.as_ref()?.contact(subject).filter(|contact| contact.work.state == ControlState::Assumed)?;
+    let track = &contact.track;
     let tens = |value: f64| (value / 10.0).round() as i32 * 10;
-    let order = match field {
+    Some(match field {
         FieldKind::AssignedHeading | FieldKind::MagneticHeading => {
-            let heading = contact.work.heading.map_or_else(|| tens(contact.track.course_deg() - app.chart.variation_deg), i32::from);
+            let heading = contact.work.heading.map(i32::from).or_else(|| track.has_velocity.then(|| tens(track.course_deg() - app.chart.variation_deg)))?;
             Order::Heading(Some((heading + steps * 10 - 1).rem_euclid(360) as u16 + 1))
         }
         FieldKind::AssignedSpeed | FieldKind::GroundSpeed => {
-            let speed = contact.work.speed.map_or_else(|| tens(contact.track.speed_kt()), i32::from);
+            let speed = contact.work.speed.map(i32::from).or_else(|| track.has_velocity.then(|| tens(track.speed_kt())))?;
             Order::Speed(Some((speed + steps * 10).clamp(60, 1500) as u16))
         }
         _ => {
-            let Some(level) = contact.work.cleared_level.map(i32::from).or(contact.track.altitude_ft.map(|altitude_ft| tens(altitude_ft / 100.0))) else { return };
+            let measured_ft = track.altitude_ft.filter(|_| track.coasting_s.is_none());
+            let level = contact.work.cleared_level.map(i32::from).or(measured_ft.map(|altitude_ft| tens(altitude_ft / 100.0)))?;
             Order::Level((level + steps * 10).clamp(10, 600) as u16)
         }
-    };
-    give(app, subject, order);
+    })
+}
+
+/// Puts a place in the middle of the scope and shows where it is.
+pub fn centre_on(app: &mut App, position: Flat) {
+    let (view, is_view_placed) = app.view_on_show_mut();
+    view.centre = position;
+    // it would be put back on the position at the first frame
+    *is_view_placed = true;
+    // nothing draws the ring in Coverage
+    if app.mode == Mode::Coverage {
+        return;
+    }
+    app.work.found = Some(Found { position, since: std::time::Instant::now() });
 }
 
 /// Gives an order and says it in the status bar.
@@ -340,25 +324,6 @@ pub fn give(app: &mut App, subject: &Subject, order: Order) {
     session.give(subject, order);
 }
 
-/// Over an empty scope: how to begin.
-fn invitation(app: &mut App, ui: &Ui) {
-    egui::Area::new(egui::Id::new("invitation")).anchor(Align2::CENTER_CENTER, egui::vec2(-160.0, 0.0)).show(ui.ctx(), |ui| {
-        ui::dialog::frame().inner_margin(egui::Margin::symmetric(22, 18)).show(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.set_width(300.0);
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.add(egui::Image::new(crate::title_bar::LOGO).fit_to_exact_size(egui::vec2(48.0, 48.0)));
-                ui.label(egui::RichText::new("WaveCtrl").font(ui::theme::semibold(18.0)).color(ui::dialog::TITLE));
-                ui::dialog::hint(ui, tr!("Open a Tacview recording, or drop it here: it is played as a radar would see it."));
-                ui.add_space(4.0);
-                if ui::dialog::button(ui, i18n::translate("Open Recording…"), ui::dialog::ButtonKind::Primary, true).clicked() {
-                    app.pending.push(Action::OpenRecording);
-                }
-            });
-        });
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,10 +332,14 @@ mod tests {
     #[test]
     fn the_closest_point_of_two_tracks() {
         let track = |position: Flat, velocity_mps: Flat| Track { position, velocity_mps, has_velocity: true, ..Track::default() };
-        let ([in_s, distance_nm], _) = closest_point(&track([0.0, 0.0], [100.0, 0.0]), &track([20_000.0, 1852.0], [-100.0, 0.0]));
-        assert!((in_s - 100.0).abs() < 1e-6 && (distance_nm - 1.0).abs() < 1e-6);
+        let (in_s, distance_nm, _) = closest_point(&track([0.0, 0.0], [100.0, 0.0]), &track([20_000.0, 1852.0], [-100.0, 0.0]));
+        assert!((in_s.unwrap() - 100.0).abs() < 1e-6 && (distance_nm - 1.0).abs() < 1e-6);
         // already moving apart: now
-        assert_eq!(closest_point(&track([0.0, 0.0], [-100.0, 0.0]), &track([1000.0, 0.0], [100.0, 0.0])).0[0], 0.0);
+        assert_eq!(closest_point(&track([0.0, 0.0], [-100.0, 0.0]), &track([1000.0, 0.0], [100.0, 0.0])).0, Some(0.0));
+        // in line at the same speed, or seen once only: nobody knows that they move apart
+        assert_eq!(closest_point(&track([0.0, 0.0], [100.0, 0.0]), &track([9000.0, 0.0], [101.0, 0.0])).0, None);
+        let seen_once = Track { has_velocity: false, ..track([1000.0, 0.0], [0.0, 0.0]) };
+        assert_eq!(closest_point(&track([0.0, 0.0], [-100.0, 0.0]), &seen_once).0, None);
     }
 
     #[test]

@@ -5,11 +5,10 @@
 
 use picture::chart::{Airfield, Chart, Sector};
 use picture::geometry::{self, METRES_PER_FOOT, METRES_PER_NM};
+use picture::pattern::{self, Leg, Place, THRESHOLD_CROSSING_FT};
 use picture::{Contact, Flat, Subject, Track};
 
 pub const FEET_PER_NM: f64 = METRES_PER_NM / METRES_PER_FOOT;
-/// The glide path crosses the threshold at this height: the touchdown point is where it then meets the runway.
-const THRESHOLD_CROSSING_FT: f64 = 50.0;
 /// Angles lose their meaning on the runway: they are counted as if no aircraft came closer than this.
 const NEAREST_NM: f64 = 0.3;
 
@@ -32,6 +31,12 @@ const FARTHEST_FINAL_NM: f64 = 25.0;
 const SLOWEST_KT: f64 = 40.0;
 /// Where flights that are not on final yet are expected to join it.
 const JOINING_NM: [f64; 2] = [4.0, 8.0];
+/// Speeds that compare those who come straight in with those who come by the overhead: the last miles, and before them.
+const LAST_MILES_KT: f64 = 150.0;
+const BEFORE_KT: f64 = 250.0;
+const LAST_MILES_NM: f64 = 8.0;
+/// Farther than this from its last known place, a lost flight cannot be on the runway.
+const LANDED_WITHIN_NM: f64 = 3.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Wind {
@@ -175,7 +180,8 @@ impl<'a> Path<'a> {
     /// Whether it flies down to this runway now, whatever its plan says.
     pub fn is_on_final(&self, contact: &Contact) -> bool {
         let track = &contact.track;
-        if !track.has_velocity || track.speed_kt() < SLOWEST_KT || turn_deg(self.airfield.runway.true_heading_deg, track.course_deg()).abs() > 30.0 {
+        // where nobody sees it any more, it is not known to be on final
+        if track.coasting_s.is_some() || !track.has_velocity || track.speed_kt() < SLOWEST_KT || turn_deg(self.airfield.runway.true_heading_deg, track.course_deg()).abs() > 30.0 {
             return false;
         }
         let fix = self.fix(track);
@@ -185,20 +191,37 @@ impl<'a> Path<'a> {
         (last_nm..=FARTHEST_FINAL_NM).contains(&fix.to_go_nm) && fix.right_ft.abs() <= widest_ft && self.high_ft(&fix).is_none_or(|high_ft| high_ft < 2000.0)
     }
 
-    fn inbound(&self, contact: &Contact) -> Option<Inbound> {
+    /// Whether a plan or a controller brings it here.
+    pub fn is_bound_here(&self, contact: &Contact) -> bool {
+        self.is_destination(contact) || contact.plan.is_none() && pattern::cleared_side(self.airfield, contact).is_some()
+    }
+
+    /// `before`: what was known of it in the picture before.
+    fn inbound(&self, contact: &Contact, before: Option<&Inbound>) -> Option<Inbound> {
         let track = &contact.track;
-        let is_on_final = self.is_on_final(contact);
-        let (to_go_nm, progress) = if is_on_final {
-            (self.fix(track).to_go_nm, Progress::OnFinal)
-        } else if self.is_destination(contact) && !(track.has_velocity && track.speed_kt() < SLOWEST_KT) {
-            let (joining_nm, joining) = self.joining_point(track.position);
-            let straight_nm = geometry::distance_nm(track.position, joining);
-            let is_leaving = track.has_velocity && turn_deg(track.course_deg(), geometry::bearing_deg(track.position, joining)).abs() > 90.0;
-            // close to the airfield, the back of a circuit also flies away from it
-            if is_leaving && straight_nm > 20.0 {
+        if track.coasting_s.is_some() {
+            return self.lost(contact, before);
+        }
+        let place = pattern::place(self.airfield, track, pattern::cleared_side(self.airfield, contact), before.and_then(|before| before.place));
+        let is_on_final = place.is_none() && self.is_on_final(contact);
+        let is_parked = track.has_velocity && track.speed_kt() < SLOWEST_KT;
+        let (to_go_nm, order_nm, progress) = if let Some(place) = place.filter(|_| !is_parked) {
+            if place.leg == Leg::Inbound && self.is_leaving(track, place.leg_nm, pattern::Shape::new(self.airfield, place.side).point(-self.airfield.pattern.initial_nm, 0.0)) {
                 return None;
             }
-            (straight_nm + joining_nm, if contact.work.heading.is_some() { Progress::Vectors } else { Progress::Expected })
+            let progress = if place.leg == Leg::Inbound && contact.work.heading.is_some() { Progress::Vectors } else { Progress::Overhead(place.leg) };
+            (place.to_go_nm, final_miles(place.to_go_s), progress)
+        } else if is_on_final {
+            let to_go_nm = self.fix(track).to_go_nm;
+            (to_go_nm, to_go_nm, Progress::OnFinal)
+        } else if self.is_destination(contact) && !is_parked {
+            let (joining_nm, joining) = self.joining_point(track.position);
+            let straight_nm = geometry::distance_nm(track.position, joining);
+            if self.is_leaving(track, straight_nm, joining) {
+                return None;
+            }
+            let to_go_nm = straight_nm + joining_nm;
+            (to_go_nm, to_go_nm, if contact.work.heading.is_some() { Progress::Vectors } else { Progress::Expected })
         } else {
             return None;
         };
@@ -208,10 +231,44 @@ impl<'a> Path<'a> {
             spoken: spoken_name(contact),
             aircraft_type: contact.plan.as_ref().map(|plan| plan.aircraft_type.clone()).unwrap_or_default(),
             to_go_nm,
+            order_nm,
             speed_kt: track.speed_kt(),
             progress,
             behind_nm: None,
             fix: is_on_final.then(|| self.fix(track)),
+            place,
+            seen: self.fix(track),
+        })
+    }
+
+    /// Close to the airfield, the back of a circuit also flies away from it.
+    fn is_leaving(&self, track: &Track, distance_nm: f64, towards: Flat) -> bool {
+        track.has_velocity && distance_nm > 20.0 && turn_deg(track.course_deg(), geometry::bearing_deg(track.position, towards)).abs() > 90.0
+    }
+
+    /// The tracker moves on a track that nobody refreshes, and nobody knows whether the aircraft does the same: what was last seen
+    /// is kept, and nothing is made of the rest.
+    fn lost(&self, contact: &Contact, before: Option<&Inbound>) -> Option<Inbound> {
+        if let Some(before) = before {
+            // it went under the beam over its runway: it has landed
+            let has_landed = before.progress != Progress::Lost && before.seen.to_go_nm <= self.threshold_nm() && (before.fix.is_some() || before.place.is_some_and(|place| place.leg >= Leg::Final));
+            return (!has_landed).then(|| Inbound { progress: Progress::Lost, fix: None, behind_nm: None, ..before.clone() });
+        }
+        let distance_nm = geometry::distance_nm(contact.track.position, self.airfield.position);
+        (self.is_destination(contact) && distance_nm > LANDED_WITHIN_NM).then(|| Inbound {
+            subject: contact.subject(),
+            name: contact.name(),
+            spoken: spoken_name(contact),
+            aircraft_type: contact.plan.as_ref().map(|plan| plan.aircraft_type.clone()).unwrap_or_default(),
+            // after all those that are seen
+            to_go_nm: f64::MAX,
+            order_nm: f64::MAX,
+            speed_kt: 0.0,
+            progress: Progress::Lost,
+            behind_nm: None,
+            fix: None,
+            place: None,
+            seen: self.fix(&contact.track),
         })
     }
 
@@ -319,11 +376,22 @@ pub struct Phrase {
 }
 
 impl Phrase {
-    fn new(spoken: &str, body: &str) -> Phrase {
+    pub fn new(spoken: &str, body: &str) -> Phrase {
         let mut letters = body.chars();
         let short = letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default();
         Phrase { text: format!("{spoken}, {body}."), short }
     }
+}
+
+/// Miles on the final that take as long: a flight in the pattern lands with the one that is there.
+fn final_miles(seconds: f64) -> f64 {
+    let last_miles_s = LAST_MILES_NM / LAST_MILES_KT * 3600.0;
+    if seconds <= last_miles_s { seconds * LAST_MILES_KT / 3600.0 } else { LAST_MILES_NM + (seconds - last_miles_s) * BEFORE_KT / 3600.0 }
+}
+
+/// And how long some of the last miles take.
+pub fn final_seconds(miles: f64) -> f64 {
+    miles / LAST_MILES_KT * 3600.0
 }
 
 /// The talk that brings one aircraft down. A new phrase comes when a mile passes or when something changed, not at each picture.
@@ -336,11 +404,25 @@ pub struct Talkdown {
     /// It was within limits once: out of them is a reason to break off.
     is_established: bool,
     has_begun_descent: bool,
+    /// Nobody sees it any more, and that was said.
+    is_lost: bool,
 }
 
 impl Talkdown {
     pub fn phrase(&self) -> Option<&Phrase> {
         self.phrase.as_ref()
+    }
+
+    /// Nobody sees it any more. Returns whether that is something new to say: not for a flight that was never talked to.
+    pub fn lose(&mut self, path: &Path, spoken: &str) -> bool {
+        if self.is_lost || self.report.is_none() {
+            return false;
+        }
+        let heading = whole_heading(path.course_deg());
+        let body = format!("radar contact lost, if runway not in sight, execute missed approach, climb to {:.0} feet, heading {heading:03}", path.missed_approach_ft);
+        // whatever was known of it is forgotten
+        *self = Talkdown { phrase: Some(Phrase::new(spoken, &body)), is_lost: true, ..Talkdown::default() };
+        true
     }
 
     /// Returns whether there is something new to say.
@@ -368,7 +450,10 @@ impl Talkdown {
             Some(before) => (mile < before.mile).then_some(mile),
         };
         let begins_descent = stage == Stage::Descending && before.is_some_and(|before| before.stage == Stage::Approaching);
-        let parts = self.parts(path, fix, stage, vertical, lateral, miles_said, begins_descent);
+        let mut parts = self.parts(path, fix, stage, vertical, lateral, miles_said, begins_descent);
+        if std::mem::take(&mut self.is_lost) {
+            parts.insert(0, "radar contact".to_string());
+        }
         self.has_begun_descent |= stage != Stage::Approaching;
         self.report = Some(Report { stage, vertical, lateral, mile, time_s });
         let phrase = Phrase::new(spoken, &parts.join(", "));
@@ -481,11 +566,17 @@ impl Talkdown {
 /// Phrases for when nothing has changed.
 pub const OTHER_PHRASES: usize = 3;
 
-pub fn other_phrase(index: usize, spoken: &str, path: &Path) -> Phrase {
+pub fn other_phrase(index: usize, spoken: &str, path: &Path, is_by_overhead: bool) -> Phrase {
     let runway = &path.airfield.runway.name;
     let body = match index % OTHER_PHRASES {
+        0 if is_by_overhead => format!("runway {runway}, pattern altitude {:.0} feet", path.airfield.pattern.height_ft),
         0 => format!("this will be a precision approach to runway {runway}, do not acknowledge further transmissions"),
         1 => "wheels should be down".to_string(),
+        // the clearance to land in the pattern is the tower's
+        _ if is_by_overhead => match path.wind {
+            Some(wind) => format!("wind {:03} at {:.0} knots, continue", whole_heading(wind.from_deg), wind.speed_kt),
+            None => "continue".to_string(),
+        },
         _ => match path.wind {
             Some(wind) => format!("wind {:03} at {:.0} knots, runway {runway}, cleared to land", whole_heading(wind.from_deg), wind.speed_kt),
             None => format!("runway {runway}, cleared to land"),
@@ -505,9 +596,12 @@ fn spoken_name(contact: &Contact) -> String {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Progress {
     OnFinal,
+    Overhead(Leg),
     /// On a heading of the controller.
     Vectors,
     Expected,
+    /// Nobody sees it any more: the rest is what was last known.
+    Lost,
 }
 
 /// A flight that comes to the runway.
@@ -517,22 +611,52 @@ pub struct Inbound {
     pub name: String,
     pub spoken: String,
     pub aircraft_type: String,
-    /// Straight to where it joins the final, then along it.
+    /// Along the pattern, or straight to where it joins the final and then along it.
     pub to_go_nm: f64,
+    /// Decides who lands first: `to_go_nm` of those who come straight in, and for the overhead the miles of final that take as long.
+    pub order_nm: f64,
     pub speed_kt: f64,
     pub progress: Progress,
-    /// The one that lands before it.
+    /// The one that lands before it, in miles of final.
     pub behind_nm: Option<f64>,
-    /// On final only.
+    /// On final only, and seen by a radar.
     pub fix: Option<Fix>,
+    /// Of a flight that comes by the overhead.
+    pub place: Option<Place>,
+    /// Against the final, wherever it is.
+    pub seen: Fix,
 }
 
-/// The first to land first.
-pub fn sequence(path: &Path, contacts: &[Contact]) -> Vec<Inbound> {
-    let mut sequence: Vec<Inbound> = contacts.iter().filter_map(|contact| path.inbound(contact)).collect();
-    sequence.sort_by(|one, other| one.to_go_nm.total_cmp(&other.to_go_nm));
+impl Inbound {
+    pub fn is_lost(&self) -> bool {
+        self.progress == Progress::Lost
+    }
+
+    /// Without making the subject of the contact, which would be done for each flight at each frame.
+    pub fn is_of(&self, contact: &Contact) -> bool {
+        match (&self.subject, &contact.plan) {
+            (Subject::Callsign(callsign), Some(plan)) => *callsign == plan.callsign,
+            (Subject::Track(number), None) => *number == contact.track.number,
+            _ => false,
+        }
+    }
+
+    /// Between the initial point and the runway, and seen.
+    pub fn leg_in_pattern(&self) -> Option<Leg> {
+        self.place.map(|place| place.leg).filter(|&leg| leg >= Leg::Initial && !self.is_lost())
+    }
+}
+
+/// The first to land first. `before`: that of the picture before, to know where each one comes from.
+pub fn sequence(path: &Path, contacts: &[Contact], before: &[Inbound]) -> Vec<Inbound> {
+    let known = |contact: &Contact| before.iter().find(|inbound| inbound.is_of(contact));
+    let mut sequence: Vec<Inbound> = contacts.iter().filter_map(|contact| path.inbound(contact, known(contact))).collect();
+    sequence.sort_by(|one, other| one.order_nm.total_cmp(&other.order_nm));
     for i in 1..sequence.len() {
-        sequence[i].behind_nm = Some(sequence[i].to_go_nm - sequence[i - 1].to_go_nm);
+        // nobody knows how far behind a flight that is not seen
+        if !sequence[i].is_lost() && !sequence[i - 1].is_lost() {
+            sequence[i].behind_nm = Some(sequence[i].order_nm - sequence[i - 1].order_nm);
+        }
     }
     sequence
 }
@@ -567,7 +691,11 @@ pub fn spacing_advice(leader: &Inbound, follower: &Inbound, wanted_nm: f64) -> O
 /// somebody lands there, else the first with somebody on final.
 pub fn airfield_in_use(chart: &Chart, contacts: &[Contact], selected: Option<&Contact>, in_use: usize) -> usize {
     let path = |index: usize| chart.airfields.get(index).map(|airfield| Path::new(airfield, chart.variation_deg));
-    let on_final = |index: usize, contact: &Contact| path(index).filter(|path| path.is_on_final(contact)).map(|path| path.fix(&contact.track).to_go_nm);
+    let on_final = |index: usize, contact: &Contact| {
+        let path = path(index)?;
+        let place = pattern::place(path.airfield, &contact.track, pattern::cleared_side(path.airfield, contact), None).filter(|place| place.leg >= Leg::Initial);
+        place.map(|place| place.to_go_nm).or_else(|| path.is_on_final(contact).then(|| path.fix(&contact.track).to_go_nm))
+    };
     let all = 0..chart.airfields.len();
     let of_selected = selected.and_then(|contact| all.clone().filter_map(|index| Some((index, on_final(index, contact)?))).min_by(|one, other| one.1.total_cmp(&other.1)));
     if let Some((index, _)) = of_selected {
@@ -601,7 +729,7 @@ mod tests {
 
     fn kobuleti() -> Airfield {
         let runway = Runway { name: "07".into(), true_heading_deg: 69.0, length_ft: 7870.0, glide_path_deg: 3.0, decision_altitude_ft: 245.0 };
-        Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [-8.3, -18.6].map(|nm| nm * METRES_PER_NM), elevation_ft: 45.0, runway }
+        Airfield { name: "Kobuleti".into(), code: "KBL".into(), position: [-8.3, -18.6].map(|nm| nm * METRES_PER_NM), elevation_ft: 45.0, runway, pattern: Default::default() }
     }
 
     fn velocity(heading_deg: f64, speed_kt: f64) -> Flat {
@@ -745,12 +873,57 @@ mod tests {
     #[test]
     fn who_comes_to_the_runway() {
         let airfield = kobuleti();
-        let sequence = sequence(&Path::new(&airfield, 0.0), &traffic());
+        let sequence = sequence(&Path::new(&airfield, 0.0), &traffic(), &[]);
         let seen: Vec<(&str, Progress)> = sequence.iter().map(|inbound| (inbound.name.as_str(), inbound.progress)).collect();
         // FORD61 is bound for Kobuleti but flies away from it
         assert_eq!(seen, [("HAWG41", Progress::OnFinal), ("UZI31", Progress::OnFinal), ("COLT21", Progress::Vectors), ("DODGE11", Progress::Expected)]);
         assert!((sequence[0].to_go_nm - 7.55).abs() < 0.01 && (sequence[1].behind_nm.unwrap() - 5.57).abs() < 0.01, "{sequence:#?}");
         assert_eq!(sequence[0].behind_nm, None);
+    }
+
+    /// The tracker carries a lost track straight on: nothing may be made of where it says it is.
+    #[test]
+    fn a_flight_that_nobody_sees_is_lost_not_on_glide_path() {
+        let airfield = kobuleti();
+        let path = Path::new(&airfield, 0.0);
+        let mut traffic = traffic();
+        let seen = sequence(&path, &traffic, &[]);
+        let mut talkdown = Talkdown::default();
+        assert!(!talkdown.lose(&path, "Hawg 41"), "nobody talked to it");
+        assert!(talkdown.follow(&path, &seen[0].fix.unwrap(), "Hawg 41", 0.0));
+
+        traffic[5].track.coasting_s = Some(12.0);
+        traffic[5].track.position = [-9.5 * METRES_PER_NM, -19.0 * METRES_PER_NM];
+        let lost = sequence(&path, &traffic, &seen);
+        assert_eq!((lost[0].name.as_str(), lost[0].progress, lost[0].fix, lost[0].to_go_nm), ("HAWG41", Progress::Lost, None, seen[0].to_go_nm));
+        assert_eq!(lost[1].behind_nm, None);
+        assert_eq!(spacing_advice(&lost[0], &lost[1], 5.0), None);
+        assert!(!path.is_on_final(&traffic[5]));
+        assert!(talkdown.lose(&path, "Hawg 41") && !talkdown.lose(&path, "Hawg 41"));
+        assert_eq!(talkdown.phrase().unwrap().text, "Hawg 41, radar contact lost, if runway not in sight, execute missed approach, climb to 3000 feet, heading 069.");
+        assert!(talkdown.follow(&path, &fix(&path, 3.0, 0.0, 0.0), "Hawg 41", 30.0));
+        assert_eq!(talkdown.phrase().unwrap().short, "Radar contact, 3 miles from touchdown, on glide path, on course, heading 069");
+
+        // the last that was seen of it is over the runway: it has landed
+        let mut landing = seen.clone();
+        landing[0].seen.to_go_nm = 0.1;
+        assert!(sequence(&path, &traffic, &landing).iter().all(|inbound| inbound.name != "HAWG41"));
+    }
+
+    #[test]
+    fn a_flight_by_the_overhead_lands_among_the_others() {
+        let airfield = kobuleti();
+        let path = Path::new(&airfield, 0.0);
+        let shape = pattern::Shape::new(&airfield, picture::BreakSide::Left);
+        let mut traffic = traffic();
+        // at the initial point at 350 kt: some three minutes to fly, as at 7.5 NM on the final
+        traffic[2] = contact("COLT21", "Kobuleti", shape.point(shape.initial_nm(), 0.0).map(|metres| metres / METRES_PER_NM), 69.0, 350.0, 1545.0);
+        traffic[2].work.approach = Some(picture::Approach::Break(picture::BreakSide::Left));
+        let sequence = sequence(&path, &traffic, &[]);
+        let colt = sequence.iter().find(|inbound| inbound.name == "COLT21").unwrap();
+        assert_eq!((colt.progress, colt.fix, colt.leg_in_pattern()), (Progress::Overhead(Leg::Initial), None, Some(Leg::Initial)));
+        assert!((colt.to_go_nm - 11.5).abs() < 0.2 && (colt.order_nm - 7.0).abs() < 0.5, "{colt:?}");
+        assert_eq!(sequence.iter().map(|inbound| inbound.name.as_str()).collect::<Vec<_>>(), ["COLT21", "HAWG41", "UZI31", "DODGE11"]);
     }
 
     #[test]
@@ -775,10 +948,13 @@ mod tests {
             spoken: String::new(),
             aircraft_type: String::new(),
             to_go_nm,
+            order_nm: to_go_nm,
             speed_kt,
             progress: Progress::OnFinal,
             behind_nm: None,
             fix: Some(fix(&path, to_go_nm, 0.0, 0.0)),
+            place: None,
+            seen: fix(&path, to_go_nm, 0.0, 0.0),
         };
         let leader = inbound(4.2, 165.0);
         assert_eq!(spacing_advice(&leader, &inbound(9.1, 210.0), 5.0).unwrap().speed_kt, Some(160));
