@@ -1,0 +1,267 @@
+# WaveCtrl guide
+
+[En français](GUIDE.fr.md) · [File formats](FORMATS.md)
+
+WaveCtrl is an air traffic control radar for DCS World. You do not need to know anything about air traffic control to read this page: ten minutes or so are enough.
+
+One thing first. For now WaveCtrl plays **recordings**, as if they were live. The aircraft of a recording follow the path that was recorded: they do not obey you. You train your eye, your decisions and your words, and Debrief then shows what you could not see.
+
+## Start in two minutes
+
+There is no installer yet. Install Rust from [rustup.rs](https://rustup.rs), then, in the folder of the project:
+
+```bash
+cargo run --release -p wavectrl
+```
+
+The first build is long, the next starts are not. On a bare Debian or Ubuntu, run `sh tools/setup-linux.sh` once before.
+
+![The welcome card](progress/welcome.png)
+
+### Practise without DCS
+
+Click **Practise Without DCS** on the welcome card. Fifteen minutes of invented traffic around Senaki, in Georgia, start to play. You hold Senaki Approach. Space pauses, the line at the top moves in time.
+
+Three moments worth a look:
+
+| Time | What happens |
+|---|---|
+| 09:42 | `HAWG41` and `UZI31` are on final to Kobuleti: open **Approach** (F4) |
+| 09:43 | a conflict between `DODGE11` and `HERKY51` |
+| 09:48 | `COLT21` lands at Kobuleti by an overhead break |
+
+### Open one of your own flights
+
+Tacview records DCS missions in `.acmi` files. Open one with Ctrl+O, or drop it on the window; `.zip.acmi`, `.zip` and `.txt` work too. The radars of the **blue** side found in the recording (early warning radars, AWACS, search radars of missile sites, ships) become yours.
+
+A DCS recording holds neither transponder codes nor flight plans. So:
+- aircraft are called `P4001`, `P4002`… instead of by their callsign;
+- their altitude is known only when a radar that measures it sees them, such as an AWACS;
+- the mouse gives them few orders. Use the command line: `P4001 A C160 H090` takes the aircraft and gives it a level and a heading.
+
+What you do on a recording is saved, and the recording opens next time where you stopped, paused. **Session > Forget What I Did** starts again from nothing.
+
+### Maps and mountains
+
+<!-- theatres -->
+
+Today the program has one map: western Georgia, in DCS's Caucasus. Elsewhere the traffic is shown around your radars, without airfields or sectors. Mountains come from a `.terrain` file beside the recording ([format](FORMATS.md#terrain-file)); without it, the status bar says "No terrain: relief hides nothing", and the radars see as over a flat sea.
+
+### Follow a mission while it is flown
+
+<!-- live -->
+
+Not possible yet.
+
+## What the scope shows, and what it does not
+
+![The Control view](progress/control.png)
+
+The rule of the program: **if a radar of your side detects an aircraft, you see it. If none does, you do not.**
+
+An echo stays an echo. A radar gives a position; it does not say "Su-27, hostile". You only see what something or somebody really gave:
+
+| Source | What you learn |
+|---|---|
+| Echo of a simple radar | a position, then a speed. `---` stands for the altitude |
+| Echo of a 3D radar, such as an AWACS | the altitude too |
+| Transponder | its code and its altitude |
+| Code that matches a flight plan | callsign, type, route |
+| Valid mode 4 answer | a friend, nothing more. No answer proves nothing |
+| You | what you declare: hostile, neutral, a name, a number of aircraft |
+
+**Why an aircraft disappears.** It flew behind a mountain or below the horizon; it is too far, or right above the radar; its echo is too small, seen from the nose for example; it hovers, or flies across the beam, and the radar takes it for the ground; or the radar was destroyed. A transponder is heard even from an aircraft that hovers, but not through a mountain. Two aircraft in close formation may be a single echo.
+
+When no radar sees it any more, its symbol becomes a dashed cross and moves on by guess. The label writes `CST` and the seconds. After one minute it is removed.
+
+**Symbols.** A disc answers with a transponder. A cross is an echo only. An orange arrowhead was declared hostile. The dots are its former positions. The line ahead shows where it will be in one minute.
+
+## Reading a label
+
+```
+COLT21 KB          callsign, next sector
+096▼ OSTIR 34      level 9,600 ft, descending; going to OSTIR; 340 knots
+060                cleared level: you told it 6,000 ft
+H120               heading you gave; S250 would be a speed
+```
+
+Levels are in hundreds of feet, speeds in tens of knots. The cleared level is written only when it differs from the present one, and turns yellow after a minute if the aircraft is not on its way to it. A pink level is one that the next sector asks for: answer it in the **Coordination** panel.
+
+The label under the mouse opens and shows more. `cfl`, `xfl`, `ahdg` and `asp` are empty places for a cleared level, an exit level, a heading and a speed: click them to give one.
+
+| Colour | The flight |
+|---|---|
+| Grey | does not concern you, or is an unknown echo |
+| Salmon | is announced: it will enter your sector |
+| White | is **assumed**: it is yours, on your frequency |
+| Ochre | still interests you: you transferred it, or you keep it in view |
+| Orange | was declared hostile |
+| Red | is in conflict |
+
+Drag a label to move it: it stays there. **Traffic > Put Labels Back** undoes that. On a crowded scope, some labels shrink to one line or to nothing; zoom in, or put the mouse on the aircraft.
+
+## Giving a clearance
+
+First take the flight: click it, then F6 (**Assume**), or middle-click its callsign. When you have finished, F7 (**Transfer**) gives it to the next sector. Then choose the way you like.
+
+**1. The label.** Click the level, the heading, the speed or the point: a menu opens. The level menu looks five minutes ahead and says what each level leads to: "Free", the distance to somebody in yellow, "Conflict with…" in red.
+
+| Click on | Left | Middle | Right |
+|---|---|---|---|
+| Callsign | shows it in the Flight panel | assume | transfer, at once |
+| Next sector | transfer, at once | | |
+| Level, cleared level | level menu | clears it to the level it holds | exit level menu |
+| Point | direct-to menu | | |
+| Heading, speed | their menu | | |
+
+**2. Dragging.** Drag the *symbol* of an assumed flight: the turn is drawn, and the heading is given when you release. Shift gives single degrees instead of fives. Release on a point or an airfield to send it direct there. Come back to the symbol, or press Escape, to give nothing.
+
+**3. The wheel.** Over a level, a heading or a speed of an assumed flight, one notch is 10. Anywhere else the wheel zooms.
+
+**4. The command line.** Press Enter, type, read what was understood, press Enter again. `ENFLD11 C160 S250` gives two orders. The beginning of a callsign is enough when only one flight fits, and none is needed for the selected flight. The up arrow brings back former lines.
+
+| Word | Order |
+|---|---|
+| `A` | assume |
+| `C160` | cleared to level 160 (16,000 ft) |
+| `H090`, `H` | magnetic heading; alone: own navigation |
+| `S250`, `S` | speed in knots; alone: free speed |
+| `D VEKTA` | direct to a point or an airfield (`KBL`) |
+| `X180` | exit level, agreed with the next sector |
+| `T`, `T KC` | transfer to the next sector, or to the one you name |
+| `R` | release |
+| `SI`, `BL`, `BR` | arrives straight in, break left, break right |
+| `N text` | a note; it takes the rest of the line |
+| `UNKNOWN` `NEUTRAL` `SUSPECT` `HOSTILE` `AFRIEND` `FRIEND` | what an echo is; `AFRIEND` is an assumed friend. `PENDING` takes it back |
+| `COUNT 2`, `TYPE SU27` | how many aircraft in an echo, and which type, in your opinion |
+
+The four `Level`, `Heading`, `Speed` and `Direct` boxes of the **Flight** panel do the same.
+
+An order belongs to the moment when it was given. If you go back in time, it is not given yet; it comes back when the recording passes that moment again. There is no undo for a single order: give another one.
+
+To say who an echo is, right-click its symbol. **Identify…** also gives it a name, a note or a flight plan. Declared hostile, `P4014` becomes `H4014`: that is then the name to type.
+
+**Tools**, on the left: M measures a distance and a bearing (Shift keeps several), P shows how close two flights will pass (click both), H draws a 5 NM circle around the flight you click, S comes back to the arrow. Escape removes the measures.
+
+**The radio** of the practice is a fake: pilots light up when they read your orders back, but there is no sound, and your voice goes nowhere.
+
+## Conflicts and emergencies
+
+![A conflict announced in 1 min 23 s](progress/conflict.png)
+
+A red box warns when a flight you assumed will pass less than 5 NM and 1,000 ft from another in the next two minutes. Two flights on the same final are allowed 2.5 NM. **Acknowledge** (F8) closes the box; the two aircraft stay red as long as the danger lasts. There is no alert for an aircraft whose altitude is unknown.
+
+The transponder codes 7500 (hijack), 7600 (radio failure) and 7700 (emergency) have a box too. Click the title of a box, or use **View > Alerts**, for the list of all alerts, including codes used twice.
+
+## Bringing an aircraft down
+
+![HAWG41 on final](progress/approach.png)
+
+**Approach** (F4) follows the selected flight, or the first to land. Above, the glide path seen from the side; below, the runway axis seen from above. The dashed lines are the limits. The wheel changes the distance shown.
+
+**Say now** gives the sentence to say, with the right distance and heading. The sentences are always in English, as on the radio. **Said** writes it in the list with the time; **Next Phrase** offers others for quiet moments. If the aircraft gets too low or too far from the axis, the sentence tells it to break off unless the pilot sees the runway.
+
+**Sequence** says who lands after whom. **Spacing on final** warns when two aircraft get too close, and which speed to give. Everything in **Settings** can be changed, except the wind.
+
+### The overhead break
+
+![COLT21 downwind after its break](progress/overhead-break.png)
+
+Military flights often arrive along the runway axis at 1,500 ft, turn hard over the runway (the break), fly back beside it (downwind), then turn to land. Announce it with `BL` or `BR`, with **Arrives** in the Flight panel, or in the Settings of Approach. A break that nobody announced is recognised too.
+
+Approach then shows the pattern from above, the altitude to hold and the sentence of each leg. When somebody else is on final, the band at the bottom says how to make room: hold at the initial, extend downwind, go around… On the scope of Control, the pattern is a dashed oval.
+
+## What your radars cover
+
+![Coverage at 3,000 ft](progress/coverage.png)
+
+**Coverage** (F3) draws how far each radar sees at the altitude of the slider. Tick the radars you want. Click a place on the map: the program says from which altitude it is seen, by which radar, and draws the mountain that hides the rest. It is the way to know where somebody could come in unseen.
+
+## Debrief
+
+![Two helicopters that no radar saw](progress/debrief.png)
+
+**Debrief** (F5) shows the truth: the aircraft that no radar saw, in purple, with the reason for each radar. Do not open it while you play, if you want to be surprised.
+
+**Show** chooses between what you saw, what no radar saw, and both. **What you did** lists every order: click one to go back to it. The timeline at the bottom shows conflicts, radio, orders and lost radars.
+
+**File > Save the Exercise As…** writes the flight plans and all your orders in a file. Beside a copy of the recording, under the same name, it can be given to somebody else.
+
+## Making it yours
+
+**Labels** (F2) changes everything in a label: drag a field to move it, drag it out to remove it, click a name in the list to add it. On the right: when the field is shown, its colours, what each mouse button does. A built-in profile never changes: your first change makes a copy, which Ctrl+S saves. Four profiles are built in: Night, Eurocontrol, American terminal, Air defence.
+
+**Air defence** says who an aircraft *is* instead of who controls it. The callsign of a flight you assumed is white.
+
+![The Air defence profile](progress/air-defence.png)
+
+| Shape above the symbol | Colour | Identity |
+|---|---|---|
+| nothing | light grey | pending: nobody has looked yet |
+| square bracket, open downwards | pale yellow | unknown: somebody looked, and nothing says who it is |
+| half circle, broken or whole | blue | assumed friend, friend |
+| bar | green | neutral |
+| arrowhead, broken or whole | orange | suspect, hostile. The Labels view has a red |
+
+The program alone never says more than friend. Suspect and hostile are always your word.
+
+**The rest.** The **Radar** menu switches the layers of the map and sets their brightness. **File > Preferences…** has the language, the size of the interface, the length of the speed vectors, magnetic north, colours for colour-blind eyes. Panels fold with a click on their title, move by dragging it, and can leave for another screen. **View > Panels** brings back one you closed.
+
+## Views and keys
+
+A saved view keeps the place, the zoom, the rotation and the layers. Ctrl+1 to Ctrl+9 save one, 1 to 9 go to it, in Control and Debrief.
+
+On a Mac, Ctrl is the Command key. Ctrl+F finds a flight, a point, a radar or any command by its name.
+
+| Keys | |
+|---|---|
+| F1, F2, F3, F4, F5 | Control, Labels, Coverage, Approach, Debrief |
+| Space | play or pause |
+| `.` and `,` | faster, slower (up to 32 times) |
+| Left and right arrows | 30 seconds back, forward |
+| Enter | command line |
+| Ctrl+F or Ctrl+Shift+P | search |
+| F6, F7, F8 | assume, transfer, acknowledge |
+| S, M, P, H | select, range and bearing, minimum separation, separation circle |
+| `+` and `-`, Home | zoom, centre on your position |
+| Ctrl+left, Ctrl+right, Ctrl+Home | turn the map, north up |
+| Ctrl and `+`, `-`, `0` | size of the interface: larger, smaller, usual |
+| F11 | hide the panels |
+| Ctrl+O, Ctrl+S, Ctrl+Q | open a recording, save the label profile, quit |
+
+**Help > Keyboard Shortcuts…** shows them all, and where the file that [changes them](FORMATS.md#keymaptxt) goes.
+
+## Files on your computer
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| Your files | `%APPDATA%\wavectrl\data` | `~/Library/Application Support/wavectrl` | `~/.local/share/wavectrl` |
+| `keymap.txt` | `%APPDATA%\wavectrl` | the same folder | `~/.config/wavectrl` |
+
+In the first folder: `app.ron` (preferences, saved views, window), `profiles.ron` (your labels), `sessions` (what you did on each recording). Your recordings are never changed.
+
+## Questions
+
+**The scope is empty.** The recording has no blue radar that the program knows. You are always blue.
+
+**Every aircraft is a `P` with a number.** Normal for a DCS recording: see [above](#open-one-of-your-own-flights).
+
+**The altitude is `---`.** No radar that sees this aircraft measures altitude, and it has no transponder.
+
+**A number changed.** The aircraft was lost for more than a minute, then found again. Nothing tells the radar that it is the same.
+
+**My orders are gone.** You went back in time, before you gave them.
+
+**Assume is greyed out, or dragging an aircraft moves the map.** The aircraft has no flight plan: use the command line. Dragging also needs an assumed flight.
+
+**A panel or a window is gone.** F11 shows the panels again, and **View > Panels** brings back one you closed. The windows over the scope (Sector Inbound, Final from the Side, Alerts) are in the **View** menu.
+
+**The interface is in English.** **File > Preferences… > Language**, then start the program again.
+
+**Are the radars those of DCS?** No. Ranges, echo sizes and slowest speeds are plausible values, not checked against DCS yet.
+
+**Something is wrong.** **Report a problem** on the welcome card (**Help > Welcome Card**). Add the recording if you can.
+
+## Not built yet
+
+These need DCS or SRS, and come later: connecting to a DCS server, detection asked of DCS itself, the comparison with DCS in Debrief, speaking and hearing on SRS, several controllers together. The entries of the welcome card that are greyed out are for them.

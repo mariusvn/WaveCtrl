@@ -1,0 +1,269 @@
+# Guide de WaveCtrl
+
+[In English](GUIDE.md) · [Formats de fichiers](FORMATS.md) (en anglais)
+
+WaveCtrl est un radar de contrôle aérien pour DCS World. Pas besoin de connaître le métier pour lire cette page : une dizaine de minutes suffit.
+
+Un point à savoir tout de suite. Pour l'instant, WaveCtrl joue des **enregistrements** comme s'ils étaient en direct. Les avions suivent la route qui a été enregistrée : ils ne vous obéissent pas. Vous exercez votre œil, vos décisions et vos phrases, puis le débriefing montre ce que vous ne pouviez pas voir.
+
+## Démarrer en deux minutes
+
+Il n'y a pas encore d'installeur. Installez Rust depuis [rustup.rs](https://rustup.rs), puis, dans le dossier du projet :
+
+```bash
+cargo run --release -p wavectrl
+```
+
+La première compilation est longue, les démarrages suivants non. Sur une Debian ou une Ubuntu nue, lancez une fois `sh tools/setup-linux.sh` avant.
+
+**Passer en français.** Le programme démarre en anglais : **File > Preferences… > Language**, choisissez Français, fermez et relancez. Les images de ce guide montrent l'interface anglaise.
+
+![La carte d'accueil](progress/welcome.png)
+
+### S'entraîner sans DCS
+
+Cliquez **S'entraîner sans DCS** sur la carte d'accueil. Quinze minutes de trafic inventé autour de Senaki, en Géorgie, se mettent en route. Vous tenez Senaki Approach. Espace met en pause, la ligne du haut fait avancer ou reculer dans le temps.
+
+Trois moments à voir :
+
+| Heure | Ce qui se passe |
+|---|---|
+| 09:42 | `HAWG41` et `UZI31` sont en finale à Kobuleti : ouvrez **Approche** (F4) |
+| 09:43 | un conflit entre `DODGE11` et `HERKY51` |
+| 09:48 | `COLT21` se pose à Kobuleti après un break |
+
+### Ouvrir un de vos vols
+
+Tacview enregistre les missions DCS dans des fichiers `.acmi`. Ouvrez-en un avec Ctrl+O, ou déposez-le sur la fenêtre ; `.zip.acmi`, `.zip` et `.txt` marchent aussi. Les radars du camp **bleu** présents dans l'enregistrement (radars de veille, AWACS, radars de recherche des sites sol-air, navires) deviennent les vôtres.
+
+Un enregistrement DCS ne contient ni code transpondeur, ni plan de vol. Donc :
+- les avions s'appellent `P4001`, `P4002`… et non par leur indicatif ;
+- leur altitude n'est connue que si un radar capable de la mesurer les voit, un AWACS par exemple ;
+- la souris leur donne peu d'ordres. Passez par la ligne de commande : `P4001 A C160 H090` prend l'avion en charge et lui donne un niveau et un cap.
+
+Ce que vous faites sur un enregistrement est gardé. À la prochaine ouverture, vous reprenez en pause, là où vous vous étiez arrêté. **Session > Oublier ce que j'ai fait** remet tout à zéro.
+
+### Cartes et montagnes
+
+<!-- theatres -->
+
+Le programme n'a aujourd'hui qu'une carte : la Géorgie de l'Ouest, sur le Caucase de DCS. Ailleurs, le trafic s'affiche autour de vos radars, sans aérodrome ni secteur. Les montagnes viennent d'un fichier `.terrain` posé à côté de l'enregistrement ([format](FORMATS.md#terrain-file)). Sans lui, la barre d'état indique « Pas de terrain : le relief ne cache rien », et les radars voient comme au-dessus d'une mer plate.
+
+### Suivre une mission pendant qu'elle se joue
+
+<!-- live -->
+
+Pas encore possible.
+
+## Ce que l'écran montre, et ce qu'il ne montre pas
+
+![La vue Contrôle](progress/control.png)
+
+La règle du programme : **si un radar de votre camp détecte un avion, vous le voyez. Si aucun ne le détecte, vous ne le voyez pas.**
+
+Un écho reste un écho. Un radar donne une position ; il ne dit pas « Su-27, hostile ». Vous ne voyez que ce que quelque chose ou quelqu'un a vraiment donné :
+
+| Source | Ce que vous apprenez |
+|---|---|
+| Écho d'un radar simple | une position, puis une vitesse. L'altitude s'écrit `---` |
+| Écho d'un radar 3D, comme un AWACS | l'altitude en plus |
+| Transpondeur | son code et son altitude |
+| Code qui correspond à un plan de vol | indicatif, type, route |
+| Réponse valide en mode 4 | un ami, rien de plus. L'absence de réponse ne prouve rien |
+| Vous | ce que vous déclarez : hostile, neutre, un nom, un nombre d'avions |
+
+**Pourquoi un avion disparaît.** Il est passé derrière une montagne ou sous l'horizon ; il est trop loin, ou juste au-dessus du radar ; son écho est trop faible, vu de face par exemple ; il est en stationnaire, ou vole en travers du faisceau, et le radar le prend pour le sol ; ou bien le radar a été détruit. Un transpondeur s'entend même quand l'appareil est en stationnaire, mais pas à travers une montagne. Deux avions en formation serrée peuvent ne faire qu'un écho.
+
+Quand plus aucun radar ne le voit, son symbole devient une croix en pointillés, qui avance au jugé. L'étiquette écrit `CST` et le nombre de secondes. Au bout d'une minute, il est retiré.
+
+**Les symboles.** Un disque répond avec son transpondeur. Une croix n'est qu'un écho. Une pointe de flèche orange a été déclarée hostile. Les petits points sont les positions passées. Le trait devant montre où l'avion sera dans une minute.
+
+## Lire une étiquette
+
+```
+COLT21 KB          indicatif, secteur suivant
+096▼ OSTIR 34      niveau 9 600 ft, en descente ; va vers OSTIR ; 340 nœuds
+060                niveau autorisé : vous lui avez dit 6 000 ft
+H120               cap que vous avez donné ; S250 serait une vitesse
+```
+
+Les niveaux sont en centaines de pieds, les vitesses en dizaines de nœuds. Le niveau autorisé ne s'écrit que s'il diffère du niveau actuel. Il passe au jaune après une minute si l'avion ne s'y dirige pas. Un niveau rose est demandé par le secteur suivant : répondez dans le panneau **Coordination**.
+
+L'étiquette sous la souris s'ouvre et en dit plus. `cfl`, `xfl`, `ahdg` et `asp` sont les places vides du niveau autorisé, du niveau de sortie, du cap et de la vitesse : cliquez-les pour en donner un.
+
+| Couleur | Le vol |
+|---|---|
+| Gris | ne vous concerne pas, ou est un écho inconnu |
+| Saumon | est annoncé : il va entrer dans votre secteur |
+| Blanc | est **pris en charge** : il est à vous, sur votre fréquence |
+| Ocre | vous intéresse encore : vous l'avez transféré, ou vous le gardez en vue |
+| Orange | a été déclaré hostile |
+| Rouge | est en conflit |
+
+Faites glisser une étiquette pour la déplacer : elle y reste. **Trafic > Replacer les étiquettes** annule. Quand l'écran est encombré, certaines étiquettes se réduisent à une ligne, ou à rien : zoomez, ou passez la souris sur l'avion.
+
+## Donner une autorisation
+
+Prenez d'abord le vol : cliquez-le, puis F6 (**Prendre en charge**), ou clic du milieu sur son indicatif. Quand vous avez fini, F7 (**Transférer**) le donne au secteur suivant. Entre les deux, choisissez la manière qui vous plaît.
+
+**1. L'étiquette.** Cliquez le niveau, le cap, la vitesse ou le point : un menu s'ouvre. Celui des niveaux regarde cinq minutes devant et dit où mène chaque niveau : « Libre », la distance à un autre avion en jaune, « Conflit avec… » en rouge.
+
+| Clic sur | Gauche | Milieu | Droit |
+|---|---|---|---|
+| Indicatif | montre le vol dans le panneau Vol | prend en charge | transfère, tout de suite |
+| Secteur suivant | transfère, tout de suite | | |
+| Niveau, niveau autorisé | menu des niveaux | autorise le niveau où il est | menu du niveau de sortie |
+| Point | menu des directes | | |
+| Cap, vitesse | leur menu | | |
+
+**2. Glisser.** Tirez le *symbole* d'un vol pris en charge : le virage se dessine, et le cap est donné quand vous relâchez. Avec Maj, le cap se règle au degré au lieu de cinq en cinq. Relâchez sur un point ou un aérodrome pour l'y envoyer en direct. Revenez sur le symbole, ou appuyez sur Échap, pour ne rien donner.
+
+**3. La molette.** Sur un niveau, un cap ou une vitesse d'un vol pris en charge, un cran vaut 10. Partout ailleurs, la molette zoome.
+
+**4. La ligne de commande.** Entrée, tapez, lisez ce qui a été compris, Entrée. `ENFLD11 C160 S250` donne deux ordres. Le début de l'indicatif suffit s'il n'y a qu'un vol possible, et il est inutile pour le vol choisi. La flèche du haut rappelle les lignes précédentes.
+
+| Mot | Ordre |
+|---|---|
+| `A` | prendre en charge |
+| `C160` | autorisé au niveau 160 (16 000 ft) |
+| `H090`, `H` | cap magnétique ; seul : navigation propre |
+| `S250`, `S` | vitesse en nœuds ; seul : vitesse libre |
+| `D VEKTA` | direct vers un point ou un aérodrome (`KBL`) |
+| `X180` | niveau de sortie, convenu avec le secteur suivant |
+| `T`, `T KC` | transférer au secteur suivant, ou à celui que vous nommez |
+| `R` | libérer |
+| `SI`, `BL`, `BR` | arrive en directe, break à gauche, break à droite |
+| `N texte` | une note ; elle prend tout le reste de la ligne |
+| `UNKNOWN` `NEUTRAL` `SUSPECT` `HOSTILE` `AFRIEND` `FRIEND` | ce qu'est un écho : inconnu, neutre, suspect, hostile, ami présumé, ami. `PENDING` retire ce qui a été dit |
+| `COUNT 2`, `TYPE SU27` | combien d'avions dans l'écho, et de quel type, selon vous |
+
+Ces mots restent anglais dans l'interface française : `C` pour *cleared*, `H` pour *heading*, `S` pour *speed*, `SI` pour *straight in*.
+
+Les quatre cases **Niveau**, **Cap**, **Vitesse** et **Direct** du panneau **Vol** font la même chose.
+
+Un ordre appartient au moment où vous l'avez donné. Si vous reculez dans le temps, il n'est pas encore donné ; il revient quand l'enregistrement repasse par là. On ne peut pas annuler un ordre seul : donnez-en un autre.
+
+Pour dire ce qu'est un écho, faites un clic droit sur son symbole. **Identifier…** permet aussi de lui donner un nom, une note ou un plan de vol. Déclaré hostile, `P4014` devient `H4014` : c'est alors le nom à taper.
+
+**Les outils**, à gauche : M mesure une distance et un relèvement (Maj en garde plusieurs), P montre à quelle distance deux vols vont se croiser (cliquez les deux), H trace un cercle de 5 NM autour du vol cliqué, S revient à la flèche. Échap efface les mesures.
+
+**La radio** de l'entraînement est factice : les pilotes s'allument quand ils collationnent vos ordres, mais il n'y a pas de son, et votre voix ne part nulle part.
+
+## Conflits et urgences
+
+![Un conflit annoncé dans 1 min 23 s](progress/conflict.png)
+
+Un cadre rouge prévient quand un vol que vous avez pris en charge va passer à moins de 5 NM et 1 000 ft d'un autre dans les deux minutes. Deux vols sur la même finale ont droit à 2,5 NM. **Acquitter** (F8) ferme le cadre ; les deux avions restent rouges tant que le danger dure. Il n'y a pas d'alerte pour un avion dont l'altitude est inconnue.
+
+Les codes transpondeur 7500 (détournement), 7600 (panne radio) et 7700 (détresse) ont aussi leur cadre. Cliquez le titre d'un cadre, ou passez par **Affichage > Alertes**, pour la liste de toutes les alertes, codes en double compris.
+
+## Amener un avion jusqu'à la piste
+
+![HAWG41 en finale](progress/approach.png)
+
+**Approche** (F4) suit le vol choisi, sinon le premier à se poser. En haut, le plan de descente vu de côté ; en bas, l'axe de piste vu de dessus. Les tirets sont les limites. La molette change la distance affichée.
+
+**À dire maintenant** donne la phrase à prononcer, avec la bonne distance et le bon cap. Les phrases sont toujours en anglais, comme à la radio. **Dit** la note dans la liste avec l'heure ; **Phrase suivante** en propose d'autres pour les moments calmes. Si l'avion est trop bas ou trop loin de l'axe, la phrase lui demande d'interrompre l'approche, sauf s'il voit la piste.
+
+**Séquence** dit qui se pose après qui. **Espacement en finale** prévient quand deux avions se rapprochent trop, et donne la vitesse à demander. Tout se change dans **Réglages**, sauf le vent.
+
+### Le break
+
+![COLT21 en vent arrière après son break](progress/overhead-break.png)
+
+Les avions militaires arrivent souvent dans l'axe de la piste à 1 500 ft, virent serré au-dessus d'elle (le break), repartent le long de la piste (vent arrière), puis tournent pour se poser. Annoncez-le avec `BL` ou `BR`, avec **Arrive** dans le panneau Vol, ou dans les Réglages d'Approche. Un break que personne n'a annoncé est reconnu aussi.
+
+Approche montre alors le circuit vu de dessus, l'altitude à tenir et la phrase de chaque branche. Si quelqu'un d'autre est en finale, la bande du bas dit comment faire de la place : attendre à l'initial, allonger la vent arrière, remettre les gaz… Sur l'écran de Contrôle, le circuit est un ovale en tirets.
+
+## Ce que vos radars couvrent
+
+![La couverture à 3 000 ft](progress/coverage.png)
+
+**Couverture** (F3) trace jusqu'où chaque radar voit, à l'altitude du curseur. Cochez les radars qui vous intéressent. Cliquez un endroit de la carte : le programme dit à partir de quelle altitude on y est vu, par quel radar, et dessine la montagne qui cache le reste. C'est le moyen de savoir par où quelqu'un pourrait arriver sans être vu.
+
+## Débriefing
+
+![Deux hélicoptères qu'aucun radar n'a vus](progress/debrief.png)
+
+**Débriefing** (F5) montre la vérité : en violet, les appareils qu'aucun radar n'a vus, avec la raison pour chaque radar. Ne l'ouvrez pas pendant que vous jouez si vous voulez garder la surprise.
+
+**Montrer** choisit entre ce que vous avez vu, ce qu'aucun radar n'a vu, et les deux. **Ce que vous avez fait** liste tous les ordres : cliquez-en un pour revenir à ce moment. La frise du bas porte les conflits, la radio, les ordres et les radars perdus.
+
+**Fichier > Enregistrer l'exercice sous…** écrit les plans de vol et tous vos ordres dans un fichier. Posé à côté d'une copie de l'enregistrement, sous le même nom, il se donne à quelqu'un d'autre.
+
+## L'arranger à votre goût
+
+**Étiquettes** (F2) change tout dans une étiquette : tirez un champ pour le déplacer, tirez-le dehors pour l'enlever, cliquez un nom de la liste pour l'ajouter. À droite : quand le champ s'affiche, ses couleurs, ce que fait chaque bouton de la souris. Un profil intégré ne change jamais : votre première modification en fait une copie, que Ctrl+S enregistre. Quatre profils sont intégrés : Nuit, Eurocontrol, Terminal américain, Défense aérienne.
+
+**Défense aérienne** dit ce qu'un avion *est*, au lieu de qui le contrôle. L'indicatif d'un vol pris en charge y est blanc.
+
+![Le profil Défense aérienne](progress/air-defence.png)
+
+| Forme au-dessus du symbole | Couleur | Identité |
+|---|---|---|
+| rien | gris clair | en attente : personne n'a encore regardé |
+| crochet carré ouvert vers le bas | jaune pâle | inconnu : quelqu'un a regardé, et rien ne dit qui c'est |
+| demi-cercle, coupé ou entier | bleu | ami présumé, ami |
+| barre | vert | neutre |
+| pointe de flèche, coupée ou entière | orange | suspect, hostile. Un rouge existe dans la vue Étiquettes |
+
+Le programme seul ne dit jamais plus qu'« ami ». Suspect et hostile, c'est toujours votre parole.
+
+**Le reste.** Le menu **Radar** allume et éteint les calques de la carte et règle leur luminosité. **Fichier > Préférences…** contient la langue, la taille de l'interface, la longueur des vecteurs vitesse, le nord magnétique, des couleurs pour les yeux daltoniens. Un panneau se replie d'un clic sur son titre, se déplace en tirant ce titre, et peut partir sur un autre écran. **Affichage > Panneaux** ramène celui que vous avez fermé.
+
+## Vues et touches
+
+Une vue enregistrée garde l'endroit, le zoom, la rotation et les calques. Ctrl+1 à Ctrl+9 en enregistrent une, 1 à 9 y retournent, dans Contrôle et Débriefing. Sur un clavier français, pas besoin de Maj, sauf pour la 6, qui porte le signe moins : sans Maj, elle zoome.
+
+Sur un Mac, Ctrl est la touche Commande. Ctrl+F trouve un vol, un point, un radar ou n'importe quelle commande par son nom.
+
+| Touches | |
+|---|---|
+| F1, F2, F3, F4, F5 | Contrôle, Étiquettes, Couverture, Approche, Débriefing |
+| Espace | lecture ou pause |
+| `.` et `,` | plus vite, moins vite (jusqu'à 32 fois) |
+| Flèches gauche et droite | reculer, avancer de 30 secondes |
+| Entrée | ligne de commande |
+| Ctrl+F ou Ctrl+Maj+P | rechercher |
+| F6, F7, F8 | prendre en charge, transférer, acquitter |
+| S, M, P, H | sélectionner, distance et relèvement, séparation minimale, cercle de séparation |
+| `+` et `-`, Home (↖) | zoomer, centrer sur votre position |
+| Ctrl+gauche, Ctrl+droite, Ctrl+Home | tourner la carte, nord en haut |
+| Ctrl et `+`, `-`, `0` | taille de l'interface : plus grande, plus petite, habituelle |
+| F11 | masquer les panneaux |
+| Ctrl+O, Ctrl+S, Ctrl+Q | ouvrir un enregistrement, enregistrer le profil d'étiquettes, quitter |
+
+**Aide > Raccourcis clavier…** les montre toutes, et dit où va le fichier qui [les change](FORMATS.md#keymaptxt).
+
+## Vos fichiers
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| Vos fichiers | `%APPDATA%\wavectrl\data` | `~/Library/Application Support/wavectrl` | `~/.local/share/wavectrl` |
+| `keymap.txt` | `%APPDATA%\wavectrl` | le même dossier | `~/.config/wavectrl` |
+
+Dans le premier dossier : `app.ron` (préférences, vues enregistrées, fenêtre), `profiles.ron` (vos étiquettes), `sessions` (ce que vous avez fait sur chaque enregistrement). Vos enregistrements ne sont jamais modifiés.
+
+## Questions
+
+**L'écran est vide.** L'enregistrement n'a pas de radar bleu que le programme connaît. Vous êtes toujours dans le camp bleu.
+
+**Tous les avions sont des `P` avec un numéro.** C'est normal pour un enregistrement DCS : voir [plus haut](#ouvrir-un-de-vos-vols).
+
+**L'altitude est `---`.** Aucun radar qui voit cet avion ne mesure l'altitude, et il n'a pas de transpondeur.
+
+**Un numéro a changé.** L'avion a été perdu plus d'une minute, puis retrouvé. Rien ne dit au radar que c'est le même.
+
+**Mes ordres ont disparu.** Vous êtes revenu avant le moment où vous les aviez donnés.
+
+**« Prendre en charge » est grisé, ou tirer un avion déplace la carte.** L'avion n'a pas de plan de vol : passez par la ligne de commande. Pour tirer un avion, il faut aussi l'avoir pris en charge.
+
+**Un panneau ou une fenêtre a disparu.** F11 remontre les panneaux, et **Affichage > Panneaux** ramène celui que vous avez fermé. Les fenêtres posées sur l'écran radar (Arrivées dans le secteur, Finale vue de côté, Alertes) sont dans le menu **Affichage**.
+
+**Les radars sont-ils ceux de DCS ?** Non. Portées, tailles d'écho et vitesses minimales sont des valeurs plausibles, pas encore vérifiées avec DCS.
+
+**Quelque chose ne va pas.** **Signaler un problème**, sur la carte d'accueil (**Aide > Carte d'accueil**). Joignez l'enregistrement si vous pouvez.
+
+## Ce qui n'est pas encore fait
+
+Tout ceci demande DCS ou SRS, et viendra plus tard : se connecter à un serveur DCS, demander à DCS ce que ses radars détectent, comparer avec lui au débriefing, parler et entendre sur SRS, contrôler à plusieurs. Les lignes grisées de la carte d'accueil sont là pour ça.
