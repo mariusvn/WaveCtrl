@@ -1,0 +1,4 @@
+*.terrain binary
+*.png binary
+*.sh text eol=lf
+*.acmi text eol=lf

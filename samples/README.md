@@ -1,0 +1,11 @@
+# Samples
+All invented, terrain included, over the real coordinates of western Georgia. Made by `python3 tools/make_samples.py` from the terrain file.
+
+- `senaki.acmi`: ten minutes of traffic. At 300 s (09:42:18) it is the moment drawn in `docs/mockups`. EWR Gudauta is destroyed at 42 s,
+  two aircraft land at Kobuleti, `Red 61` follows a valley, `Red 62` hovers, `Red 27` flies across the beam of the AWACS.
+- `senaki.terrain`: `WCTERR01`, then little-endian `u32` columns, `u32` rows, `f64` west, `f64` south, `f64` cell, all in flat metres (Senaki is 0, 0), then
+  `i16` heights in metres, row by row from the south, each from the west.
+- `senaki.sight.csv`: once a minute, the lowest altitude three radars see above each aircraft. Terrain and the curve of the Earth only: no range,
+  echo or speed. Steps of one cell along the ray, bilinear heights: `lowest_visible` in `tools/make_samples.py`.
+
+The airfield radars (Senaki and Kobuleti: 2D, with transponder, 60 NM, 4.8 s) are not objects of the recording: they are declared by the program.

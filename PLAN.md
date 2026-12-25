@@ -1,0 +1,94 @@
+# WaveCtrl: plan
+
+Goal: **the radar a DCS player looking for good ATC software sees and wants.** Beautiful, exact, fast, entirely adjustable, free.
+Decided with the owner on 2026-12-25.
+
+## 1. Decisions
+| Topic | Decision |
+|---|---|
+| Simulators | DCS first. Everything enters by an open, documented format, so that any simulator can be plugged in. No VATSIM or IVAO connection |
+| What is shown | What a real controller would see (section 4). This comes before every other feature |
+| Detection | The server chooses: **as DCS does** (asks DCS, radar by radar; default) or **our model**. Airfield radars, recordings and other simulators always use our model. Every controller sees the choice |
+| Voice | Through SRS (SimpleRadio Standalone): listen and speak on several frequencies, the speaking aircraft lights up |
+| Drawing | Our own wgpu renderer for the scope, inside egui. egui only for panels, menus and dialogs |
+| Looks | Casing around the scope. The scope has its own themes, all adjustable: Night (default), Eurocontrol, American |
+| Several controllers | One server holds the only truth; a window alone is also a client of a session |
+| Licence | MIT |
+
+**Not possible without DCS or SRS, so not to be attempted now:** the DCS exporter, DCS's own detection, the real SRS client, comparisons with DCS.
+Write the interfaces they will plug into, and test with fakes.
+
+## 2. Targets
+- 500 aircraft with labels at 144 images a second on an ordinary graphics card; the benchmark reports the CPU time of a frame.
+- Nothing is redrawn when nothing changes: near 0 % CPU on a paused recording.
+- A recording of an hour opens in under 2 s and jumps to any moment in under 100 ms.
+
+## 3. Architecture
+| Crate | Role | May depend on |
+|---|---|---|
+| `world` | the truth: aircraft, radars, terrain, time | nothing of ours |
+| `feed` | readers that fill `world`: ACMI file, then Tacview live, then others | `world` |
+| `picture` | what a controller may know: plots, tracks, identity, states, clearances | nothing of ours |
+| `radar` | the only bridge: turns `world` into `picture` (section 4) | `world`, `picture` |
+| `scope` | projection, layers, labels, renderer | `picture`, never `world` |
+| `app` | the `wavectrl` program: window, panels, session | all; `world` only to run `radar` and in Debrief |
+
+A test reads `cargo metadata` and fails if `scope` or `picture` depends on `world` or `feed`.
+
+Threads: feed and radar work off the interface's thread and hand over immutable pictures. The interface never waits.
+
+**Coordinates.** Positions are flat metres (east, north) of the simulator's own map: `U` and `V` in ACMI. Bearings and distances are computed there,
+because that is what the cockpit shows. Latitude and longitude are only for display and for sources without flat coordinates. Magnetic headings use one
+variation per theatre and date. Known trap: LotAtc and SkyEye both had bearings that disagreed with DCS by treating its flat map as a sphere.
+The scope is centred on any point, can rotate, and zooms around the cursor.
+
+## 4. Detection: our model
+For each radar, each time its antenna sweeps past an aircraft, in this order:
+1. **The radar** exists, is alive and is on.
+2. **Volume**: within range, between its lowest and highest elevation (hence the blind cone above it).
+3. **Line of sight**: terrain and the curve of the Earth, with 4/3 of its radius. The drop at distance d is d² / (2 × 8,494,667 m).
+4. **Echo**: range scales with the fourth root of the radar cross-section, which depends on type and aspect (nose, side, tail).
+   Tables live in a data file, each value marked *assumed* until checked.
+5. **Speed**: radial speed above the filter's limit, so that hovering helicopters and aircraft crossing the beam disappear.
+6. **Transponder**, if the site has a secondary radar: its own range, same line of sight, no echo or speed condition.
+
+Same seed, same result: chance, if any, comes from a seeded generator.
+
+A detection makes a **plot**: position with the radar's own error, time, radar, and only what that radar measures.
+
+| Source | Altitude | Identity | Type | Side |
+|---|---|---|---|---|
+| Echo, 2D radar | no | no | no | no |
+| Echo, 3D radar | yes | no | no | no |
+| Mode 3/A, then C | with C | code only | no | no |
+| Valid mode 4 | as the radar | no | no | friend |
+| Flight plan matched to a code | as the radar | callsign | yes | from the plan |
+| Declared by a controller | unchanged | as declared | as declared | as declared |
+
+**Plots become tracks without help from the truth**: association by predicted position, speed and code, never by the simulator's identifier. Two aircraft
+closer than the radar's resolution are one echo. A track nobody refreshes coasts, dashed, then is lost. The tracker's numbers (`P4041`) say nothing.
+
+Every hidden aircraft has a **reason** (which radar, which rule, which ridge, how many feet too low): Debrief shows it, and tests check it.
+
+## 5. Renderer
+One wgpu pass in egui's paint callback: relief shading from the terrain, then map, sectors, history, vectors, leaders, symbols, labels, tools.
+- Lines and symbols as instanced shapes with analytic antialiasing, sharp at any zoom and scale factor.
+- Text from an atlas of signed distances. Font of the labels: B612 Mono (OFL, from github.com/polarsys/b612, licence kept beside it).
+  Its characters are 0.65 em wide.
+- Labels never overlap and never jump: a label keeps its place until it must move, moves as little as possible, and avoids symbols, leaders and vectors,
+  in order of priority (conflict, assumed, announced, others). This is the hardest part and the one users judge first. Moved by hand, it stays.
+- Colours of alerts follow FAA-HF-STD-010A: red for what needs action now, yellow for caution, never colour alone, contrast of 3:1 at least.
+
+Track states and colours (Night): not concerned `#8a979d`, announced `#f2aea6`, assumed `#f4f7f8`, concerned `#d8b14e`, in negotiation `#ff6999`,
+declared hostile `#ff9a55`, conflict white on `#c1121c`. Sea `#0b1115`. The other values are in the mock-ups' sources.
+
+Label, from Eurocontrol's EEC report 292: callsign and next sector / level, exit point, speed / cleared level, exit level / assigned heading and speed.
+The label under the mouse is filled with the colour of its state and shows every field; each field answers to left, middle and right clicks.
+
+## 6. ACMI, as documented by Tacview
+UTF-8, BOM optional, `\n` or `\r\n`. First `FileType=text/acmi/tacview`, `FileVersion=2.x`. `#seconds` starts a frame, frames may come out of order.
+`id,Key=Value,…` with a hexadecimal 64-bit id; `\,` is a comma; properties last until changed. `-id` removes. `//` is a comment. `0` is the recording:
+`ReferenceTime`, and `ReferenceLongitude`/`ReferenceLatitude` to add to every position. `T` has 3, 5, 6 or 9 fields: longitude, latitude, altitude (m)
+| + U, V | + roll, pitch, yaw | + roll, pitch, yaw, U, V, heading; an empty field is unchanged. Events: `0,Event=Destroyed|id|`, `LeftArea`, `Landed`,
+`TakenOff`, `Message`, `Bookmark`, `Timeout`. Also distributed in a zip. Source: raia-software-inc.gitbook.io/tacview, "ACMI telemetry file format".
+Live telemetry: TCP 42674, a text handshake, then the same stream.

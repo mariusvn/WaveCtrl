@@ -1,0 +1,9 @@
+target/
+.env
+.env.*
+.claude/worktrees/
+.vscode/
+.idea/
+.DS_Store
+/.cargo/config.toml
+__pycache__/
