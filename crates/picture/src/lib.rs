@@ -1,1 +1,105 @@
-//! What a controller may know.
+//! What a controller may know: tracks made of radar plots, flight plans, the work done on them, and the published chart.
+//! Nothing here comes from the simulator's truth (PLAN.md, 3).
+
+pub mod chart;
+pub mod conflict;
+pub mod exercise;
+pub mod flight;
+pub mod geometry;
+
+pub use chart::Chart;
+pub use conflict::Conflict;
+pub use exercise::Exercise;
+pub use flight::{Board, Command, Contact, ControlState, FlightPlan, Order, Subject, Work};
+pub use geometry::Flat;
+
+/// The picture of one moment, never changed once made: the interface receives it from the radar's thread.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picture {
+    /// Seconds since the start of the recording or of the session.
+    pub time_s: f64,
+    pub tracks: Vec<Track>,
+    pub radars: Vec<RadarStatus>,
+}
+
+/// Which kind of answer the last plots brought: it chooses the symbol.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Source {
+    /// An echo only: a cross.
+    #[default]
+    Echo,
+    /// The transponder's answer only.
+    Transponder,
+    /// Both.
+    Both,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Track {
+    /// Given by the tracker in the order of first detection. It says nothing of the aircraft.
+    pub number: u32,
+    /// Where the tracker believes it is at `Picture::time_s`.
+    pub position: Flat,
+    pub velocity_mps: Flat,
+    /// False until two plots gave it a speed: no vector then.
+    pub has_velocity: bool,
+    /// Altitude in feet, when a 3D radar or mode C gave it.
+    pub altitude_ft: Option<f64>,
+    pub climb_fpm: Option<f64>,
+    /// Mode 3/A, digits as written: 4201.
+    pub code: Option<u16>,
+    /// A valid mode 4 answer: a friend, and nothing more.
+    pub is_friend: bool,
+    pub source: Source,
+    /// Radars that refreshed it in their last turn: indexes in `Picture::radars`.
+    pub seen_by: Vec<usize>,
+    /// Nobody refreshes it any more: seconds since the last plot. It is drawn dashed.
+    pub coasting_s: Option<f64>,
+    /// Former positions, the newest first, one every `HISTORY_STEP_S`.
+    pub history: Vec<Flat>,
+}
+
+pub const HISTORY_STEP_S: f64 = 12.0;
+pub const HISTORY_LENGTH: usize = 6;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum RadarState {
+    Working,
+    /// Nothing comes from it since that second: destroyed or gone, the controller cannot tell which.
+    Lost { since_s: f64 },
+}
+
+/// A radar of the controller's side: they know where it is and what it can do.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RadarStatus {
+    pub name: String,
+    /// "approach radar", "55G6", "E-3A".
+    pub kind: String,
+    pub position: Flat,
+    pub antenna_altitude_m: f64,
+    pub state: RadarState,
+    /// Tracks it refreshed in its last turn.
+    pub contacts: u32,
+    pub turn_s: f64,
+    pub echo_range_m: f64,
+    pub ceiling_m: f64,
+    pub transponder_range_m: Option<f64>,
+    pub measures_altitude: bool,
+    pub blind_cone_deg: f64,
+}
+
+impl Track {
+    pub fn speed_kt(&self) -> f64 {
+        self.velocity_mps[0].hypot(self.velocity_mps[1]) / geometry::MPS_PER_KNOT
+    }
+
+    /// Of its movement over the flat map, from true north.
+    pub fn course_deg(&self) -> f64 {
+        geometry::bearing_deg([0.0, 0.0], self.velocity_mps)
+    }
+
+    /// Hundreds of feet, as a label writes it.
+    pub fn flight_level(&self) -> Option<i32> {
+        self.altitude_ft.map(|altitude_ft| (altitude_ft / 100.0).round() as i32)
+    }
+}
