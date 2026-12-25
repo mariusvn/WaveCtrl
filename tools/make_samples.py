@@ -75,7 +75,10 @@ FLIGHTS = [
     (0x206, "Red 27", "Su-27", "Red", -60, 42, 12, 460, 20000, 0, ""),
 ]
 HELICOPTERS = {"UH-60A", "Mi-24P", "Ka-50"}
+# landing flights: the runway's centre, half its length and how far past the threshold the glide path meets it (50 ft / tan 3°)
 LANDS = {0x104: KOBULETI, 0x105: KOBULETI}
+HALF_RUNWAY, TOUCHDOWN = 7870 / 2 * FT / NM, 954 * FT / NM
+SETTLES = 60  # seconds in which a pilot who is talked down takes back two thirds of a deviation
 
 
 def state(flight, t):
@@ -84,11 +87,21 @@ def state(flight, t):
     east, north = east + math.sin(math.radians(heading)) * travelled, north + math.cos(math.radians(heading)) * travelled
     feet += climb * (t - SHOWN) / 60
     if ident in LANDS:
-        field = LANDS[ident]
-        to_go = (field[0] - east) * math.sin(math.radians(heading)) + (field[1] - north) * math.cos(math.radians(heading))
+        field, along = LANDS[ident], (math.sin(math.radians(heading)), math.cos(math.radians(heading)))
+        touchdown = tuple(field[i] - along[i] * (HALF_RUNWAY - TOUCHDOWN) for i in (0, 1))
+        ground_feet = height(touchdown[0] * NM, touchdown[1] * NM) / FT
+        to_go = (touchdown[0] - east) * along[0] + (touchdown[1] - north) * along[1]
         if to_go <= 0:
-            return field[0] * NM, field[1] * NM, height(field[0] * NM, field[1] * NM), heading, True
-        feet = min(feet, height(field[0] * NM, field[1] * NM) / FT + to_go * 318)
+            return touchdown[0] * NM, touchdown[1] * NM, ground_feet * FT, heading, True
+        if t > SHOWN:
+            # what is off the final at the moment of the mock-ups fades until the runway
+            left = math.exp((SHOWN - t) / SETTLES)
+            aside = (east - touchdown[0]) * along[1] - (north - touchdown[1]) * along[0]
+            east, north = east - aside * (1 - left) * along[1], north + aside * (1 - left) * along[0]
+            path = lambda miles: ground_feet + miles * NM * math.tan(math.radians(3)) / FT
+            high = flight[8] - path(to_go + travelled)
+            feet = path(to_go) + high * left
+            return east * NM, north * NM, feet * FT, heading, False
     ground = height(east * NM, north * NM)
     # the Mi-24P follows the bottom of its valley
     altitude = ground + 120 if kind == "Mi-24P" else max(feet * FT, ground + 150)

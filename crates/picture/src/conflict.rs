@@ -6,6 +6,8 @@ use crate::{Contact, ControlState, Subject};
 
 pub const LOOK_AHEAD_S: f64 = 120.0;
 pub const MINIMUM_NM: f64 = 5.0;
+/// Between two aircraft that follow one another to the same runway: their spacing is watched on the final, not here.
+const MINIMUM_ON_FINAL_NM: f64 = 2.5;
 pub const MINIMUM_FT: f64 = 1000.0;
 /// Altitudes come by hundreds of feet, and the vertical speed is an estimate.
 const ALTITUDE_TOLERANCE_FT: f64 = 100.0;
@@ -61,8 +63,10 @@ fn between(one: &Contact, other: &Contact) -> Option<Conflict> {
             _ => after,
         }
     };
+    let is_same_final = one.next_point().is_some_and(|point| point.starts_with("ILS") && other.next_point() == Some(point));
+    let minimum_nm = if is_same_final { MINIMUM_ON_FINAL_NM } else { MINIMUM_NM };
     let vertical_ft_in = |time_s: f64| (altitude_ft_in(other, time_s) - altitude_ft_in(one, time_s)).abs();
-    let is_too_close = |time_s: f64| distance_nm_in(time_s) < MINIMUM_NM && vertical_ft_in(time_s) < MINIMUM_FT - ALTITUDE_TOLERANCE_FT;
+    let is_too_close = |time_s: f64| distance_nm_in(time_s) < minimum_nm && vertical_ft_in(time_s) < MINIMUM_FT - ALTITUDE_TOLERANCE_FT;
     // the vertical separation may be lost before or after the closest point
     let too_close = (0..=(LOOK_AHEAD_S / 5.0) as u32).map(|step| step as f64 * 5.0).any(is_too_close);
     too_close.then(|| Conflict {
@@ -145,5 +149,16 @@ mod tests {
         assert!(closest_if_cleared(&contacts[0], 180, &contacts).is_none());
         let (other, nearest_nm) = closest_if_cleared(&contacts[0], 140, &contacts).unwrap();
         assert!(other.track.number == 2 && nearest_nm < 1.5, "{nearest_nm}");
+    }
+
+    #[test]
+    fn two_on_the_same_final_may_be_closer() {
+        let plan = |exit_point: &str| Some(std::sync::Arc::new(crate::FlightPlan { exit_point: exit_point.into(), ..crate::FlightPlan::default() }));
+        let conflicts = |exit_points: [&str; 2]| {
+            let mut pair = [contact(1, [0.0, 0.0], 90.0, 160.0, 3000.0, 0.0), contact(2, [4.0, 0.0], 90.0, 160.0, 2000.0 + 200.0, 0.0)];
+            pair.iter_mut().zip(exit_points).for_each(|(contact, exit_point)| contact.plan = plan(exit_point));
+            find(&pair).len()
+        };
+        assert_eq!((conflicts(["ILS07", "ILS07"]), conflicts(["ILS07", "KTS"])), (0, 1));
     }
 }
