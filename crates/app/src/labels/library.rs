@@ -283,6 +283,17 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    /// What `docs/FORMATS.md` shows is what people copy.
+    #[test]
+    fn the_examples_of_the_documentation_are_read() {
+        let page = include_str!("../../../../docs/FORMATS.md");
+        let examples: Vec<&str> = page.split("```ron\n").skip(1).filter_map(|rest| rest.split("```").next()).collect();
+        let [exercise, profiles] = examples[..] else { panic!("{} examples", examples.len()) };
+        let exercise: picture::exercise::Exercise = ron::from_str(exercise).unwrap();
+        assert_eq!((exercise.plans.len(), exercise.commands.len()), (2, 4));
+        assert_eq!(profiles_in(Some(profiles.as_bytes())).unwrap()[0].name, "Mine");
+    }
+
     #[test]
     fn a_file_that_cannot_be_read_is_never_covered() {
         let folder = folder("unreadable");
