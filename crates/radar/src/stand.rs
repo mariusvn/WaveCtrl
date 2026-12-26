@@ -97,6 +97,7 @@ impl Stand {
         if let Some(ground) = self.ground.get() {
             return Some(ground);
         }
+        self.antenna?;
         self.ground_with(std::thread::available_parallelism().map_or(1, NonZero::get).min(SECTORS))
     }
 

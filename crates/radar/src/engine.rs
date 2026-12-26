@@ -436,14 +436,15 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
         .collect();
     let places: Vec<(f64, f64)> = returns.iter().map(|one| (one.range_m, one.bearing_deg)).collect();
     let middle = looks[echoing[group[0]].look].state.position;
-    let mean = if first.stand.has_map() { Default::default() } else { first.stand.level(first.antenna, middle) };
+    let has_map = first.stand.has_map();
+    let mean = if has_map { Default::default() } else { first.stand.level(first.antenna, middle) };
     let ground = |bearing_deg: f64, first_cell: i64, land: &mut [f32], sea: &mut [f32]| {
-        if !first.stand.fill(bearing_deg, first_cell, land, sea) {
+        if !(has_map && first.stand.fill(bearing_deg, first_cell, land, sea)) {
             land.fill(mean.land as f32);
             sea.fill(mean.sea as f32);
         }
     };
-    let has_ground = first.stand.has_map() || mean.land + mean.sea > 0.0;
+    let has_ground = has_map || mean.land + mean.sea > 0.0;
     let patch = machine.receiver.patch(first.turn as i64, &places);
     let look = receiver::Look { radar: first.stand.key, patch, returns: &returns, ground: has_ground.then_some(&ground) };
     machine.receiver.look(&look, workspace);

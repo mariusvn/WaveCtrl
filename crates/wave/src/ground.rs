@@ -256,6 +256,8 @@ pub struct Sector {
     land: Vec<u8>,
     sea: Vec<u8>,
     spread: Vec<u8>,
+    /// Of each cell, when there is room for all: `texture_of`.
+    texture: Vec<u8>,
     /// What is left of each patch once filtered, cell by cell.
     residue: Vec<f32>,
 }
@@ -277,6 +279,19 @@ fn of_byte(byte: u8) -> f64 {
 }
 
 const SPREAD_STEPS: f64 = 32.0;
+/// A byte for each cell of the circle: to draw the strong points again for each pulse would cost more than all the rest of a look.
+const TEXTURE_BYTES: usize = 8_000_000;
+/// Half decibels again.
+const LOWEST_TEXTURE_DB: f64 = -90.0;
+
+fn texture_byte(texture: f64) -> u8 {
+    (2.0 * (to_db(texture) - LOWEST_TEXTURE_DB)).round().clamp(0.0, 255.0) as u8
+}
+
+fn texture_of(byte: u8) -> f64 {
+    static TEXTURES: OnceLock<[f64; 256]> = OnceLock::new();
+    TEXTURES.get_or_init(|| std::array::from_fn(|byte| from_db(LOWEST_TEXTURE_DB + byte as f64 / 2.0)))[usize::from(byte)]
+}
 
 impl Plan {
     /// `key` is that of the radar: its ground is the same at each turn, and each time it is asked.
@@ -290,6 +305,10 @@ impl Plan {
 
     fn steps(&self) -> usize {
         self.cells.div_ceil(self.cells_a_step)
+    }
+
+    fn keeps_texture(&self) -> bool {
+        self.azimuths * self.cells <= TEXTURE_BYTES
     }
 
     fn azimuths_a_sector(&self) -> usize {
@@ -310,13 +329,18 @@ impl Plan {
         let azimuths = self.azimuths_a_sector();
         let improvement = improvement(&self.reflectivity.radar);
         let (land_left, sea_left) = (from_db(-improvement.land_db), from_db(-improvement.sea_db));
-        let mut made = Sector { land: Vec::with_capacity(azimuths * steps), sea: Vec::new(), spread: Vec::new(), residue: vec![0.0; azimuths * self.cells] };
+        let mut made = Sector { land: Vec::with_capacity(azimuths * steps), sea: Vec::new(), spread: Vec::new(), texture: Vec::new(), residue: vec![0.0; azimuths * self.cells] };
+        if self.keeps_texture() {
+            made.texture = vec![0; azimuths * self.cells];
+        }
         let mut line = vec![Mean::default(); steps];
         let walks = (self.step_m() / LONGEST_STEP_M).ceil();
         let distances: Vec<Distance> = (0..steps * walks as usize)
             .map(|walked| Distance::new(&self.reflectivity.radar, (walked as f64 + 0.5) * self.step_m() / walks, self.azimuth_deg().to_radians()))
             .collect();
-        for (azimuth, residue) in (sector * azimuths..).zip(made.residue.chunks_exact_mut(self.cells)) {
+        for (index, residue) in made.residue.chunks_exact_mut(self.cells).enumerate() {
+            let azimuth = sector * azimuths + index;
+            let mut bytes = made.texture.chunks_exact_mut(self.cells).nth(index);
             line.fill(Mean::default());
             self.walk(terrain, azimuth, &distances, &mut line);
             let key_of_azimuth = self.key_of(azimuth);
@@ -330,7 +354,11 @@ impl Plan {
                 if left > 0.0 {
                     let first = step * self.cells_a_step;
                     for (cell, residue) in residue.iter_mut().enumerate().skip(first).take(self.cells_a_step) {
-                        *residue = (left * texture_at(key_of_azimuth, cell, spread)) as f32;
+                        let byte = texture_byte(texture_at(key_of_azimuth, cell, spread));
+                        *residue = (left * texture_of(byte)) as f32;
+                        if let Some(bytes) = &mut bytes {
+                            bytes[cell] = byte;
+                        }
                     }
                 }
             }
@@ -385,6 +413,7 @@ pub struct Ground {
     land: Vec<u8>,
     sea: Vec<u8>,
     spread: Vec<u8>,
+    texture: Vec<u8>,
     chances: Chances,
     improvement: Improvement,
     noticed: Vec<Sums>,
@@ -452,16 +481,16 @@ impl Ground {
             *density /= std::f64::consts::PI * (far_m * far_m - near_m * near_m) / tiles.0 as f64;
         }
 
-        let mut whole = [Vec::new(), Vec::new(), Vec::new()];
+        let mut whole = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         for sector in sectors {
-            for (all, part) in whole.iter_mut().zip([sector.land, sector.sea, sector.spread]) {
+            for (all, part) in whole.iter_mut().zip([sector.land, sector.sea, sector.spread, sector.texture]) {
                 all.extend(part);
             }
         }
-        let [land, sea, spread] = whole;
+        let [land, sea, spread, texture] = whole;
         let improvement = improvement(&plan.reflectivity.radar);
         let whole_beam = weights.iter().map(|(_, weight)| weight).sum();
-        Ground { weights, whole_beam, land, sea, spread, chances, improvement, noticed, densities: densities.into_iter().map(|density| density as f32).collect(), expected, plan }
+        Ground { weights, whole_beam, land, sea, spread, texture, chances, improvement, noticed, densities: densities.into_iter().map(|density| density as f32).collect(), expected, plan }
     }
 
     /// Patches around the circle, the first one just after north: a third of a beam each.
@@ -481,7 +510,10 @@ impl Ground {
         if land == 0 && sea == 0 {
             return Level::default();
         }
-        let texture = texture_at(self.plan.key_of(azimuth), cell, self.spread[place]);
+        let texture = match self.texture.get(azimuth * self.plan.cells + cell) {
+            Some(&byte) => texture_of(byte),
+            None => texture_of(texture_byte(texture_at(self.plan.key_of(azimuth), cell, self.spread[place]))),
+        };
         Level { land: of_byte(land) * texture, sea: of_byte(sea) * texture }
     }
 
@@ -574,7 +606,7 @@ impl Ground {
     }
 
     pub fn bytes(&self) -> usize {
-        self.land.len() * 3 + self.densities.len() * 4 + self.noticed.iter().map(Sums::bytes).sum::<usize>()
+        self.land.len() * 3 + self.texture.len() + self.densities.len() * 4 + self.noticed.iter().map(Sums::bytes).sum::<usize>()
     }
 }
 
