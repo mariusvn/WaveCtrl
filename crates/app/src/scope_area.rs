@@ -33,9 +33,10 @@ pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: imp
     app.obstacles.extend(crate::work::measure::rects(app));
     let pavement = pavement_in_view(app, ui.ctx());
     let mut canvas = Canvas::new();
-    scope::map::draw(&mut canvas, &app.view, &app.theme, &app.chart, &app.map_shapes, &app.layers, app.own_sector());
+    let own_sectors = app.own_sectors();
+    scope::map::draw(&mut canvas, &app.view, &app.theme, &app.chart, &app.map_shapes, &app.layers, &own_sectors);
     let mut quiet_areas = Vec::new();
-    scope::map::quiet_areas(&mut quiet_areas, &app.view, &app.chart, &app.map_shapes, &app.layers, app.own_sector());
+    scope::map::quiet_areas(&mut quiet_areas, &app.view, &app.chart, &app.map_shapes, &app.layers, &own_sectors);
     if app.layers.shows_radars(app.profile.symbols)
         && let Some(session) = &app.session
     {
@@ -46,6 +47,8 @@ pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: imp
     {
         draw_ground(app, session, pavement.as_deref(), &mut canvas, &mut quiet_areas);
     }
+    crate::shared::on_map::draw(app, &mut canvas);
+    crate::shared::on_map::quiet_areas(app, &mut quiet_areas);
     let bearings = scope::map::bearing_scale(&mut quiet_areas, &app.view, &app.chart, &app.map_shapes, &app.layers);
     under(app, &mut canvas);
     // taken out while it reads the rest of the app
@@ -98,6 +101,7 @@ pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: imp
     scope::map::draw_bearings(&mut canvas, &app.theme, &app.layers, &bearings, |area| has_traffic && traffic.is_under_label(area));
     app.traffic = traffic;
     over(app, &mut canvas);
+    crate::shared::on_map::draw_over(app, &mut canvas, response.hover_pos());
     let relief = app.session.as_ref().and_then(|session| session.relief.as_ref()).filter(|_| app.layers.relief);
     scope::render::paint(ui.painter(), &app.view, relief, &app.theme, canvas);
     if app.session.is_none() && !app.is_opening() && !app.welcome.is_open() {

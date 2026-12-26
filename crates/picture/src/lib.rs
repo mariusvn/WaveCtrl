@@ -6,10 +6,12 @@ pub mod conflict;
 pub mod exercise;
 pub mod flight;
 pub mod geometry;
+pub mod handover;
 pub mod identity;
 pub mod map_file;
 pub mod placement;
 pub mod pattern;
+pub mod positions;
 pub mod procedures;
 pub mod surface;
 
@@ -18,13 +20,17 @@ pub use conflict::Conflict;
 pub use exercise::Exercise;
 pub use flight::{Approach, Board, BreakSide, Command, Contact, ControlState, FlightPlan, Order, Subject, Work};
 pub use geometry::Flat;
+pub use handover::{CheckIn, Handover, Viewer};
 pub use identity::Identity;
 pub use map_file::MapFile;
 pub use placement::Placement;
+pub use positions::{Area, AreaState, Position, PositionKind, Positions};
 pub use procedures::Procedures;
 
+use serde::{Deserialize, Serialize};
+
 /// The picture of one moment, never changed once made: the interface receives it from the radar's thread.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Picture {
     /// Seconds since the start of the recording or of the session.
     pub time_s: f64,
@@ -35,7 +41,7 @@ pub struct Picture {
 }
 
 /// Which kind of answer the last plots brought: it chooses the symbol.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Source {
     /// An echo only: a cross.
     #[default]
@@ -46,7 +52,7 @@ pub enum Source {
     Both,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     /// Given by the tracker in the order of first detection. It says nothing of the aircraft.
     pub number: u32,
@@ -82,7 +88,7 @@ pub struct Track {
 pub const HISTORY_STEP_S: f64 = 12.0;
 pub const HISTORY_LENGTH: usize = 6;
 
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub enum RadarState {
     #[default]
     Working,
@@ -91,7 +97,7 @@ pub enum RadarState {
 }
 
 /// A radar of the controller's side: they know where it is and what it can do.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RadarStatus {
     pub name: String,
     /// "approach radar", "55G6", "E-3A".

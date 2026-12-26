@@ -31,7 +31,8 @@ Write the interfaces they will plug into, and test with fakes.
 | `picture` | what a controller may know: plots, tracks, identity, states, clearances | nothing of ours |
 | `radar` | the only bridge: turns `world` into `picture` (section 4) | `world`, `picture` |
 | `scope` | projection, layers, labels, renderer | `picture`, never `world` |
-| `srs` | the radio: SRS's network and sound (`docs/SRS.md`) | nothing of ours |
+| `srs` | the radio: SRS's network and sound (`docs/SRS.md`), and the sound of the line between controllers | nothing of ours |
+| `together` | several controllers: the shared room, its rules, host and guests, code, router (`docs/TOGETHER.md`) | `picture` |
 | `app` | the `wavectrl` program: window, panels, session | all; `world` only to run `radar` and in Debrief |
 
 A test reads `cargo metadata` and fails if `scope` or `picture` depends on `world` or `feed`.

@@ -20,4 +20,6 @@ Tick a block here when its "done when" holds. The order is the priority: a finis
 | ✓ **B4** | Precision approach (`approach.png`) | HAWG41's approach of the sample can be talked down |
 
 ## Later, with the owner: DCS and SRS
-✓ Tacview live from a real DCS, ✓ SRS (speaking to a real pilot is still to be tried). Exporter inside DCS, detection asked of DCS, comparison of our picture with DCS's, several controllers.
+✓ Tacview live from a real DCS, ✓ SRS (speaking to a real pilot is still to be tried). Exporter inside DCS, detection asked of DCS, comparison of our picture with DCS's.
+
+✓ **Several controllers on one map** (`docs/TOGETHER.md`): three people through a real router and real microphones are still to be tried.

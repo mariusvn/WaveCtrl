@@ -97,6 +97,8 @@ fn remove(app: &mut App, index: usize) {
 
 /// Gives the scope those that are shown, on the chart that is open, the lowest first.
 pub fn place(app: &mut App) {
+    // together, the areas have their names and their states: those of the map would lie on them
+    let has_areas = crate::shared::view(app).is_some_and(|shared| !shared.guest.room().1.areas.is_empty());
     let shown = app.sectors.files.iter().zip(&app.preferences.maps).filter(|(_, map)| map.is_shown);
     let placed = shown.rev().filter_map(|(file, map)| {
         let mut placed = file.as_ref()?.on(&app.chart);
@@ -104,6 +106,9 @@ pub fn place(app: &mut App) {
             && let Some(ranges) = app.session.as_ref().and_then(|session| session.ranges.as_ref())
         {
             placed.lines.extend(ranges.lines.iter().cloned());
+        }
+        if has_areas && map.layer().is_some_and(|layer| matches!(layer.kind, Kind::Ranges | Kind::Restricted)) {
+            placed.names.clear();
         }
         Some(placed)
     });

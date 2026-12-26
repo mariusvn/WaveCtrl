@@ -183,6 +183,14 @@ impl Located {
     }
 }
 
+/// The heights under a chart that the host of a shared session sent: every program has them. None for a chart that is no theatre of ours.
+pub fn terrain_of(chart: &Chart, centre: Flat) -> Option<(Terrain, f64)> {
+    let start = format!("name: \"{}\"", chart.name);
+    let theatre = THEATRES.iter().find(|theatre| theatre.text.contains(&start) && theatre.read().chart.name == chart.name)?;
+    let heights = theatre.read().heights;
+    Some((HeightsPicture::read(theatre.heights, heights).on_map(&chart.placement, chart.placement.on_chart(centre)), heights.cell_m))
+}
+
 struct HeightsPicture {
     columns: usize,
     rows: usize,

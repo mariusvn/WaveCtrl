@@ -20,7 +20,7 @@ pub struct Exercise {
     pub messages: Vec<Message>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Weather {
     /// `chart::Airfield::name`.
     pub airfield: String,
@@ -29,6 +29,12 @@ pub struct Weather {
     pub qnh_hpa: u16,
     /// Changed a moment ago: shown until the controller has read it.
     pub is_new: bool,
+    /// Of the information given to pilots: "C". Empty: none.
+    #[serde(default)]
+    pub letter: String,
+    /// "Closed until 10:30".
+    #[serde(default)]
+    pub note: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

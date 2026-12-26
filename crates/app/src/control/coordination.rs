@@ -19,8 +19,12 @@ fn open_asks(session: &Session) -> Vec<(&Subject, &Ask)> {
 }
 
 pub fn note(app: &App) -> String {
-    let count = app.session.as_ref().map_or(0, |session| session.works.values().filter(|work| work.ask.is_some()).count());
+    let count = if crate::shared::view(app).is_some() { crate::shared::coordination::count(app) } else { asked_count(app) };
     if count > 0 { tr!("{count} to answer", count = count) } else { String::new() }
+}
+
+fn asked_count(app: &App) -> usize {
+    app.session.as_ref().map_or(0, |session| session.works.values().filter(|work| work.ask.is_some()).count())
 }
 
 pub fn panel(app: &mut App, ui: &mut Ui) {

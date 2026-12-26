@@ -5,7 +5,9 @@ Air traffic control radar in Rust (egui/wgpu), for DCS World first. Sibling of [
 
 - `PLAN.md`: decisions, architecture, detection model. `ROADMAP.md`: blocks, order, "done when". `JOURNAL.md`: what was done, choices, questions.
 - `docs/mockups/*.png`: the look, at the exact window size (HTML sources in `source/`). `docs/FEATURES.fr.md`: features, scores (ids like `C12`).
-- `samples/`: an invented recording, its terrain, and line-of-sight reference values (`samples/README.md`).
+- `docs/TOGETHER.md`: several controllers on one map. To try it alone: `wavectrl samples/nellis.acmi --at 300 --serve`, then `--join CODE --name me --position BJ,CR` and
+  `cargo run -p together --example robot`.
+- `samples/`: invented recordings, their terrain, and line-of-sight reference values (`samples/README.md`).
 
 **Watchwords: performance, fluidity, beauty, professional.** When two solutions compete, they decide.
 

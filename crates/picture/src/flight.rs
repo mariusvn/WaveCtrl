@@ -1,11 +1,23 @@
 //! Flight plans, and what controllers did with them. The state of a flight is the sum of the commands given until now: jumping in a
 //! recording therefore gives the same state as playing it, and Debrief reads the same list.
 
+use crate::handover::{CheckIn, Handover, Offer, PointAnswer, PointOut, PositionCode, Refusal, Request};
 use crate::identity::{self, Declaration, Identity};
 use crate::{Picture, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// The order inside a request. A request in a request in a request... has no meaning, and read from the network it would exhaust the stack.
+fn one_deep<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Box<Order>, D::Error> {
+    thread_local!(static IS_INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    if IS_INSIDE.replace(true) {
+        return Err(serde::de::Error::custom("a request in a request"));
+    }
+    let order = Box::<Order>::deserialize(deserializer);
+    IS_INSIDE.set(false);
+    order
+}
 
 /// Known before the flight, from the mission or typed by a controller; never from the simulator's truth.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -117,6 +129,30 @@ pub enum Order {
     /// Name given by a controller to an echo.
     Name(String),
     Note(String),
+    // Between controllers who work together (`handover`), instead of `Assume`, `Transfer` and `Release`, which only know one of them.
+    /// This position has it from now on: taken, or an offer that it accepts.
+    Hold { by: PositionCode },
+    LetGo,
+    Offer { to: PositionCode },
+    TakeBackOffer,
+    RefuseOffer { by: PositionCode, word: String },
+    PointOut { by: PositionCode, to: PositionCode },
+    AnswerPointOut(PointAnswer),
+    /// The point out was read, or is not needed any more.
+    ForgetPointOut,
+    /// `Ask` is what a neighbour asks in a recording: an exit level, and nothing else.
+    RequestOf {
+        by: PositionCode,
+        to: PositionCode,
+        #[serde(deserialize_with = "one_deep")]
+        order: Box<Order>,
+    },
+    AcceptRequest,
+    RefuseRequest,
+    CheckIn(CheckIn),
+    CheckOut,
+    /// The pilot was heard on the frequency of who has the flight.
+    HeardOnFrequency,
 }
 
 impl Order {
@@ -159,9 +195,12 @@ enum Topic {
     Count,
     Type,
     Plan,
+    PointOut,
+    Request,
+    Range,
 }
 
-pub const TOPICS: usize = Topic::Plan as usize + 1;
+pub const TOPICS: usize = Topic::Range as usize + 1;
 
 impl Order {
     fn topic(&self) -> Topic {
@@ -178,7 +217,16 @@ impl Order {
             Order::MatchPlan(_) | Order::UnmatchPlan => Topic::Plan,
             Order::Name(_) => Topic::Name,
             Order::Note(_) => Topic::Note,
+            Order::Hold { .. } | Order::LetGo | Order::Offer { .. } | Order::TakeBackOffer | Order::RefuseOffer { .. } | Order::HeardOnFrequency => Topic::Control,
+            Order::PointOut { .. } | Order::AnswerPointOut(_) | Order::ForgetPointOut => Topic::PointOut,
+            Order::RequestOf { .. } | Order::AcceptRequest | Order::RefuseRequest => Topic::Request,
+            Order::CheckIn(_) | Order::CheckOut => Topic::Range,
         }
+    }
+
+    /// One given after the other would change what it says.
+    pub fn is_on_the_topic_of(&self, other: &Order) -> bool {
+        self.topic() as usize == other.topic() as usize
     }
 }
 
@@ -205,6 +253,8 @@ pub struct Work {
     pub declared_type: Option<String>,
     /// Callsign of the plan that a controller gave to this echo: no code says so.
     pub plan_by_hand: Option<String>,
+    /// Between controllers who work together; empty when one is alone.
+    pub handover: Handover,
     /// Seconds of the last order on each topic, those that take something back included.
     pub last_order_s: [Option<f64>; TOPICS],
 }
@@ -260,6 +310,24 @@ impl Work {
             Order::UnmatchPlan => self.plan_by_hand = None,
             Order::Name(name) => self.name = Some(name).filter(|name| !name.is_empty()),
             Order::Note(note) => self.note = Some(note).filter(|note| !note.is_empty()),
+            Order::Hold { by } => self.handover.hold(by),
+            Order::LetGo => self.handover.let_go(),
+            Order::Offer { to } => (self.handover.offer, self.handover.refusal) = (Some(Offer { to, since_s: command.time_s }), None),
+            Order::TakeBackOffer => self.handover.offer = None,
+            Order::RefuseOffer { by, word } => (self.handover.offer, self.handover.refusal) = (None, Some(Refusal { by, word, time_s: command.time_s })),
+            Order::HeardOnFrequency => self.handover.is_on_frequency = true,
+            Order::PointOut { by, to } => self.handover.point_out = Some(PointOut { by, to, since_s: command.time_s, answer: None }),
+            Order::AnswerPointOut(answer) => self.handover.point_out.iter_mut().for_each(|point_out| point_out.answer = Some(answer)),
+            Order::ForgetPointOut => self.handover.point_out = None,
+            Order::RequestOf { by, to, order } => self.handover.request = Some(Request { by, to, order, since_s: command.time_s }),
+            Order::AcceptRequest => {
+                if let Some(request) = self.handover.request.take() {
+                    self.apply(&Command { time_s: command.time_s, subject: command.subject.clone(), order: *request.order });
+                }
+            }
+            Order::RefuseRequest => self.handover.request = None,
+            Order::CheckIn(check_in) => (self.handover.check_in, self.handover.is_done_there) = (Some(CheckIn { time_s: command.time_s, ..check_in }), false),
+            Order::CheckOut => (self.handover.check_in, self.handover.is_done_there) = (None, true),
         }
     }
 
@@ -269,6 +337,19 @@ impl Work {
         let is_later = |topic: Topic| is_later[topic as usize];
         if is_later(Topic::Control) {
             (self.state, self.transferred_to) = (other.state, other.transferred_to.clone());
+            let (ours, theirs) = (&mut self.handover, &other.handover);
+            (ours.holder, ours.former_holder) = (theirs.holder.clone(), theirs.former_holder.clone());
+            (ours.offer, ours.refusal, ours.is_on_frequency) = (theirs.offer.clone(), theirs.refusal.clone(), theirs.is_on_frequency);
+        }
+        if is_later(Topic::PointOut) {
+            self.handover.point_out.clone_from(&other.handover.point_out);
+        }
+        if is_later(Topic::Request) {
+            self.handover.request.clone_from(&other.handover.request);
+        }
+        if is_later(Topic::Range) {
+            self.handover.check_in.clone_from(&other.handover.check_in);
+            self.handover.is_done_there = other.handover.is_done_there;
         }
         if is_later(Topic::Level) {
             (self.cleared_level, self.cleared_level_since_s) = (other.cleared_level, other.cleared_level_since_s);

@@ -31,6 +31,11 @@ pub fn files() -> Result<Files, String> {
     })
 }
 
+/// The mountains of the sample, when it is what a host shares: only its chart has this name.
+pub fn terrain_of(chart: &picture::Chart) -> Option<Terrain> {
+    if chart.name == "Western Georgia" { Terrain::parse(TERRAIN).ok() } else { None }
+}
+
 /// For the picture of the welcome card. Too long for the interface's thread.
 pub fn relief() -> Option<scope::Relief> {
     session::relief_of(&Terrain::parse(TERRAIN).ok()?)

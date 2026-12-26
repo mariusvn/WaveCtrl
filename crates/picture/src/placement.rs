@@ -4,6 +4,7 @@
 
 use crate::geometry::{METRES_PER_NM, bearing_deg, distance_m};
 use crate::{Chart, Flat};
+use serde::{Deserialize, Serialize};
 use std::ops::{Add, Mul, Sub};
 
 /// `[longitude, latitude]` in degrees, and the same place on the flat map.
@@ -37,7 +38,7 @@ const UTM_SCALE: f64 = 0.9996;
 const ZONE_WITHIN_DEG: f64 = 30.0;
 
 /// From the flat metres of a chart, which count from its own origin, to those of a recording.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Placement {
     /// Of the chart: `[longitude, latitude]`.
     origin_deg: [f64; 2],
@@ -45,7 +46,7 @@ pub struct Placement {
     rule: Option<Rule>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum Rule {
     Zone(Zone),
     Fit(Fit),
@@ -53,7 +54,7 @@ enum Rule {
 
 /// DCS flattens each theatre by the transverse Mercator of a zone of UTM, not always the nearest one, and counts from an origin of its own.
 /// Known from a few places, it is exact everywhere.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Zone {
     middle_deg: f64,
     /// Added to what the projection gives.
@@ -63,7 +64,7 @@ struct Zone {
 /// For any other flat map. Maps of simulators keep angles, as nearly all maps do. From one such map to another there is a function of
 /// complex numbers, and a few terms of its series are exact to a few metres over a theatre: offset, then turn and scale, then their change
 /// with distance.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Fit {
     /// Where `Tangent` touches the Earth.
     centre_deg: [f64; 2],
@@ -473,7 +474,7 @@ fn powers_of(value: Complex) -> [Complex; MAX_TERMS] {
 }
 
 /// A position as a complex number: multiplying turns and stretches. East is the real part.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Complex {
     east: f64,
     north: f64,

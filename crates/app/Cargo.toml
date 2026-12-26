@@ -14,6 +14,7 @@ plugin = { path = "../plugin" }
 radar = { path = "../radar" }
 scope = { path = "../scope" }
 srs = { path = "../srs" }
+together = { path = "../together" }
 ui = { workspace = true }
 world = { path = "../world" }
 eframe = { version = "0.34", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "persistence", "x11", "wayland"] }

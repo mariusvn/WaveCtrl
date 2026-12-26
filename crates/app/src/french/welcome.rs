@@ -4,8 +4,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Connect to a Server…", "Se connecter à un serveur…"),
     ("Open a Recording…", "Ouvrir un enregistrement…"),
     ("Practise Without DCS", "S'entraîner sans DCS"),
-    ("Set Up My Server…", "Configurer mon serveur…"),
-    ("Not built yet: it comes with the DCS exporter", "Pas encore fait : cela viendra avec l'exporteur DCS"),
     ("What's new", "Nouveautés"),
     ("Guide", "Guide"),
     ("Report a problem", "Signaler un problème"),
