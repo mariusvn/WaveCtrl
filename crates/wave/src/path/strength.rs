@@ -235,7 +235,7 @@ fn fresnel_inverse(nu: f64, scale: f64) -> f64 {
 }
 
 /// Loss over a sharp edge, P.526-16 equation 31.
-fn knife_loss_db(nu: f64) -> f64 {
+pub(super) fn knife_loss_db(nu: f64) -> f64 {
     if nu <= -0.78 {
         return 0.0;
     }

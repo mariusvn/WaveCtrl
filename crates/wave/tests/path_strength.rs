@@ -1,8 +1,8 @@
 //! The direct method on the terrain of the sample.
 
-mod path_terrain;
+mod path_common;
 
-use path_terrain::terrain;
+use path_common::terrain;
 use wave::path::{Path, Walk, Wave};
 use wave::radar::Polarisation::Horizontal;
 

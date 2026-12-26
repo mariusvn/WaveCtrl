@@ -1,10 +1,11 @@
 //! `cargo test --release -p wave --test path_speed -- --ignored --nocapture`
 
-mod path_terrain;
+mod path_common;
 
-use path_terrain::terrain;
+use path_common::terrain;
 use std::hint::black_box;
 use std::time::Instant;
+use wave::path::equation::{Equation, Scene};
 use wave::path::{Bearing, Level, Walk, Wave};
 use wave::radar::Polarisation::Horizontal;
 
@@ -62,5 +63,24 @@ fn a_whole_turn() {
             });
             println!("{name}, {what}: {:.3} ms a bearing of {} places, 720 bearings in {:.0} ms of one core", one_us / 1000.0, bearing.len(), one_us * 0.72);
         }
+    }
+}
+
+#[test]
+#[ignore = "a measure of speed, for a release build"]
+fn a_picture() {
+    let grid = terrain();
+    for (name, length_m, range_m, ceiling_m, antenna) in [
+        ("S, 60 NM", 0.107, 111_120.0, 7600.0, [0.0, 0.0]),
+        ("S, 60 NM, low", 0.107, 111_120.0, 3000.0, [0.0, 0.0]),
+        ("L, 200 NM", 0.23, 370_400.0, 15_000.0, [-14_807.9, 30_002.4]),
+        ("VHF, 200 NM", 1.6, 370_400.0, 15_000.0, [-14_807.9, 30_002.4]),
+    ] {
+        let scene = Scene::for_picture(Wave { length_m, polarisation: Horizontal }, 25.0, range_m, ceiling_m);
+        let make_us = best_us(1, || { black_box(Equation::new(scene, 800, 400, |_| 0.0)); });
+        let mut equation = Equation::new(scene, 800, 400, |_| 0.0);
+        let solve_us = best_us(1, || { equation.start(&grid, antenna, 35.0); equation.advance(usize::MAX); });
+        let paint_us = best_us(1, || { black_box(equation.picture()); });
+        println!("{name}: {:.0} ms once, {:.0} ms a bearing of {} steps, {:.0} ms for the picture", make_us / 1e3, solve_us / 1e3, equation.steps(), paint_us / 1e3);
     }
 }

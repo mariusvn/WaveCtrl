@@ -278,7 +278,7 @@ fn within(height_m: f64, steepness: f64, length_m: f64) -> f64 {
 }
 
 /// How the ground sends the wave back: Fresnel's coefficient, less what its roughness scatters (Miller and Brown).
-fn coefficient(ground_m: f64, relief_m: f64, sine: f64, wave: Wave) -> [f64; 2] {
+pub(super) fn coefficient(ground_m: f64, relief_m: f64, sine: f64, wave: Wave) -> [f64; 2] {
     let land = ((ground_m.max(0.0) + relief_m.abs()) / SHORE_M).min(1.0);
     let roughness_m = SEA_ROUGHNESS_M + land * (SOIL_ROUGHNESS_M - SEA_ROUGHNESS_M) + RELIEF_ROUGHNESS * relief_m.abs();
     let phase = TAU / wave.length_m * roughness_m * sine;

@@ -1,8 +1,8 @@
 //! The ridge that hides must be the one the rest of the program knows.
 
-mod path_terrain;
+mod path_common;
 
-use path_terrain::terrain;
+use path_common::terrain;
 use wave::path::{Grid, Walk};
 
 const METRES_PER_NM: f64 = 1852.0;
