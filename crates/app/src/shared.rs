@@ -11,6 +11,7 @@ pub mod messages;
 pub mod on_map;
 pub mod people;
 pub mod positions;
+pub mod several;
 pub mod voice;
 
 use crate::app::App;
@@ -149,16 +150,29 @@ pub fn ask(app: &App, ask: Ask) {
     }
 }
 
+/// What one works with here: which of one's positions a gesture is for.
+pub fn desk(app: &App) -> Option<several::Desk<'_>> {
+    let shared = view(app)?;
+    (!shared.mine.is_empty()).then_some(several::Desk { room: &shared.room, airfields: &app.chart.airfields, mine: &shared.mine })
+}
+
+/// On which of one's positions the pilot of this flight was last heard.
+fn heard_on<'a>(app: &'a App, subject: &Subject) -> Option<&'a str> {
+    app.shared.heard_on.iter().find(|(known, _)| known == subject).map(|(_, code)| code.as_str())
+}
+
+/// The position that a free flight goes to if one assumes it now.
+pub fn taker<'a>(app: &'a App, contact: &Contact) -> Option<&'a str> {
+    desk(app)?.taker(contact, heard_on(app, &contact.subject()))
+}
+
 /// Orders of one gesture, in place of `Session::give_together`: what is refused can then be done anyway.
 pub fn give(app: &mut App, subject: &Subject, mut orders: Vec<Order>) {
-    // a free flight goes to the position on whose frequency its pilot is
-    let is_free = app.session.as_ref().and_then(|session| session.contact(subject)).is_some_and(|contact| contact.work.handover.holder.is_none() && contact.work.handover.offer.is_none());
-    let heard_on = app.shared.heard_on.iter().find(|(known, _)| known == subject).map(|(_, code)| code.clone());
-    if let Some(by) = heard_on.filter(|code| is_free && view(app).is_some_and(|shared| shared.is_mine(code))) {
+    let contact = app.session.as_ref().and_then(|session| session.contact(subject));
+    if let Some(by) = contact.zip(desk(app)).and_then(|(contact, desk)| desk.taker_for(contact, &orders, heard_on(app, subject)).map(str::to_string)) {
         match orders.iter().position(|order| *order == Order::Assume) {
             Some(place) => orders[place] = Order::Hold { by },
-            None if orders.iter().any(|order| matches!(order, Order::Level(_) | Order::Heading(_) | Order::Speed(_) | Order::Direct(_) | Order::Approach(_) | Order::CheckIn(_))) => orders.insert(0, Order::Hold { by }),
-            None => {}
+            None => orders.insert(0, Order::Hold { by }),
         }
     }
     for order in &orders {
@@ -227,7 +241,6 @@ pub fn next_positions(app: &App, contact: Option<&Contact>) -> Vec<String> {
     let mut next: Vec<String> = Vec::new();
     for code in codes {
         let answers = room.holder(code).is_some_and(|member| member.id != shared.you);
-        // of one that is covered, the other name of the same person says no more
         let is_new = !next.iter().any(|known| known == code) && (room.holder(code).is_some() || planned == Some(code));
         if answers && is_new && !shared.is_mine(code) {
             next.push(code.to_string());
@@ -236,11 +249,20 @@ pub fn next_positions(app: &App, contact: Option<&Contact>) -> Vec<String> {
     next
 }
 
-/// One's own other positions: a flight goes there without asking anybody.
-pub fn own_others(shared: &Shared, contact: &Contact) -> Vec<String> {
+/// One's own other positions, the likely one first: a flight goes there without asking anybody.
+pub fn own_others(app: &App, contact: &Contact) -> Vec<String> {
+    let Some(shared) = view(app) else { return Vec::new() };
     let is_held = contact.work.state == picture::ControlState::Assumed;
-    let holder = contact.work.handover.holder.as_deref();
-    shared.mine.iter().filter(|code| is_held && Some(code.as_str()) != holder).cloned().collect()
+    let handover = &contact.work.handover;
+    let mut others: Vec<String> = shared.mine.iter().filter(|code| is_held && Some(*code) != handover.holder.as_ref()).cloned().collect();
+    let next = next_own(app, contact);
+    others.sort_by_key(|code| (Some(code) != next.as_ref(), Some(code) != handover.former_holder.as_ref()));
+    others
+}
+
+/// The one of them where it goes now, before any neighbour.
+pub fn next_own(app: &App, contact: &Contact) -> Option<String> {
+    desk(app)?.next_own(contact).map(str::to_string)
 }
 
 /// "Blackjack, marius".
@@ -269,6 +291,21 @@ pub fn positions_dialog(app: &mut App) {
     if let Some(form) = dialogs::PositionForm::new(app) {
         app.shared.dialog = Some(dialogs::Dialog::Positions(form));
     }
+}
+
+/// The same dialog, with one position less: its flights are still to be dealt with.
+fn close_dialog(app: &mut App, code: &str) {
+    if let Some(form) = dialogs::PositionForm::new(app) {
+        app.shared.dialog = Some(dialogs::Dialog::Positions(form.without(code)));
+    }
+}
+
+/// Holds these positions and no other, the main one first, and finds them again the next time on this map.
+fn work_as(app: &mut App, positions: Vec<String>, then: together::Then) {
+    ask(app, Ask::Work { positions: positions.clone(), then });
+    let map = app.chart.name.clone();
+    app.shared.settings.positions.retain(|(known, _)| *known != map);
+    app.shared.settings.positions.insert(0, (map, positions));
 }
 
 pub fn leave_dialog(app: &mut App) {
@@ -499,7 +536,8 @@ fn opened(app: &mut App, is_first: bool) {
 fn place_view(app: &mut App) {
     let Some(shared) = view(app) else { return };
     let Some(own) = shared.own().map(str::to_string) else { return };
-    if app.shared.placed_for.as_ref() == Some(&own) || app.view.rect.width() < 1.0 {
+    // to hold one more, or to put another one first, moves nothing under who works
+    if app.shared.placed_for.as_ref().is_some_and(|code| shared.is_mine(code)) || app.view.rect.width() < 1.0 {
         return;
     }
     let room = &shared.room;
@@ -533,8 +571,8 @@ fn tune(app: &mut App) {
     if app.shared.tuned_for == wanted {
         return;
     }
-    if !app.shared.leaves_radio && !frequencies.is_empty() {
-        app.control.srs.work_on(&frequencies);
+    if !app.shared.leaves_radio && !(frequencies.is_empty() && app.shared.tuned_for.is_empty()) {
+        app.control.srs.work_on(&frequencies, &app.shared.tuned_for);
     }
     app.shared.tuned_for = wanted;
 }

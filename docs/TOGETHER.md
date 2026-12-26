@@ -34,6 +34,8 @@ Easy: from the invitation to the first aircraft in under a minute, without readi
 
 They are proposed from the map's airfields and frequencies, so that every theatre works at the first try; Nevada has its real ones; a group may bring its own list in a file.
 One person often holds several, each on its own frequencies, as in the FAA's facilities: a flight belongs to one of them, and moves from one to the other without asking.
+**Which of them a gesture is for** is guessed and shown before (`shared/several.rs`): the pilot's frequency, the field, the area, then the main one.
+Closing one of them, one chooses whether its flights follow or stay with it: they are then free, and there for whoever opens it next.
 **Nobody answers for a position that is not held** (the owner: their group does not work "top down"): it is closed. Without a position, one watches and listens.
 
 **Flights.** Each has one holder at most. The colours of `PLAN.md` 5 are then worked out for each viewer: mine is white, offered to me pink-white and blinking

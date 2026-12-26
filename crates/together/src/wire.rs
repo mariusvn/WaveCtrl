@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Add one when a message, or anything inside one, changes: `postcard` does not tell one field from another.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 const MAGIC: [u8; 4] = *b"WCTG";
 /// A whole room with its chart is ten times less.
 const LONGEST_FRAME: usize = 32 << 20;

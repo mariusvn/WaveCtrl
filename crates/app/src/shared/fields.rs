@@ -73,7 +73,7 @@ impl Form {
 
 /// Opens the card of this airfield; none: that of the position one holds.
 pub fn open(app: &mut App, airfield: Option<&str>) {
-    let own = super::view(app).and_then(|shared| shared.room.position(shared.own()?)).map(|position| position.airfield.clone()).filter(|name| !name.is_empty());
+    let own = super::desk(app).and_then(|desk| desk.airfield().map(str::to_string));
     let first = || app.chart.airfields.first().map(|airfield| airfield.name.clone());
     if let Some(airfield) = airfield.map(str::to_string).or(own).or_else(first) {
         app.shared.fields.open = Some(Form::of(app, &airfield));

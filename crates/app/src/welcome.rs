@@ -435,8 +435,8 @@ impl Backdrop {
         let view = View { centre, metres_per_point: METRES_PER_NM / POINTS_PER_NM, up_deg: 0.0, rect: header };
         let own_sector = self.chart.sectors.first().map_or("", |sector| sector.code.as_str());
         let mut canvas = Canvas::new();
-        scope::map::draw(&mut canvas, &view, &self.theme, &self.chart, &self.shapes, &self.layers, own_sector);
-        scope::map::quiet_areas(&mut self.quiet_areas, &view, &self.chart, &self.shapes, &self.layers, own_sector);
+        scope::map::draw(&mut canvas, &view, &self.theme, &self.chart, &self.shapes, &self.layers, &[own_sector]);
+        scope::map::quiet_areas(&mut self.quiet_areas, &view, &self.chart, &self.shapes, &self.layers, &[own_sector]);
         if is_first || self.is_automated {
             self.traffic.settle();
         }

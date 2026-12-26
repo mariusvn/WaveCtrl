@@ -31,9 +31,10 @@ pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: imp
     app.obstacles.extend(crate::work::measure::rects(app));
     let pavement = pavement_in_view(app, ui.ctx());
     let mut canvas = Canvas::new();
-    scope::map::draw(&mut canvas, &app.view, &app.theme, &app.chart, &app.map_shapes, &app.layers, app.own_sector());
+    let own_sectors = app.own_sectors();
+    scope::map::draw(&mut canvas, &app.view, &app.theme, &app.chart, &app.map_shapes, &app.layers, &own_sectors);
     let mut quiet_areas = Vec::new();
-    scope::map::quiet_areas(&mut quiet_areas, &app.view, &app.chart, &app.map_shapes, &app.layers, app.own_sector());
+    scope::map::quiet_areas(&mut quiet_areas, &app.view, &app.chart, &app.map_shapes, &app.layers, &own_sectors);
     if app.layers.shows_radars(app.profile.symbols)
         && let Some(session) = &app.session
     {

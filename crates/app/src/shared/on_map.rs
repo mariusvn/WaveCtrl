@@ -350,7 +350,7 @@ fn write(app: &mut App, ctx: &egui::Context) {
     match (writing.kind, writing.is_area) {
         (MarkKind::Note, _) if text.is_empty() => {}
         (_, true) => {
-            let own = super::view(app).and_then(|shared| shared.own()).unwrap_or_default().to_string();
+            let own = super::desk(app).and_then(|desk| desk.for_areas().map(str::to_string)).unwrap_or_default();
             if text.is_empty() {
                 // it was a drawing, and stays one
                 ask(app, Ask::Draw { kind: MarkKind::Zone, places: writing.places, text });

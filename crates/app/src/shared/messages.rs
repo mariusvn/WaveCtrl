@@ -77,10 +77,13 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     for message in &shared.room.messages[skipped..] {
         let is_own = message.by == you;
         let is_new = !is_own && message.number >= first_unread;
+        // who holds several positions says as which one they write
+        let is_one_of_several = shared.room.member(message.by).is_some_and(|member| member.positions.len() > 1) && !message.position.is_empty();
         let from = if is_own { tr!("you") } else { message.from.as_str() };
-        let from_galley = draw::cut(ui, from, draw::body(), if is_new { draw::VOICE } else { theme::WEAK }, 90.0);
+        let from = if is_one_of_several { format!("{from} {}", message.position) } else { from.to_string() };
+        let from_galley = draw::cut(ui, &from, draw::body(), if is_new { draw::VOICE } else { theme::WEAK }, 90.0);
         // who it is for is only said when it is not for all
-        let to = if let To::Position(code) = &message.to { format!("» {}", if shared.is_mine(code) && !is_own { tr!("you").to_string() } else { shared.room.position_name(code).to_string() }) } else { String::new() };
+        let to = if let To::Position(code) = &message.to { format!("» {}", if shared.is_mine(code) && shared.mine.len() == 1 && !is_own { tr!("you").to_string() } else { shared.room.position_name(code).to_string() }) } else { String::new() };
         let clock = app.session.as_ref().map(|session| session.short_clock(message.time_s)).unwrap_or_default();
         let clock = draw::figures(ui, &clock, draw::body(), theme::WEAK);
         let to_galley = draw::cut(ui, &to, draw::body(), theme::WEAK, 110.0);

@@ -263,16 +263,18 @@ pub fn show_card(app: &mut App, ctx: &egui::Context) {
                         }
                     }
                 });
-            } else if let Some(own) = shared.own() {
+            } else if let Some(own) = super::desk(app).and_then(|desk| desk.for_areas().map(str::to_string)) {
                 let has_asked = area.asked_by.as_deref().is_some_and(|code| shared.is_mine(code));
                 if has_asked {
                     if draw::button(&mut line, tr!("Do Not Ask Any More"), ButtonKind::Plain, 170.0).clicked() {
                         changed = Some(Area { asked_by: None, ..area.clone() });
                     }
                 } else {
-                    let text = if area.owner == own { tr!("Ask It Back") } else { tr!("Ask for It") };
+                    let text = if shared.is_mine(&area.owner) { tr!("Ask It Back") } else { tr!("Ask for It") };
                     if draw::button(&mut line, text, ButtonKind::Primary, 170.0).clicked() {
-                        changed = Some(Area { asked_by: Some(own.to_string()), ..area.clone() });
+                        // the one that lent it is the one that gets it back
+                        let asked_by = if shared.is_mine(&area.owner) { area.owner.clone() } else { own };
+                        changed = Some(Area { asked_by: Some(asked_by), ..area.clone() });
                     }
                 }
             }

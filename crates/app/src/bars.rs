@@ -82,9 +82,10 @@ pub fn information(app: &mut App, ui: &mut Ui) {
     // a recording of elsewhere has none
     if let Some(sector) = app.chart.sector(app.own_sector()) {
         let mut position = vec![ui.painter().layout_no_wrap(sector.name.clone(), draw::body(), draw::VALUE)];
-        let others = crate::shared::view(app).map_or(0, |shared| shared.mine.len().saturating_sub(1));
-        if others > 0 {
-            position.push(ui.painter().layout_no_wrap(format!("+{others}"), draw::body(), theme::WEAK));
+        // the others by their letters, as on the labels
+        let others = crate::shared::view(app).map(|shared| shared.mine.iter().skip(1).cloned().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        if !others.is_empty() {
+            position.push(draw::cut(ui, &others, draw::body(), theme::TEXT, 96.0));
         }
         if let Some(response) = cells.add(ui, "position", tr!("Position"), None, &position)
             && crate::shared::view(app).is_some()
@@ -164,7 +165,8 @@ fn home_runway(app: &mut App, ui: &mut Ui, cells: &mut Cells) {
     let Some(session) = &app.session else { return };
     // the first one: the nearest to the side
     // together, that of the position one holds
-    let own = session.shared.as_ref().and_then(|shared| shared.room.position(shared.own()?)).map(|position| position.airfield.as_str()).unwrap_or_default();
+    let desk = crate::shared::desk(app);
+    let own = desk.as_ref().and_then(|desk| desk.airfield()).unwrap_or_default();
     let own = app.chart.airfields.iter().position(|airfield| airfield.name == own).unwrap_or_default();
     let Some(airfield) = app.chart.airfields.get(own).filter(|airfield| !airfield.other_runways.is_empty()) else { return };
     if session.exercise.weather.iter().any(|weather| weather.airfield == airfield.name) {
@@ -337,7 +339,9 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     if is_on_chart {
         cells.add(ui, 150.0, None, &coordinates_text(app.chart.latitude_longitude(place)), None);
     }
-    if is_on_chart && let Some(airfield) = home_airfield(&app.chart, app.own_sector()) {
+    // together, that of whichever of one's positions has a field
+    let own_field = crate::shared::desk(app).and_then(|desk| app.chart.airfields.iter().find(|airfield| Some(airfield.name.as_str()) == desk.airfield()));
+    if is_on_chart && let Some(airfield) = own_field.or_else(|| home_airfield(&app.chart, app.own_sector())) {
         cells.add_fixed(ui, &format!("{} 000/00.0", airfield.name), &format!("{} {}", airfield.name, geometry::bearing_and_range_text(airfield.position, place, variation_deg)));
     }
     if let Some(bullseye) = app.chart.bullseye {

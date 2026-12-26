@@ -61,6 +61,8 @@ pub struct PositionForm {
     /// One that is not in the list, held with the others.
     new_name: Option<String>,
     tunes_radio: bool,
+    /// The flights of the positions one closes stay with them, for whoever opens them next, rather than follow.
+    leaves_flights: bool,
 }
 
 impl PositionForm {
@@ -74,7 +76,20 @@ impl PositionForm {
         let former = app.shared.settings.positions.iter().find(|(map, _)| *map == app.chart.name).map(|(_, codes)| codes.clone()).unwrap_or_default();
         let mut chosen: Vec<String> = if held.is_empty() { former } else { held };
         chosen.retain(is_free);
-        Some(PositionForm { chosen, frequencies: Vec::new(), new_name: None, tunes_radio: !app.shared.leaves_radio })
+        Some(PositionForm { chosen, frequencies: Vec::new(), new_name: None, tunes_radio: !app.shared.leaves_radio, leaves_flights: false })
+    }
+
+    pub fn without(mut self, code: &str) -> PositionForm {
+        self.chosen.retain(|chosen| chosen != code);
+        self
+    }
+
+    /// Those that one holds and will not hold any more, with their flights.
+    fn closed<'a>(&self, session: &crate::session::Session, shared: &'a crate::session::Shared) -> (Vec<&'a str>, usize) {
+        let closed: Vec<&str> = shared.mine.iter().filter(|code| !self.chosen.contains(code)).map(String::as_str).collect();
+        let is_theirs = |contact: &&picture::Contact| contact.work.handover.holder.as_deref().is_some_and(|holder| closed.contains(&holder));
+        let flights = session.contacts.iter().filter(is_theirs).count();
+        (closed, flights)
     }
 
     /// What is typed for this one, at first what everybody knows.
@@ -163,7 +178,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 work(app, form);
             }
         }
-        Some(Asked::Watch) => super::ask(app, Ask::Work { positions: Vec::new(), then: Then::LetThemGo }),
+        Some(Asked::Watch) => super::ask(app, Ask::Work { positions: Vec::new(), then: Then::LeaveThem }),
         Some(Asked::Leave) => {
             if let Dialog::Leave(form) = &shown {
                 let then = form.to.clone().map_or(Then::LetThemGo, Then::OfferThemTo);
@@ -379,10 +394,11 @@ fn join(app: &App, ctx: &egui::Context, form: &mut JoinForm) -> Option<Asked> {
 
 fn positions(app: &App, ctx: &egui::Context, form: &mut PositionForm) -> Option<Asked> {
     const ROWS_SHOWN: f32 = 11.0;
-    let Some(shared) = super::view(app) else { return Some(Asked::Close) };
+    let (Some(session), Some(shared)) = (&app.session, super::view(app)) else { return Some(Asked::Close) };
     let room = &shared.room;
     let has_radio = app.control.srs.is_connected();
-    let (asked, x_clicked) = dialog::modal(ctx, "choose-position", WIDTH, DialogHeader::new(tr!("Choose a Position")), |ui| {
+    let is_working = shared.own().is_some();
+    let (asked, x_clicked) = dialog::modal(ctx, "choose-position", WIDTH, DialogHeader::new(if is_working { tr!("Your Positions") } else { tr!("Choose a Position") }), |ui| {
         dialog::body(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             egui::Frame::new().stroke(Stroke::new(1.0_f32, theme::BORDER)).show(ui, |ui| {
@@ -420,6 +436,20 @@ fn positions(app: &App, ctx: &egui::Context, form: &mut PositionForm) -> Option<
                 let name = if form.chosen.len() == 1 { tr!("Frequency") } else { room.position_name(&code) };
                 text(ui, name, form.frequency(room, &code), "251.000", false);
             }
+            // closing one of them, one does not lose its flights without a word
+            let (closed, flights) = form.closed(session, shared);
+            if let Some(first) = form.chosen.first().filter(|_| flights > 0) {
+                let names = closed.iter().map(|code| room.position_name(code)).collect::<Vec<_>>().join(", ");
+                let follow = tr!("Move to {position}", position = room.position_name(first));
+                let stay = tr!("Leave with {position}, for whoever opens it", position = names);
+                let place = field(ui, &tr!("Its flights ({count})", count = flights));
+                ui.put(place, |ui: &mut Ui| {
+                    egui::ComboBox::from_id_salt("flights-of-closed").width(place.width()).truncate().selected_text(if form.leaves_flights { &stay } else { &follow }).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut form.leaves_flights, false, &follow);
+                        ui.selectable_value(&mut form.leaves_flights, true, &stay);
+                    }).response
+                });
+            }
             if has_radio {
                 ui.checkbox(&mut form.tunes_radio, tr!("Listen and speak on all of them"));
             }
@@ -427,7 +457,7 @@ fn positions(app: &App, ctx: &egui::Context, form: &mut PositionForm) -> Option<
         let is_ready = !form.chosen.is_empty() || form.new_name.as_ref().is_some_and(|name| !name.trim().is_empty());
         dialog::footer(ui, |ui| {
             let mut asked = dialog::button(ui, tr!("Cancel"), ButtonKind::Plain, true).clicked().then_some(Asked::Close);
-            if dialog::button(ui, tr!("Open the Position"), ButtonKind::Primary, is_ready).clicked() {
+            if dialog::button(ui, if is_working { tr!("Confirm") } else { tr!("Open the Position") }, ButtonKind::Primary, is_ready).clicked() {
                 asked = Some(Asked::Work);
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -484,11 +514,8 @@ fn work(app: &mut App, form: &PositionForm) {
         shared.guest.ask(Ask::Describe(Position { code: code.clone(), name: name.trim().to_string(), frequency: typed("").unwrap_or_default(), ..Position::default() }));
         positions.push(code);
     }
-    shared.guest.ask(Ask::Work { positions: positions.clone(), then: Then::KeepThem });
     app.shared.leaves_radio = !form.tunes_radio;
-    let map = app.chart.name.clone();
-    app.shared.settings.positions.retain(|(known, _)| *known != map);
-    app.shared.settings.positions.insert(0, (map, positions));
+    super::work_as(app, positions, if form.leaves_flights { Then::LeaveThem } else { Then::KeepThem });
 }
 
 fn leave(app: &App, ctx: &egui::Context, form: &mut LeaveForm) -> Option<Asked> {

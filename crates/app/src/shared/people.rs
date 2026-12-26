@@ -7,7 +7,7 @@ use crate::app::App;
 use crate::control::draw::{self, ButtonKind, own_icon};
 use egui::{Align2, Color32, Rect, Sense, Ui, Vec2, pos2};
 use i18n::tr;
-use together::{Ask, Member, To};
+use together::{Ask, Member, Then, To};
 use ui::keymap::Action as _;
 use ui::theme;
 
@@ -24,6 +24,12 @@ enum Asked {
     Write(To),
     Remove(u32),
     Tune(String, String),
+    /// Of one's own positions: these and no other, the main one first.
+    Work(Vec<String>),
+    /// The dialog, without this one: it has flights, and one says what becomes of them.
+    Close(String),
+    /// Speaks to the pilots on these frequencies alone.
+    SpeakOn(Vec<String>),
 }
 
 fn state_of(shared: &Shared, member: &Member) -> (String, Color32) {
@@ -42,7 +48,13 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         let room = &shared.room;
         let is_host = room.member(shared.you).is_some_and(|member| member.is_host);
         let has_radio = app.control.srs.is_connected();
-        let held_positions = room.positions.iter().filter_map(|position| Some((position, room.holder(&position.code)?)));
+        // one's own first, the main one before the others
+        let place_of = |code: &String| shared.mine.iter().position(|mine| mine == code).unwrap_or(usize::MAX);
+        let mut held_positions: Vec<_> = room.positions.iter().filter_map(|position| Some((position, room.holder(&position.code)?))).collect();
+        held_positions.sort_by_key(|(position, _)| place_of(&position.code));
+        let has_several = shared.mine.len() > 1;
+        let flights_of = |code: &str| app.session.as_ref().map_or(0, |session| session.contacts.iter().filter(|contact| contact.work.handover.holder.as_deref() == Some(code)).count());
+        let frequencies_of = |codes: &[String]| -> Vec<String> { codes.iter().filter_map(|code| room.position(code)).flat_map(|position| position.frequencies()).map(str::to_string).collect() };
         for (position, member) in held_positions {
             let is_you = member.id == shared.you;
             let speaker = app.shared.voice.speaker(member.id);
@@ -65,8 +77,12 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                 }
             }
             right -= 26.0;
-            let (state, color) = state_of(shared, member);
-            let person = draw::put(ui, pos2(right, middle), Align2::RIGHT_CENTER, draw::cut(ui, &state, draw::body(), color, if member.lost_unix_s.is_some() { 170.0 } else { 90.0 }));
+            let (mut state, color) = state_of(shared, member);
+            let flights = if is_you && has_several { flights_of(&position.code) } else { 0 };
+            if flights > 0 {
+                state = tr!("you, {flights}", flights = crate::control::aircraft_text(flights));
+            }
+            let person = draw::put(ui, pos2(right, middle), Align2::RIGHT_CENTER, draw::cut(ui, &state, draw::body(), color, if member.lost_unix_s.is_some() { 170.0 } else { 100.0 }));
             right = person.left() - 8.0;
             if speaker.is_some() {
                 let wave = Rect::from_min_size(pos2(right - 34.0, middle - 8.0), Vec2::new(34.0, 16.0));
@@ -103,6 +119,23 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                 }
                 if is_host && !is_you && draw::menu_row(ui, MENU, tr!("Remove from the Session"), "", false) {
                     asked = Some(Asked::Remove(member.id));
+                }
+                if is_you && has_several {
+                    if has_radio {
+                        if draw::menu_row(ui, MENU, tr!("Speak Here Only"), "", false) {
+                            asked = Some(Asked::SpeakOn(frequencies_of(std::slice::from_ref(&position.code))));
+                        }
+                        if draw::menu_row(ui, MENU, tr!("Speak on All of Yours"), "", false) {
+                            asked = Some(Asked::SpeakOn(frequencies_of(&shared.mine)));
+                        }
+                    }
+                    let others: Vec<String> = shared.mine.iter().filter(|code| **code != position.code).cloned().collect();
+                    if !is_ours && draw::menu_row(ui, MENU, tr!("Make It the Main One"), "", false) {
+                        asked = Some(Asked::Work([position.code.clone()].into_iter().chain(others.iter().cloned()).collect()));
+                    }
+                    if draw::menu_row(ui, MENU, tr!("Close This Position"), "", false) {
+                        asked = Some(if flights > 0 { Asked::Close(position.code.clone()) } else { Asked::Work(others) });
+                    }
                 }
                 if is_you && draw::menu_row(ui, MENU, Action::ChoosePosition.label(), "", false) {
                     app.shared.voice.asks_position.set(true);
@@ -161,6 +194,9 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             app.shared.messages.write_to(to);
         }
         Some(Asked::Remove(id)) => ask(app, Ask::Remove(id)),
+        Some(Asked::SpeakOn(frequencies)) => app.control.srs.speak_on(&frequencies),
+        Some(Asked::Work(positions)) => super::work_as(app, positions, Then::KeepThem),
+        Some(Asked::Close(code)) => super::close_dialog(app, &code),
         Some(Asked::Tune(frequency, name)) => app.control.srs.listen_to(&frequency, &name),
         None => {}
     }

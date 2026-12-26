@@ -90,7 +90,9 @@ fn of_flight(app: &App, session: &Session, shared: &Shared, contact: &Contact, i
             if holder {
                 buttons.push(Button { text: tr!("I Want It"), kind: ButtonKind::Plain, answer: Answer::Want(subject.clone(), point_out.by.clone()) });
             }
-            items.push(item(tr!("{position} points it out", position = name_of(shared, &point_out.by)), point_out.since_s, None, true, buttons));
+            // which of one's positions should look
+            let detail = (shared.mine.len() > 1).then(|| (tr!("to {position}", position = name_of(shared, &point_out.to)), false));
+            items.push(item(tr!("{position} points it out", position = name_of(shared, &point_out.by)), point_out.since_s, detail, true, buttons));
         } else if shared.is_mine(&point_out.by) && !is_read(point_out.since_s) {
             let to = name_of(shared, &point_out.to);
             let (what, buttons) = match point_out.answer {

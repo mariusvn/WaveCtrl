@@ -41,7 +41,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     };
     let untouched = Work::default();
     let work = contact.map(|contact| &contact.work).or(session.works.get(subject)).unwrap_or(&untouched);
-    let team = crate::shared::view(app).map(|shared| Team { shared, next: crate::shared::next_positions(app, contact), own_others: contact.map(|contact| crate::shared::own_others(shared, contact)).unwrap_or_default() });
+    let team = crate::shared::view(app).map(|shared| Team { shared, next: crate::shared::next_positions(app, contact), own_others: contact.map(|contact| crate::shared::own_others(app, contact)).unwrap_or_default(), next_own: contact.and_then(|contact| crate::shared::next_own(app, contact)), taker: contact.and_then(|contact| crate::shared::taker(app, contact)).filter(|_| shared.mine.len() > 1) });
     let looks = Looks { chart: &app.chart, theme: &app.theme, own_sector: app.own_sector(), team };
     let asked = match (plan, contact) {
         (Some(plan), _) => flight(ui, &looks, session, plan, contact, work),
@@ -79,6 +79,10 @@ struct Team<'a> {
     next: Vec<String>,
     /// One's own positions that do not have it.
     own_others: Vec<String>,
+    /// The one of them where it goes now, before any neighbour.
+    next_own: Option<String>,
+    /// Which of one's several positions takes it, if it is free.
+    taker: Option<&'a str>,
 }
 
 fn flight(ui: &mut Ui, looks: &Looks, session: &Session, plan: &FlightPlan, contact: Option<&Contact>, work: &Work) -> Option<Asked> {
@@ -349,7 +353,7 @@ fn team_buttons(ui: &mut Ui, team: &Team, work: &Work, is_seen: bool) -> Option<
                 asked = Some(Asked::CheckIn);
             }
         }
-        (ControlState::Assumed, None) => match next {
+        (ControlState::Assumed, None) => match next.filter(|_| team.next_own.is_none()) {
             Some(next) => give(&mut line, &tr!("Transfer to {sector}", sector = room.position_name(next)), ButtonKind::Primary, width - 120.0, Order::Offer { to: next.clone() }),
             None => match team.own_others.first() {
                 Some(own) => give(&mut line, &tr!("Move to {position}", position = room.position_name(own)), ButtonKind::Primary, width - 120.0, Order::Offer { to: own.clone() }),
@@ -364,7 +368,10 @@ fn team_buttons(ui: &mut Ui, team: &Team, work: &Work, is_seen: bool) -> Option<
                 asked = Some(Asked::WantIt(holder));
             }
         }
-        (_, _) => give(&mut line, tr!("Assume"), ButtonKind::Primary, 160.0, Order::Assume),
+        (_, _) => match team.taker {
+            Some(taker) => give(&mut line, &tr!("Assume for {position}", position = room.position_name(taker)), ButtonKind::Primary, width - 50.0, Order::Hold { by: taker.to_string() }),
+            None => give(&mut line, tr!("Assume"), ButtonKind::Primary, 160.0, Order::Assume),
+        },
     }
     let more_rect = Rect::from_center_size(egui::pos2(rect.right() - 18.0, rect.center().y), Vec2::splat(24.0));
     let more = ui::icons::button_at(ui, more_rect, ui.id().with("more-of-team"), icon!("more"), tr!("More"), true, false);
@@ -387,6 +394,15 @@ fn team_buttons(ui: &mut Ui, team: &Team, work: &Work, is_seen: bool) -> Option<
             }
             if draw::menu_row(ui, MENU, tr!("Release"), "", false) {
                 asked = Some(Asked::Order(Order::LetGo));
+            }
+        }
+        if handover.holder.is_none() && handover.offer.is_none() && team.shared.mine.len() > 1 {
+            draw::menu_title(ui, MENU, tr!("Assume for"));
+            for code in &team.shared.mine {
+                let frequency = room.position(code).map(|position| position.frequency.clone()).unwrap_or_default();
+                if draw::menu_row(ui, MENU, room.position_name(code), &frequency, team.taker == Some(code.as_str())) {
+                    asked = Some(Asked::Order(Order::Hold { by: code.clone() }));
+                }
             }
         }
         if !team.next.is_empty() {

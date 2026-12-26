@@ -253,6 +253,11 @@ impl App {
         held.or(self.chart.sectors.first().map(|sector| sector.code.as_str())).unwrap_or_default()
     }
 
+    /// All those that one holds: several, when one works with others.
+    pub fn own_sectors(&self) -> Vec<&str> {
+        shared::view(self).map_or_else(|| vec![self.own_sector()], |shared| shared.mine.iter().map(String::as_str).collect())
+    }
+
     pub fn panels(&mut self) -> &mut Panels {
         &mut self.arrangements[self.mode as usize]
     }
@@ -443,8 +448,11 @@ impl App {
 
     /// Where the selected flight goes next, by its plan.
     fn next_sector_of_selected(&self) -> Option<String> {
-        let plan = self.session.as_ref()?.contact(self.selected.as_ref()?)?.plan.as_ref()?;
-        Some(plan.next_sector.clone()).filter(|sector| !sector.is_empty())
+        let contact = self.session.as_ref()?.contact(self.selected.as_ref()?)?;
+        let plan = contact.plan.as_ref()?;
+        // together, somebody must be there, who may be oneself with another position
+        let is_there = |sector: &String| shared::view(self).is_none_or(|shared| shared.room.holder(sector).is_some() && contact.work.handover.holder.as_ref() != Some(sector));
+        Some(plan.next_sector.clone()).filter(|sector| !sector.is_empty()).filter(is_there)
     }
 
     /// Whether it can run now.
@@ -584,7 +592,7 @@ impl App {
             ToggleVectors => self.layers.vectors = !self.layers.vectors,
             ReplaceLabels => self.traffic.put_labels_back(),
             Assume => self.order(Order::Assume),
-            Transfer => match self.next_sector_of_selected().filter(|sector| shared::view(self).is_none_or(|shared| shared.room.holder(sector).is_some_and(|member| member.id != shared.you))) {
+            Transfer => match self.next_sector_of_selected() {
                 Some(sector) => self.order(Order::Transfer(sector)),
                 None => crate::work::ask_sector(self),
             },

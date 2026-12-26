@@ -336,16 +336,43 @@ impl State {
         }
     }
 
-    /// Same for all of these, frequency and name, the main one first: one speaks on them together, and nowhere else.
-    pub fn work_on(&mut self, frequencies: &[(String, String)]) {
-        for (frequency, name) in frequencies.iter().rev() {
+    /// Same for all of these, frequency and name, the main one first: one speaks on them together. `former`: those that were asked for
+    /// before; the ones that stay keep their switches, and those of a position that one left are not heard any more.
+    pub fn work_on(&mut self, frequencies: &[(String, String)], former: &[String]) {
+        let tunings = |names: &mut dyn Iterator<Item = &String>| -> Vec<Tuning> { names.filter_map(|frequency| Tuning::parse(frequency)).collect() };
+        let (wanted, former) = (tunings(&mut frequencies.iter().map(|(frequency, _)| frequency)), tunings(&mut former.iter()));
+        let is_new = |frequency: &str| Tuning::parse(frequency).is_some_and(|tuning| !former.contains(&tuning));
+        for (frequency, name) in frequencies.iter().rev().filter(|(frequency, _)| is_new(frequency)) {
             self.listen_to(frequency, name);
         }
         let Some(link) = &mut self.link else { return };
-        let wanted: Vec<Tuning> = frequencies.iter().filter_map(|(frequency, _)| Tuning::parse(frequency)).collect();
+        let was_speaking = link.channels.iter().any(|channel| channel.is_speaking);
         for index in 0..link.tuned.len() {
-            let is_wanted = wanted.contains(&link.tuned[index]);
-            link.set_transmitting(index, is_wanted);
+            let tuning = link.tuned[index];
+            if let Some((is_listening, is_speaking)) = switches_after(wanted.contains(&tuning), former.contains(&tuning), former.is_empty()) {
+                if !is_listening {
+                    link.set_listening(index, false);
+                }
+                link.set_transmitting(index, is_speaking);
+            }
+        }
+        // one only spoke on the position that one left: nobody would hear a word any more
+        if was_speaking && !link.channels.iter().any(|channel| channel.is_speaking) {
+            let all: Vec<String> = frequencies.iter().map(|(frequency, _)| frequency.clone()).collect();
+            self.speak_on(&all);
+        }
+    }
+
+    /// Speaks on these frequencies alone, of those that are tuned; all are still heard.
+    pub fn speak_on(&mut self, frequencies: &[String]) {
+        let Some(link) = &mut self.link else { return };
+        let wanted: Vec<Tuning> = frequencies.iter().filter_map(|frequency| Tuning::parse(frequency)).collect();
+        for index in 0..link.tuned.len() {
+            let is_speaking = wanted.contains(&link.tuned[index]);
+            if is_speaking {
+                link.set_listening(index, true);
+            }
+            link.set_transmitting(index, is_speaking);
         }
     }
 
@@ -473,6 +500,17 @@ impl Link {
         let volume_of = |tuning: &Tuning| self.told.positions.iter().find(|position| position.tuning() == Some(*tuning)).map_or(1.0, |position| gain(position.volume_percent));
         let channel = |(tuning, channel): (&Tuning, &Channel)| srs::Channel { tuning: *tuning, is_listening: channel.is_listening, is_transmitting: channel.is_speaking, volume: volume_of(tuning) };
         self.radio.tune(self.tuned.iter().zip(&self.channels).map(channel).collect());
+    }
+}
+
+/// Whether a frequency is heard and spoken on, once one's positions changed; none: it stays as the user left it.
+fn switches_after(is_wanted: bool, was_wanted: bool, is_first: bool) -> Option<(bool, bool)> {
+    match (is_wanted, was_wanted) {
+        (true, false) => Some((true, true)),
+        (true, true) => None,
+        (false, true) => Some((false, false)),
+        // the first position one takes: what was tuned before is still heard, but one speaks to its pilots
+        (false, false) => is_first.then_some((true, false)),
     }
 }
 
@@ -825,6 +863,13 @@ mod tests {
         assert_eq!(then.iter().map(|channel| (channel.name.as_str(), channel.is_listening, channel.is_speaking)).collect::<Vec<_>>(), [("AM", true, false), ("AM", false, true)]);
         let many: Vec<String> = (1..40).map(|mhz| mhz.to_string()).collect();
         assert_eq!(settings(&many.iter().map(String::as_str).collect::<Vec<_>>()).tuned().len(), MOST_POSITIONS);
+    }
+
+    #[test]
+    fn one_more_position_leaves_the_switches_of_the_others() {
+        // taken, kept, left, and a frequency that is of no position
+        assert_eq!([switches_after(true, false, false), switches_after(true, true, false), switches_after(false, true, false), switches_after(false, false, false)], [Some((true, true)), None, Some((false, false)), None]);
+        assert_eq!(switches_after(false, false, true), Some((true, false)));
     }
 
     #[test]

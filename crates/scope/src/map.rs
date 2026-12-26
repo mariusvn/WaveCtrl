@@ -135,13 +135,13 @@ impl MapShapes {
     }
 }
 
-/// `shapes` was made from the same `chart`. `own_sector`: the code of the sector the controller holds.
-pub fn draw(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart, shapes: &MapShapes, layers: &Layers, own_sector: &str) {
+/// `shapes` was made from the same `chart`. `own_sectors`: the codes of those that the controller holds.
+pub fn draw(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart, shapes: &MapShapes, layers: &Layers, own_sectors: &[&str]) {
     let theme = &lit(theme, &layers.brightness);
     fill(canvas, view, &shapes.sea, theme.sea);
     if layers.sectors {
         for (sector, shape) in chart.sectors.iter().zip(&shapes.sectors) {
-            if sector.code == own_sector {
+            if own_sectors.contains(&sector.code.as_str()) {
                 fill(canvas, view, &shape.surface, theme.own_sector);
             }
         }
@@ -163,7 +163,7 @@ pub fn draw(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart, shap
         airways(canvas, view, theme, &shapes.airways);
     }
     if layers.sectors {
-        neighbour_names(canvas, view, theme, chart, shapes, own_sector);
+        neighbour_names(canvas, view, theme, chart, shapes, own_sectors);
     }
     if layers.points {
         points(canvas, view, at_brightness(theme.map_text, layers.brightness.points), chart);
@@ -172,7 +172,7 @@ pub fn draw(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart, shap
 
 /// Fills `areas` with the rectangles of the texts and runways that `draw` draws with the same arguments, so that labels can leave them free
 /// (`traffic::Scene::quiet_areas`).
-pub fn quiet_areas(areas: &mut Vec<Rect>, view: &View, chart: &Chart, shapes: &MapShapes, layers: &Layers, own_sector: &str) {
+pub fn quiet_areas(areas: &mut Vec<Rect>, view: &View, chart: &Chart, shapes: &MapShapes, layers: &Layers, own_sectors: &[&str]) {
     areas.clear();
     let mut add = |area: Rect| {
         if area.intersects(view.rect) {
@@ -197,7 +197,7 @@ pub fn quiet_areas(areas: &mut Vec<Rect>, view: &View, chart: &Chart, shapes: &M
         chart.minimum_areas.iter().filter_map(|area| level_name(view, area)).for_each(|name| add(name.rect()));
         shapes.files.iter().flat_map(|file| &file.names).filter_map(|name| name_in_file(view, name)).for_each(|name| add(name.rect()));
         for (sector, shape) in chart.sectors.iter().zip(&shapes.sectors) {
-            sector_names(view, sector, shape, own_sector).into_iter().flatten().for_each(|name| add(name.rect()));
+            sector_names(view, sector, shape, own_sectors).into_iter().flatten().for_each(|name| add(name.rect()));
         }
     }
     if layers.points {
@@ -421,19 +421,19 @@ fn airways(canvas: &mut Canvas, view: &View, theme: &Theme, airways: &[[Flat; 2]
     }
 }
 
-fn neighbour_names(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart, shapes: &MapShapes, own_sector: &str) {
+fn neighbour_names(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart, shapes: &MapShapes, own_sectors: &[&str]) {
     for (sector, shape) in chart.sectors.iter().zip(&shapes.sectors) {
-        for name in sector_names(view, sector, shape, own_sector).into_iter().flatten() {
+        for name in sector_names(view, sector, shape, own_sectors).into_iter().flatten() {
             name.draw(canvas, theme.sector_name);
         }
     }
 }
 
 /// The name of a neighbour and its frequency.
-fn sector_names<'a>(view: &View, sector: &'a Sector, shape: &'a SectorShape, own_sector: &str) -> Option<[Name<'a>; 2]> {
+fn sector_names<'a>(view: &View, sector: &'a Sector, shape: &'a SectorShape, own_sectors: &[&str]) -> Option<[Name<'a>; 2]> {
     let place = view.to_screen(sector.name_position);
     // the chart leaves at its origin the names it does not place
-    if view.points_per_nm() < NAMES_FROM || sector.code == own_sector || sector.name_position == [0.0, 0.0] || !view.is_visible(place, 150.0) {
+    if view.points_per_nm() < NAMES_FROM || own_sectors.contains(&sector.code.as_str()) || sector.name_position == [0.0, 0.0] || !view.is_visible(place, 150.0) {
         return None;
     }
     let title = Name { spacing: 1.5, ..Name::new(place, shape.title.as_str(), 11.0) };
@@ -588,8 +588,8 @@ mod tests {
         shapes.files.push(MapFile::read(area).unwrap().on(&chart));
         let drawn = |layers: &Layers| {
             let (mut canvas, mut areas) = (Canvas::default(), Vec::new());
-            draw(&mut canvas, &View::default(), &Theme::night(), &chart, &shapes, layers, "");
-            quiet_areas(&mut areas, &View::default(), &chart, &shapes, layers, "");
+            draw(&mut canvas, &View::default(), &Theme::night(), &chart, &shapes, layers, &[]);
+            quiet_areas(&mut areas, &View::default(), &chart, &shapes, layers, &[]);
             (canvas.instances.iter().filter(|instance| instance.kind == kind::LINE).count(), areas.len())
         };
         let layers = Layers { rings: false, points: false, ..Layers::default() };
@@ -619,7 +619,7 @@ mod tests {
         view.pan(vec2(-6.0, -7.0));
         let theme = Theme::night();
         let mut canvas = Canvas::default();
-        draw(&mut canvas, &view, &theme, &chart, &shapes, &Layers::default(), "SA");
+        draw(&mut canvas, &view, &theme, &chart, &shapes, &Layers::default(), &["SA"]);
         let lines: Vec<&Instance> = canvas.instances.iter().filter(|instance| instance.kind == kind::LINE).collect();
         for (from, to) in [
             // runway, first dash of the final, airway
@@ -633,14 +633,14 @@ mod tests {
 
         // every letter and the runway are in a quiet area
         let mut quiet = Vec::new();
-        quiet_areas(&mut quiet, &view, &chart, &shapes, &Layers::default(), "SA");
+        quiet_areas(&mut quiet, &view, &chart, &shapes, &Layers::default(), &["SA"]);
         // the middle: a glyph has empty margins around its ink
         let is_quiet = |instance: &&Instance| quiet.iter().any(|area| area.contains(Pos2::from(instance.a).lerp(Pos2::from(instance.b), 0.5)));
         let drawn = canvas.instances.iter().filter(|instance| instance.kind == kind::GLYPH || instance.color == theme.runway.to_array());
         assert_eq!(drawn.clone().filter(is_quiet).count(), drawn.count());
         let names = |texts: &Layers| {
             let mut areas = Vec::new();
-            quiet_areas(&mut areas, &view, &chart, &shapes, texts, "SA");
+            quiet_areas(&mut areas, &view, &chart, &shapes, texts, &["SA"]);
             areas.len()
         };
         let layers = Layers { rings: false, sectors: false, points: false, ..Layers::default() };
@@ -650,13 +650,13 @@ mod tests {
         assert_eq!(names(&Layers { sectors: true, ..layers }), 4);
 
         let mut bare = Canvas::default();
-        draw(&mut bare, &view, &theme, &chart, &shapes, &layers, "SA");
+        draw(&mut bare, &view, &theme, &chart, &shapes, &layers, &["SA"]);
         assert!(bare.instances.len() < canvas.instances.len() / 2);
 
         // the brightness of a layer changes its colours alone
         let dim_points = Layers { brightness: Brightness { points: 20, ..Brightness::default() }, ..Layers::default() };
         let mut dim = Canvas::default();
-        draw(&mut dim, &view, &theme, &chart, &shapes, &dim_points, "SA");
+        draw(&mut dim, &view, &theme, &chart, &shapes, &dim_points, &["SA"]);
         let count = |canvas: &Canvas, color: Color32| canvas.instances.iter().filter(|instance| instance.color == color.to_array()).count();
         assert_eq!(dim.instances.len(), canvas.instances.len());
         let [letters_before, letters_after] = [&canvas, &dim].map(|canvas| count(canvas, theme.map_text));
@@ -667,7 +667,7 @@ mod tests {
         // far away from everything, nothing but rings is sent
         view.centre = nautical(900.0, 900.0);
         let mut far = Canvas::default();
-        draw(&mut far, &view, &theme, &chart, &shapes, &layers, "SA");
+        draw(&mut far, &view, &theme, &chart, &shapes, &layers, &["SA"]);
         assert!(far.instances.is_empty());
     }
 

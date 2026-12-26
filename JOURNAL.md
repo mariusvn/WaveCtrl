@@ -53,7 +53,7 @@ Chez iris : clique VIPER21, puis **Transfer to Blackjack**. Chez marius : **Acce
 
 **À trancher :**
 1. Nellis Tower, Ground, Clearance et Approach n'ont pas de fréquence dans le manuel public. Celle de la tour vient de DCS s'il est installé ; les autres se tapent une fois, ou se mettent dans le fichier de ton groupe (`docs/FORMATS.md`, `positions`). Tu me les donnes ?
-2. En tenant plusieurs positions, on parle sur toutes les fréquences à la fois, comme à la FAA ; le bouton **TX** de chaque fréquence la coupe. Préférerais-tu n'avoir que la principale au départ ?
+2. En tenant plusieurs positions, on parle sur toutes les fréquences à la fois, comme à la FAA ; un clic sur **TX** ne garde que celle-là, Ctrl+clic en ajoute ou en enlève une. Préférerais-tu n'avoir que la principale au départ ?
 3. Un voisin peut donner un ordre à ton vol par « Le faire quand même » (tout le monde le voit). Trop permissif ?
 
 ## Questions for the owner
@@ -112,6 +112,10 @@ Done: `crates/together` (room, rules, host, guests, code, router), `crates/app/s
   that no radar sees. Codes are found on both sides, rightly: a transponder answers whoever asks.
 - Twelve random controllers over slow links that are cut end with the same room. A slow guest gets the newest picture. A host that stopped badly is found again with the same codes.
 - Live, with `fake_tacview`: the server begins another mission, on the same map and on another one; blue and red guests follow.
+- Several positions in the same hands (the owner: their group does so all the time, and never "top down"). What still fell back on the main position does not any more:
+  who takes a free flight, a check-in, the next position, the author of a message, the areas asked for, the field and its runway. One of them can be closed with its
+  flights left to it, for whoever opens it next. Tried in the window, and with the invented SRS server: closing Creech silences its two frequencies and leaves the switches of Blackjack.
+  It showed that a click on a lit **TX** among several turned all of them off, so that one spoke to nobody: it now keeps that one alone. The protocol is version 2.
 - Four hours of eleven robots that write, speak and give orders without a pause: no panic, all eleven there to the end, 28 threads throughout.
   The host goes from 173 to 191 MB and from 2 to 3 % of a core, with 12 600 orders given: orders are never forgotten, which probably explains it (not measured).
   Whoever joins at the end is in within two seconds. An earlier hour had shown that a cut link kept its position from everybody for three minutes:

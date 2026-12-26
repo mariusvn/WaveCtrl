@@ -12,6 +12,8 @@ pub enum Then {
     #[default]
     KeepThem,
     OfferThemTo(PositionCode),
+    /// They stay with the position: free as long as it is closed, and there for whoever opens it next.
+    LeaveThem,
     LetThemGo,
 }
 
@@ -145,7 +147,7 @@ impl Judge<'_> {
                 if let To::Position(code) = &to && self.room.holder(code).is_none() {
                     return Err(Refusal::NobodyAnswers(code.clone()));
                 }
-                let position = member.positions.first().cloned().unwrap_or_default();
+                let position = self.speaks_as(&mine, &to, about.as_ref().map(|(subject, _)| subject));
                 vec![Change::Message(Message { number: self.room.next_number, time_s: self.now_s(), by: id, from: member.name, position, to, about, text })]
             }
             Ask::Area(area) => vec![Change::Area(self.area(&mine, area)?)],
@@ -181,6 +183,17 @@ impl Judge<'_> {
         Ok(self.make(changes))
     }
 
+    /// Which of one's positions writes: the one that has the flight, else the one that this neighbour last wrote to, else the main one.
+    fn speaks_as(&self, mine: &[PositionCode], to: &To, about: Option<&Subject>) -> PositionCode {
+        let has_flight = || self.flight(about?).1.handover.holder.filter(|holder| mine.contains(holder));
+        let was_asked = || {
+            let To::Position(other) = to else { return None };
+            let asked = self.room.messages.iter().rev().filter(|message| message.position == *other);
+            asked.filter_map(|message| if let To::Position(code) = &message.to { Some(code) } else { None }).find(|code| mine.contains(code)).cloned()
+        };
+        has_flight().or_else(was_asked).or_else(|| mine.first().cloned()).unwrap_or_default()
+    }
+
     fn work(&mut self, member: Member, mut positions: Vec<PositionCode>, then: Then) -> Result<Vec<Change>, Refusal> {
         positions.retain(|code| self.room.position(code).is_some());
         let mut seen = Vec::new();
@@ -200,7 +213,7 @@ impl Judge<'_> {
             then => then,
         };
         let new_first = positions.first().cloned();
-        let moved = self.flights_of(&left).into_iter().map(|subject| {
+        let moved = self.flights_of(if then == Then::LeaveThem { &[] } else { &left }).into_iter().map(|subject| {
             let order = match (&then, &new_first) {
                 (Then::KeepThem, Some(first)) => Order::Hold { by: first.clone() },
                 (Then::OfferThemTo(to), _) => Order::Offer { to: to.clone() },
@@ -595,6 +608,21 @@ mod tests {
     }
 
     #[test]
+    fn a_position_that_is_closed_keeps_its_flights_for_whoever_opens_it_next() {
+        let mut table = Table::new();
+        let work = |codes: &[&str], then| Ask::Work { positions: codes.iter().map(|code| code.to_string()).collect(), then };
+        table.ask(1, work(&["KE", "NA"], Then::KeepThem)).unwrap();
+        table.orders(1, 7, vec![Order::Hold { by: "NA".into() }]).unwrap();
+        table.orders(1, 8, vec![Order::Assume]).unwrap();
+        table.ask(1, work(&["KE"], Then::LeaveThem)).unwrap();
+        // free for everybody meanwhile, and the other position keeps its own
+        assert_eq!((table.states(7), table.work(1, 7).handover.holder, table.states(8)[0]), ([NotConcerned; 3], None, Assumed));
+        table.ask(4, work(&["NA"], Then::KeepThem)).unwrap();
+        assert_eq!((table.work(4, 7).state, table.work(4, 8).state), (Assumed, NotConcerned));
+        assert_eq!(table.room, table.guest);
+    }
+
+    #[test]
     fn the_position_of_a_cut_link_can_be_taken_over_with_its_flights() {
         let mut table = Table::new();
         let take = || Ask::Work { positions: vec!["BJ".into()], then: Then::KeepThem };
@@ -683,6 +711,25 @@ mod tests {
         table.ask(4, say(To::Everybody, "  ")).unwrap();
         assert_eq!(table.room.messages.len(), 2);
         assert!((1..=4).all(|id| table.room.is_for(&table.room.messages[1], id)));
+    }
+
+    #[test]
+    fn who_holds_several_positions_writes_as_the_one_that_is_concerned() {
+        let mut table = Table::new();
+        table.ask(1, Ask::Work { positions: vec!["KE".into(), "NA".into()], then: Then::KeepThem }).unwrap();
+        let say = |to: &str, about: Option<u32>| Ask::Say { to: To::Position(to.into()), about: about.map(|number| (Subject::Track(number), String::new())), text: "hello".into() };
+        let written_as = |table: &Table| table.room.messages.last().unwrap().position.clone();
+        table.ask(1, say("CR", None)).unwrap();
+        assert_eq!(written_as(&table), "KE");
+        table.ask(3, say("NA", None)).unwrap();
+        table.ask(1, say("CR", None)).unwrap();
+        assert_eq!(written_as(&table), "NA");
+        // another neighbour never wrote to it
+        table.ask(1, say("BJ", None)).unwrap();
+        assert_eq!(written_as(&table), "KE");
+        table.orders(1, 7, vec![Order::Hold { by: "NA".into() }]).unwrap();
+        table.ask(1, say("BJ", Some(7))).unwrap();
+        assert_eq!(written_as(&table), "NA");
     }
 
     #[test]
