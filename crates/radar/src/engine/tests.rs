@@ -205,6 +205,15 @@ fn an_aircraft_on_its_wheels_is_for_the_surface_radars() {
 }
 
 #[test]
+fn a_slow_helicopter_near_the_ground_is_seen_or_there_is_a_reason() {
+    let flying = |altitude_m: f64| Sky::new("Approach", &[Flight { kind: "Mi-24P", tags: &["Air", "Rotorcraft"], speed_kt: 45.0, altitude_m, range_nm: 4.0, ..Flight::default() }]);
+    let above = flying(45.0);
+    assert!(above.reason().is_none() && above.seen() > 60, "{:?}, {}", above.reason(), above.seen());
+    let rolling = flying(10.0);
+    assert!(matches!(rolling.reason(), Some(Reason::InGround { missing_db }) if missing_db >= 0.0) && rolling.seen() == 0, "{:?}", rolling.reason());
+}
+
+#[test]
 fn two_aircraft_side_by_side_are_one_echo_and_apart_two() {
     let echoes = |apart_nm: f64| {
         let pair = [Flight::default(), Flight { range_nm: 20.0 + apart_nm, ..Flight::default() }];

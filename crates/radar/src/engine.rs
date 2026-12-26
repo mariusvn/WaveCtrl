@@ -19,6 +19,9 @@ use wave::receiver::{self, GroundLevel, Receiver, Return, Workspace};
 use wave::{from_db, to_db};
 use world::{Flat, Terrain};
 
+/// Slower and lower than both, an aircraft rolls on its wheels, or flies between the houses. Our ground is not exactly that of the simulator.
+const ROLLING_KT: f64 = 50.0;
+const ROLLING_M: f64 = 20.0;
 /// Under this speed over the ground an aircraft is said to hover.
 const HOVERING_KT: f64 = 20.0;
 /// An echo with less chance than this to be seen is not worth playing its pulses.
@@ -108,6 +111,8 @@ pub(crate) struct Met {
     pub ground: GroundLevel,
     /// It stood there long enough for the map of the ground to have taken it in: only what turns on it is left.
     pub is_in_map: bool,
+    /// Among the houses, where only surface radars look.
+    is_rolling: bool,
     /// Nothing but the strength of its echo keeps it from being seen.
     volume: Result<(), Reason>,
 }
@@ -143,6 +148,8 @@ impl Met {
             Ok(())
         };
         let is_in_map = matches!(radar.chain, Chain::Filters) && !radar.is_airborne && has_stood(look, slant_m);
+        let height_m = state.altitude_m - look.terrain.height_m(state.position);
+        let is_rolling = height_m < ROLLING_M && state.velocity_mps[0].hypot(state.velocity_mps[1]) < ROLLING_KT * MPS_PER_KNOT;
         walk.go(&grid(look.terrain), antenna.position, antenna.altitude_m, state.position);
         let path = walk.strength(state.altitude_m, machine.wave, |elevation_deg| radar.pattern_db(elevation_deg));
         let along = [0, 1].map(|axis| (state.position[axis] - antenna.position[axis]) / slant_m);
@@ -152,7 +159,7 @@ impl Met {
         let back_deg = -elevation_deg - 2.0 * drop_m(ground_m).atan2(ground_m).to_degrees();
         let view = View::new(state.heading_deg + sway[0], state.roll_deg + sway[1], state.pitch_deg + sway[2], bearing_deg + 180.0, back_deg);
         let ground = if volume.is_ok() { look.stand.level(antenna, state.position) } else { Default::default() };
-        Met { slant_m, bearing_deg, elevation_deg, path, away_mps, view, body: look.body, ground: GroundLevel { land: ground.land, sea: ground.sea }, is_in_map, volume }
+        Met { slant_m, bearing_deg, elevation_deg, path, away_mps, view, body: look.body, ground: GroundLevel { land: ground.land, sea: ground.sea }, is_in_map, is_rolling, volume }
     }
 
     /// Of one pulse over the noise, beam right on it, for an echo of that size.
@@ -176,7 +183,7 @@ impl Met {
 
     /// Of being seen in one turn, whatever it does from turn to turn.
     pub fn chance(&self, machine: &Machine, radar: &wave::Radar) -> f64 {
-        if self.volume.is_err() || self.is_still(machine) || self.is_rejected(radar) {
+        if self.volume.is_err() || self.is_rolling || self.is_still(machine) || self.is_rejected(radar) {
             return 0.0;
         }
         machine.receiver.chance_to_see(self.mean_strength(machine, radar), self.ground, Some(self.away_mps))
@@ -394,8 +401,7 @@ fn asked(look: &Look, machine: &Machine, walk: &mut Walk, met: &Met) -> Option<A
 
 /// What an aircraft sends back this time, unless nobody could see it.
 fn echo(look: &Look, index: usize, machine: &Machine, met: &Met) -> Option<Echoing> {
-    // on its wheels an aircraft is among the houses: only surface radars look there
-    if met.volume.is_err() || met.is_rejected(look.model.radar) || look.is_on_ground() {
+    if met.volume.is_err() || met.is_rejected(look.model.radar) || met.is_rolling {
         return None;
     }
     let echo = met.body.echo(&met.view, machine.wave.length_m, look.entropy);
@@ -680,6 +686,9 @@ fn why(look: &Look, machine: &Machine, met: &Met) -> Reason {
             is_horizon: sight.ridge.as_ref().is_some_and(Ridge::is_horizon),
             missing_db,
         };
+    }
+    if met.is_rolling {
+        return Reason::InGround { missing_db: missing_db.max(0.0) };
     }
     let quiet = GroundLevel::default();
     let strength = met.mean_strength(machine, look.model.radar);
