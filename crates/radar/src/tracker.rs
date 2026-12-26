@@ -46,8 +46,8 @@ const FORMER_PLOTS: usize = 3;
 const SILENCES_ALLOWED: f32 = 2.0;
 /// In a steep turn, with its belly to one side, it hides it for longer: a silence then counts for this.
 const SILENCE_IN_A_TURN: f32 = 0.25;
-/// A bank of 20 degrees. The filter sees turns late, and smaller than they are.
-const STEEP_TURN_G: f64 = 0.35;
+/// A bank of 14 degrees, told by a filter that sees turns late, and smaller than they are: the aircraft banks more.
+const STEEP_TURN_G: f64 = 0.25;
 /// Whatever the turn, no flight goes on longer than this with echoes alone from radars that ask.
 const LONGEST_SILENCE_S: f64 = 40.0;
 /// Twice the logarithm of the odds that a flight that answers keeps silent, once in twenty turns.
@@ -82,7 +82,7 @@ const MOST_SEEDS_OF_A_RADAR: usize = 200;
 /// Aircraft nearer to one another than this fly together, and are looked at together.
 const FORMATION_M: f64 = 5000.0;
 /// So near to a silent track, an echo may be its own, badly placed: it takes that many plots to be somebody else.
-const CROWD_M: f64 = 8000.0;
+const CROWD_M: f64 = 5000.0;
 const PLOTS_IN_A_CROWD: u32 = 4;
 /// A silent track whose plots are on average that many squared standard deviations from where it was expected goes from one aircraft to
 /// another, if there are some so near. The last plot has this weight, and one plot counts for no more than this.
@@ -90,6 +90,16 @@ const MIXED_M: f64 = 15_000.0;
 const MOST_STRAIN: f32 = 8.0;
 const LAST_STRAIN_WEIGHT: f32 = 0.3;
 const MOST_STRAIN_OF_A_PLOT: f64 = 30.0;
+/// The speed of an aircraft is known after three plots or so: past this, the plots are those of several.
+const MOST_PLOTS_WITHOUT_SPEED: u8 = 6;
+/// Squared standard deviations from which a plot is so far aside that it may not be of that aircraft. A hard turn is not likelier than these
+/// odds, twice their logarithm, even where nothing else would explain the plot. Beyond the next, no doubt is left, nor after so many plots.
+const FAR_ASIDE: f64 = 6.0;
+const MOST_ODDS_OF_A_TURN: f64 = 3.0;
+const SURE_ODDS: f64 = 12.0;
+const MOST_PLOTS_IN_DOUBT: u32 = 4;
+/// Twice the logarithm of the odds that an aircraft is seen at a turn.
+const COST_OF_A_MISS: f64 = 3.0;
 const MOST_WAIT_S: f64 = 0.2;
 /// Difference of cost under which another plot, or another seed, might as well have been the right one.
 const DISPUTE_COST: f64 = 12.0;
@@ -112,6 +122,8 @@ struct Live {
     /// 0 for a seed.
     number: u32,
     movement: Movement,
+    /// Where it went if it is not where its last plots say.
+    otherwise: Option<Box<Otherwise>>,
     climb: Option<Climb>,
     code: Option<u16>,
     code_heard_s: f64,
@@ -138,6 +150,8 @@ struct Live {
     faith: f32,
     /// See `MOST_STRAIN`.
     strain: f32,
+    /// Those it had since its speed is not known.
+    plots_without_speed: u8,
     former_numbers: Vec<u32>,
     first_plot_s: f64,
     last_plot_s: f64,
@@ -146,6 +160,17 @@ struct Live {
     /// The newest first; to some centimetres.
     history: [[f32; 2]; HISTORY_LENGTH],
     history_length: u8,
+}
+
+/// A track that goes well and whose plot comes from far aside has turned hard, or the plot is not its own. The next ones tell: until then
+/// both are followed, and the likelier is shown.
+#[derive(Clone, Debug)]
+struct Otherwise {
+    movement: Movement,
+    strain: f32,
+    /// Twice the logarithm of the odds of it against the other: under zero, or it would be the one shown.
+    odds: f64,
+    plot_count: u32,
 }
 
 /// What may become a track.
@@ -440,7 +465,7 @@ impl Tracker {
         let gone = self.tracks.remove(silent);
         if let Some(flight) = self.tracks.iter_mut().find(|track| track.number == number) {
             // where it went meanwhile is known by what followed it
-            (flight.movement, flight.is_velocity_known) = (gone.movement.clone(), gone.is_velocity_known);
+            (flight.movement, flight.is_velocity_known, flight.otherwise) = (gone.movement.clone(), gone.is_velocity_known, None);
             flight.follow(plot, true);
             flight.take_over(Live { silences: 0.0, mode_4_silences: 0.0, ..gone });
         }
@@ -551,8 +576,9 @@ impl Tracker {
 
     pub fn drop_lost(&mut self, time_s: f64, models: &[&RadarModel]) {
         let is_ghost = |track: &Live| {
-            // one that goes nobody knows where is of no use once it is missed
-            let is_nowhere = !track.is_velocity_known && track.is_coasting(time_s, models);
+            // one that goes nobody knows where is of no use once it is missed, or when plot after plot does not tell
+            let is_erratic = track.plots_without_speed > MOST_PLOTS_WITHOUT_SPEED;
+            let is_nowhere = !track.is_velocity_known && (is_erratic || track.is_coasting(time_s, models));
             track.code.is_none() && (is_nowhere || track.strain > MOST_STRAIN && self.is_among_silent_ones(track, time_s, models))
         };
         let is_kept: Vec<bool> = self.tracks.iter().map(|track| time_s - track.last_plot_s <= TRACK_LIFE_S && !is_ghost(track)).collect();
@@ -747,6 +773,7 @@ impl Live {
         Live {
             number: 0,
             movement: Movement::new(plot, model),
+            otherwise: None,
             climb: plot.height.map(|height| Climb::new(plot.time_s, height)),
             code: plot.code(),
             code_heard_s: plot.time_s,
@@ -762,6 +789,7 @@ impl Live {
             chance: plot.chance,
             faith: MOST_FAITH as f32,
             strain: 0.0,
+            plots_without_speed: 0,
             former_numbers: Vec::new(),
             first_plot_s: plot.time_s,
             last_plot_s: plot.time_s,
@@ -784,7 +812,14 @@ impl Live {
     fn reach_at(&self, time_s: f64) -> Reach {
         let [east_mps, north_mps] = self.movement.velocity_mps();
         let drift_m = (east_mps.abs() + north_mps.abs()) * (time_s - self.movement.time_s).max(0.0);
-        Reach { middle: self.movement.last_position(), radius_m: self.movement.reach_m(time_s) + drift_m }
+        let radius_m = self.movement.reach_m(time_s) + drift_m;
+        let middle = self.movement.last_position();
+        let other_m = self.otherwise.as_ref().map_or(0.0, |otherwise| {
+            let [east_mps, north_mps] = otherwise.movement.velocity_mps();
+            let drift_m = (east_mps.abs() + north_mps.abs()) * (time_s - otherwise.movement.time_s).max(0.0);
+            distance_m(middle, otherwise.movement.last_position()) + otherwise.movement.reach_m(time_s) + drift_m
+        });
+        Reach { middle, radius_m: radius_m.max(other_m) }
     }
 
     /// Quick to know, and never false for one that is there.
@@ -810,9 +845,20 @@ impl Live {
                 return None;
             }
         }
-        let fit = self.movement.fit(plot)?;
+        let fit = self.fit(plot)?;
         let is_near = fit.squared <= GATE || has_same_code && fit.distance_m < SAME_CODE_M;
         (is_near && !self.is_someone_else(plot, models)).then_some((has_same_code, fit))
+    }
+
+    /// How a plot goes with it, wherever it may be.
+    fn fit(&self, plot: &Plot) -> Option<Fit> {
+        let shown = self.movement.fit(plot);
+        let Some(otherwise) = &self.otherwise else { return shown };
+        let other = otherwise.movement.fit(plot).map(|fit| Fit { cost: fit.cost - otherwise.odds, ..fit });
+        match (shown, other) {
+            (Some(shown), Some(other)) => Some(if other.cost < shown.cost { other } else { shown }),
+            (shown, other) => shown.or(other),
+        }
     }
 
     /// The filters of that radar should take it for the ground: an echo there is more likely to be another's, or nobody's.
@@ -926,6 +972,7 @@ impl Live {
         self.count_silence(plot, model);
         // two plots of nearly the same moment leave the error of the speed as it was
         self.is_velocity_known |= self.movement.speed_error_mps() < VELOCITY_ERROR_MPS;
+        self.plots_without_speed = if self.is_velocity_known { 0 } else { self.plots_without_speed.saturating_add(1) };
         self.last_plot_s = self.last_plot_s.max(plot.time_s);
         self.count_turns(plot, model);
         self.note(Refresh::from(plot));
@@ -935,9 +982,7 @@ impl Live {
     /// Goes where the plot is, if an aircraft can; whatever its way when the plot is surely its own.
     fn follow(&mut self, plot: &Plot, is_sure: bool) -> bool {
         let (before_mps, elapsed_s) = (self.movement.velocity_mps(), plot.time_s - self.movement.time_s);
-        let strain = self.movement.fit(plot).filter(|_| self.is_velocity_known).map(|fit| fit.strain.min(MOST_STRAIN_OF_A_PLOT) as f32);
-        if self.movement.update(plot) {
-            self.strain += LAST_STRAIN_WEIGHT * (strain.unwrap_or(self.strain) - self.strain);
+        if self.update(plot) {
             // radars that look at nearly the same moment tell nothing of a turn
             if self.is_velocity_known && elapsed_s > 1.0 {
                 self.load_g = (distance_m(before_mps, self.movement.velocity_mps()) / elapsed_s / 9.81) as f32;
@@ -948,8 +993,54 @@ impl Live {
             return false;
         }
         self.movement.restart(plot);
+        self.otherwise = None;
         self.strain = 0.0;
         self.is_velocity_known = false;
+        true
+    }
+
+    /// False when neither way that it may have gone leads there.
+    fn update(&mut self, plot: &Plot) -> bool {
+        // no plot of its own, at that turn
+        let missed_cost = alone_cost(plot) + COST_OF_A_MISS;
+        let cost_of = |fit: &Option<Fit>| fit.as_ref().map_or(missed_cost, |fit| fit.cost.min(missed_cost));
+        let fit = self.movement.fit(plot);
+        let cost = cost_of(&fit);
+        let strain_of = |fit: &Fit| fit.strain.min(MOST_STRAIN_OF_A_PLOT) as f32;
+        let strained = |strain: f32, fit: &Option<Fit>| strain + LAST_STRAIN_WEIGHT * (fit.as_ref().map_or(strain, strain_of) - strain);
+        let Some(mut otherwise) = self.otherwise.take() else {
+            let before = self.movement.clone();
+            if !self.movement.update(plot) {
+                return false;
+            }
+            if self.is_velocity_known {
+                let is_surprising = fit.as_ref().is_some_and(|fit| fit.strain > FAR_ASIDE);
+                if is_surprising && self.code.is_none() && plot.code().is_none() {
+                    let odds = (cost - missed_cost).clamp(-MOST_ODDS_OF_A_TURN, 0.0);
+                    self.otherwise = Some(Box::new(Otherwise { movement: before, strain: self.strain, odds, plot_count: 0 }));
+                }
+                self.strain = strained(self.strain, &fit);
+            }
+            return true;
+        };
+        let other_fit = otherwise.movement.fit(plot);
+        otherwise.odds += cost - cost_of(&other_fit);
+        otherwise.plot_count += 1;
+        let is_followed = [cost, cost_of(&other_fit)].map(|cost| cost < missed_cost);
+        let has_moved = is_followed[0] && self.movement.update(plot);
+        let has_other_moved = is_followed[1] && otherwise.movement.update(plot);
+        if !has_moved && !has_other_moved {
+            self.otherwise = Some(otherwise);
+            return false;
+        }
+        (self.strain, otherwise.strain) = (strained(self.strain, &fit), strained(otherwise.strain, &other_fit));
+        if otherwise.odds > 0.0 {
+            std::mem::swap(&mut self.movement, &mut otherwise.movement);
+            std::mem::swap(&mut self.strain, &mut otherwise.strain);
+            otherwise.odds = -otherwise.odds;
+        }
+        let is_doubtful = otherwise.odds > -SURE_ODDS && otherwise.plot_count < MOST_PLOTS_IN_DOUBT;
+        self.otherwise = Some(otherwise).filter(|_| is_doubtful);
         true
     }
 
@@ -1037,6 +1128,7 @@ impl Live {
         self.climb = self.climb.or(younger.climb);
         if younger.last_plot_s > self.last_plot_s {
             (self.last_plot_s, self.movement, self.chance) = (younger.last_plot_s, younger.movement, younger.chance);
+            self.otherwise = younger.otherwise;
         }
         younger.refreshes.into_iter().for_each(|refresh| self.note(refresh));
     }
@@ -1255,8 +1347,10 @@ mod tests {
             let place = |time_s: f64, rank: f64| [0.0, 40_000.0 + 230.0 * time_s - rank * spacing_m];
             let tracker = one_for_each_turn(6, |time_s| (0..4).map(|rank| plot(time_s, 0, place(time_s, rank as f64), None)).collect());
             assert_eq!(tracker.tracks.len(), 4, "{spacing_m} m apart");
-            for (rank, track) in tracker.tracks.iter().enumerate() {
-                assert!(distance_m(track.position_at(24.0), place(24.0, rank as f64)) < 50.0, "{spacing_m} m apart, number {rank}");
+            for rank in 0..4 {
+                // those that others are beside get their number later
+                let is_there = |track: &&Live| distance_m(track.position_at(24.0), place(24.0, rank as f64)) < 50.0;
+                let track = tracker.tracks.iter().find(is_there).unwrap_or_else(|| panic!("{spacing_m} m apart, number {rank}"));
                 assert!((track.movement.velocity_mps()[1] - 230.0).abs() < 10.0, "{:?}", track.movement.velocity_mps());
             }
         }
@@ -1460,6 +1554,23 @@ mod tests {
         let last_s = other.refresh_by(0).unwrap().time_s;
         assert!(one.refresh(&plot(last_s + 0.1, 0, place(one.last_plot_s), None), models[0], false));
         assert!(!one.is_twin_of(&other, 54.0, &models));
+    }
+
+    #[test]
+    fn one_plot_far_aside_does_not_lead_a_track_away() {
+        let place = |time_s: f64| [30_000.0, 40_000.0 - 185.0 * time_s];
+        // at the eleventh turn something else comes back from behind it, and nothing from the aircraft
+        let is_false = |time_s: f64| (time_s / 4.8).round() as u32 == 10;
+        for gap_m in [800.0, 1200.0, 1600.0] {
+            let found = |time_s: f64| if is_false(time_s) { [place(time_s)[0] - 300.0, place(time_s)[1] + gap_m] } else { place(time_s) };
+            for count in 12..16 {
+                let tracker = one_for_each_turn(count, |time_s| vec![Plot { false_per_m2: 3e-8, ..plot(time_s, 0, found(time_s), None) }]);
+                let time_s = (count - 1) as f64 * 4.8;
+                assert_eq!(numbers_and_codes(&tracker), [(4001, None)], "{gap_m} m, {count} turns");
+                let away_m = distance_m(tracker.tracks[0].position_at(time_s), place(time_s));
+                assert!(away_m < 200.0, "{gap_m} m, {count} turns: {away_m:.0} m");
+            }
+        }
     }
 
     #[test]
