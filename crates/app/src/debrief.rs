@@ -309,9 +309,10 @@ fn why(app: &mut App, ui: &mut Ui) {
             // its strength is not what fails
             _ if matches!(reason, Reason::TooSlow { is_hovering: true, .. }) => Cell::weak(tr!("does not move")),
             _ if matches!(reason, Reason::TooSlow { .. }) => Cell::weak(tr!("too slow")),
-            Some(missing_db) => Cell::new(tr!("{strength} dB", strength = missing_db.round())),
+            // it lacks nothing: something else hides it, and "0 dB" would say the contrary
+            Some(missing_db) if missing_db >= 0.5 => Cell::new(tr!("{strength} dB", strength = missing_db.round())),
             // out of its volume, or not worked out yet
-            None => Cell::new(""),
+            _ => Cell::new(""),
         };
         vec![Cell::new(radar), if is_dead { Cell::colored(cause, theme::ERROR) } else { Cell::new(cause) }, missing]
     };

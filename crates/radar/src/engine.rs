@@ -197,6 +197,11 @@ impl Met {
         self.volume.is_err()
     }
 
+    /// On its wheels or among the houses: left to surface radars.
+    pub fn is_rolling(&self) -> bool {
+        self.is_rolling
+    }
+
     /// Of being seen in one turn, whatever it does from turn to turn.
     pub fn chance(&self, machine: &Machine, radar: &wave::Radar) -> f64 {
         if self.volume.is_err() || self.is_rolling || self.is_still(machine) || self.is_rejected(radar) {

@@ -134,4 +134,5 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("What this aircraft sends back, seen from this side", "Ce que cet avion renvoie, vu de ce côté"),
     ("What is lost in the radar itself, and its gain turned down close to it", "Ce qui se perd dans le radar lui-même, et son gain réduit près de lui"),
     ("The radar takes away what does not move: an aircraft that is slow, or flies across the beam, goes with it", "Le radar retire ce qui ne bouge pas : un avion lent, ou qui vole en travers du faisceau, part avec"),
+    ("on the ground, among the houses", "au sol, parmi les maisons"),
 ];

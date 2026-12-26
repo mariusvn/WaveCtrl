@@ -435,6 +435,7 @@ pub fn pass_text(session: &crate::session::Session, pass: &Pass) -> String {
         None | Some(Miss::Weak) => return text,
         Some(Miss::Still) => tr!("taken away with what does not move"),
         Some(Miss::Outside) => tr!("where the radar does not look"),
+        Some(Miss::Rolling) => tr!("on the ground, among the houses"),
         Some(Miss::NoCrossing) => tr!("lost among its neighbours or the noise"),
     };
     format!("{text}\n{why}")

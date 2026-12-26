@@ -197,6 +197,8 @@ pub enum Miss {
     Still,
     /// Out of the volume that the radar watches.
     Outside,
+    /// On its wheels or among the houses: only surface radars look there.
+    Rolling,
     /// Strong enough, and yet no plot came out of it.
     NoCrossing,
 }

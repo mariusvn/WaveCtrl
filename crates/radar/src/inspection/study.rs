@@ -43,6 +43,8 @@ fn as_pass(passage: &Passage, passing: &Passing) -> Pass {
         None
     } else if met.is_outside() {
         Some(Miss::Outside)
+    } else if met.is_rolling() {
+        Some(Miss::Rolling)
     } else if is_still {
         Some(Miss::Still)
     } else if strength_db < needed_db {
