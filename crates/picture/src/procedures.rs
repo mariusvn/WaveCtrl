@@ -3,7 +3,7 @@
 
 use crate::chart::{Chart, Point};
 use crate::geometry::{METRES_PER_NM, distance_m, offset};
-use crate::{BreakSide, Flat};
+use crate::{Area, BreakSide, Flat, Position};
 use serde::Deserialize;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -18,6 +18,10 @@ pub struct Procedures {
     pub routes: Vec<Vec<String>>,
     pub circuits: Vec<Circuit>,
     pub channels: Vec<Channel>,
+    /// Those who work together, instead of the program's own list; empty: that one.
+    pub positions: Vec<Position>,
+    /// Same, for the areas that they hold.
+    pub areas: Vec<Area>,
 }
 
 /// A place that radials are counted from.

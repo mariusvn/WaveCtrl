@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/feed", "crates/picture", "crates/radar", "crates/scope", "crates/plugin", "crates/srs", "crates/wavectrl-plugin", "crates/world"]
+members = ["crates/app", "crates/feed", "crates/picture", "crates/radar", "crates/scope", "crates/plugin", "crates/srs", "crates/together", "crates/wavectrl-plugin", "crates/world"]
 # each builds alone, for WebAssembly
 exclude = ["plugins", "crates/plugin/tests/intruder", "crates/plugin/tests/unruly"]
 

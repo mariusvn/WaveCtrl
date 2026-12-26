@@ -65,7 +65,8 @@ pub fn find(contacts: &[Contact], airfields: &[Airfield], minima: Minima) -> Vec
     let mut conflicts = Vec::new();
     for (i, (one, one_landing)) in watched.iter().enumerate() {
         for (other, other_landing) in &watched[i + 1..] {
-            if is_ours(one) || is_ours(other) {
+            // cleared on the same range, they separate themselves
+            if (is_ours(one) || is_ours(other)) && !one.work.handover.shares_area_with(&other.work.handover) {
                 let is_same_pattern = one_landing.zip(*other_landing).is_some_and(|(a, b)| a.airfield == b.airfield && (a.is_in_pattern || b.is_in_pattern));
                 // the aircraft of one flight break a few seconds apart: they see one another
                 let is_led_by = |leader: &Contact, landing: &Option<Landing>, echo: &Contact| landing.is_some_and(|landing| landing.is_in_pattern && is_companion(&airfields[landing.airfield], leader, echo));

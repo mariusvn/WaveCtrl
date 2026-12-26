@@ -108,7 +108,7 @@ fn color_of(text: &str) -> Option<[u8; 3]> {
 
 /// Where a name fits best at half the height of an area: the middle of its widest part there, holes left out, and
 /// how wide that is in metres.
-fn middle_of(rings: &[Vec<Flat>]) -> Option<(Flat, f64)> {
+pub(crate) fn middle_of(rings: &[Vec<Flat>]) -> Option<(Flat, f64)> {
     let heights = rings.first()?.iter().map(|place| place[1]);
     let (lowest, highest) = heights.fold((f64::MAX, f64::MIN), |(low, high), height| (low.min(height), high.max(height)));
     // beside the exact half, where corners of rectangles are often

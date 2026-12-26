@@ -1,0 +1,16 @@
+[package]
+name = "together"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+picture = { path = "../picture" }
+# asks the router for a port (UPnP), the public address with it
+igd-next = "0.18"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+ron = "0.12"

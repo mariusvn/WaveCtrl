@@ -172,6 +172,11 @@ impl Chart {
         let latitude = self.origin_latitude + position[1] / METRES_PER_NM / 60.0;
         [latitude, self.origin_longitude + position[0] / METRES_PER_NM / (60.0 * self.origin_latitude.to_radians().cos())]
     }
+
+    /// Where the recording has a place of the Earth.
+    pub fn place_of(&self, [longitude, latitude]: [f64; 2]) -> Flat {
+        self.placement.on_map(self.on_chart(latitude, longitude))
+    }
 }
 
 /// A stronger wind across a runway makes pilots ask for another one.

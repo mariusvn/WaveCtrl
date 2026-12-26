@@ -1,6 +1,6 @@
 # Several controllers on one map
 
-**Status: proposal, waiting for the owner's validation. Nothing of it is built.** Researched on 2026-12-26. Covers J1 to J8, K4, K7, G9, H4, B10 and E11
+**Status: being built**, block by block (section 7). Researched on 2026-12-26. Covers J1 to J8, K4, K7, G9, H4, B10 and E11
 of `FEATURES.fr.md`.
 
 Goal: a tower, an approach, a centre and a range control of the same group work the same sky, each at home, as if in the same room.
@@ -11,10 +11,10 @@ Easy: from the invitation to the first aircraft in under a minute, without readi
 |---|---|---|
 | Mod in DCS | **None** | TRACS and sneaker share one Tacview link between many controllers without one |
 | Truth | One **host** reads Tacview, runs the radars once for each side, sends each side its own picture | Rule 1, and one number for each track: today two windows may call the same aircraft P4041 and P4038 |
-| Who hosts | **Any window** (one click), or `wavectrl-server`, the same without a window, beside DCS or on any computer | The first is easy, the second is always on and is the one for a server where both sides are played |
+| Who hosts | **Any window** (one click), or `wavectrl --serve`, the same without a window, beside DCS or on any computer | The first is easy, the second is always on and is the one for a server where both sides are played |
 | Joining | **A short code** to paste or read aloud, `WC-7K3F-9QXM-…`, 24 characters: where the host is, and which side. Address and password also work | The owner's idea; nothing to explain on Discord |
 | Port of the router | **Opened by the program itself, with UPnP**, and closed at the end | The owner's idea: nobody has to look into their router |
-| Network | QUIC (`quinn`): one UDP port, encrypted, survives a change of network, carries voice beside the rest | K7; a lost packet of voice never delays an order |
+| Network | One TCP port, with frames of `postcard`; voice goes through it too | The simplest that works, without an asynchronous runtime. No encryption: the owner wants no heavy safety |
 | What holds a flight | **The position, never the person** | A drop, a change of person, or two positions held by one are then the same simple thing |
 | Pilots' radio | SRS, as today | |
 | Between controllers | **Our own voice line and text**, in the same link | SRS voices are not encrypted, and by default the other side may listen |
@@ -95,7 +95,7 @@ From the public manual of the range (AFMAN 13-212 vol. 1, NTTR addendum A, 24 Ju
 ## 4. Communications
 | Means | How |
 |---|---|
-| **Direct line** | Hold a controller's row, or its key: they hear at once, after a short tone. *Call* rings and opens a line both ways, with one or several. *All* speaks to the side |
+| **Direct line** | Hold a controller's microphone: they hear at once. Hold **T** to answer who just spoke, else to speak to everybody. No ringing, nothing to pick up |
 | | It calls the **position**: whoever holds or covers it answers. A second push-to-talk key, own volume, and pilots in one ear, controllers in the other if wanted |
 | | Priority for *urgent*; a pilot who speaks lowers the line, never the reverse |
 | **Text** | The side, one position, or **about a flight**: a click on the message selects it. Ready-made sentences, one line to answer, never a window in front of the traffic |
@@ -123,7 +123,7 @@ The two sides are kept apart: other picture, other list, other voices.
 ```mermaid
 flowchart LR
   T[Tacview] --> H
-  subgraph H[Host: a window or wavectrl-server]
+  subgraph H[Host: a window, or --serve]
     F[feed + radar] --> B[Room blue]
     F --> R[Room red]
   end
@@ -134,20 +134,22 @@ flowchart LR
 
 | Crate | Role | May depend on |
 |---|---|---|
-| `room` | The rules, without network nor clock: positions, holders, offers, asks, text, board, areas. An event goes in, a state comes out | `picture` |
-| `link` | Messages, their format (`postcard`), the QUIC client and server, voices | `picture`, `room` |
-| `host` | Joins `feed`, `radar`, `room`, `link`; library for the window, and the program `wavectrl-server` | all but `app` and `scope` |
+| `picture` | `handover`: who holds a flight, offers, point outs, requests, check-in; `positions`: the posts and the areas | nothing of ours |
+| `together` | `room` and `rules`, without network nor clock: what changes, and whether one may. `host`, `guest`, `router`, `code` | `picture`, never `world` |
+| `app` | The host's pictures, the dialogs and the panels; without a window, the same program with `--serve` | all |
+
+The window of the host is a guest of its own session, through this computer: there is one way for everything, and it is the one that is tested.
 
 - `Board` stays as it is: the sum of the orders. Each gets an author, a position and a number given by the host. Old files are read.
 - A `Player` that follows a session hands over the same `Moment` as today: the scope, the labels, the alerts and the plugins do not change.
-- The dependency test also covers `room` and `link`: neither knows `world`.
-- A picture goes out each second, only what changed. Target: under 40 kB/s for each controller with 100 aircraft, an order seen by all within 100 ms plus the network.
-- Tacview's password stays with the host. Going back in time replays what this window has received.
+- The dependency test also covers `together`: it does not know `world`.
+- A picture goes out each second. Target: under 40 kB/s for each controller with 100 aircraft, an order seen by all within 100 ms plus the network.
+- Tacview's password stays with the host. In a shared session one is always in the present.
 - Debrief of a shared session opens when the mission is over, not when one leaves (answers question 24 of the journal).
 - Plugins stay on each one's computer and obey the same rules of holding as their user.
 
-**Hosting from home.** *Open* asks the router by UPnP (`igd-next`, MIT) for a UDP port and for the public address, so no outside service is needed. The port is lent for an
-hour and renewed: a crash leaves nothing open. The dialog says what happened, in words: "Port 5200 is open", or why not.
+**Hosting from home.** *Open* asks the router by UPnP (`igd-next`, MIT) for a TCP port and for the public address, so no outside service is needed. The port is lent for an
+hour and renewed: a crash leaves nothing open. The dialog says what happened, in words: "Port 10320 is open", or why not.
 
 **The code** is 15 bytes: version, public address and port, address on the local network, a small number drawn for each side at each session, check. They are
 scrambled with a fixed key and written in 24 letters and digits, without those that look alike (0 and O, 1 and I). No heavier safety, as decided by the owner: controllers in DCS
@@ -156,13 +158,12 @@ are friends.
 - Blue and red have different codes, so that nobody lands on the other side by mistake or out of curiosity (rule 1).
 - The check tells a mistyped code at once, before any connection. A code holds for one session.
 - The local address is there for two people in the same house, since many routers do not lead back inside. The window tries both and keeps the first that answers.
-- With IPv6 alone the code is longer: about 40 characters.
 
 | When UPnP cannot do it | What the dialog offers |
 |---|---|
 | Turned off in the router | How to turn it on, or which port to open by hand |
-| Several homes behind one address (4G, 5G, some fibre), or two routers in a row: seen when the router's own address is not a public one | IPv6 if both have it, a private network such as Tailscale, or another host |
-| Nothing works | `wavectrl-server` on the computer of the DCS server, whose code is the same for everybody |
+| Several homes behind one address (4G, 5G, some fibre), or two routers in a row: seen when the router's own address is not a public one | A private network such as Tailscale, or another host |
+| Nothing works | `wavectrl --serve` on the computer of the DCS server, whose code is the same for everybody |
 
 ## 7. Order of work
 | Id | Block | Done when |
