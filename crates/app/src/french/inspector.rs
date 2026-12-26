@@ -70,7 +70,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Wave", "Onde"),
     ("Power", "Puissance"),
     ("Pulses", "Impulsions"),
-    ("{rate} a second", "{rate} par seconde"),
+    ("{rate} /s", "{rate} /s"),
     ("Beam", "Faisceau"),
     ("{width}° wide, {height}° high", "{width}° large, {height}° haut"),
     ("Known to see", "Voit"),
