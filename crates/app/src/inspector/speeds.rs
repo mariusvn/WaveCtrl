@@ -169,7 +169,9 @@ pub fn show(app: &mut App, ui: &mut Ui, body: Rect) {
     // on the side of the ground where there is nothing
     let (align, shift) = if shown >= 0.5 { (Align2::LEFT_BOTTOM, 10.0) } else { (Align2::RIGHT_BOTTOM, -10.0) };
     let width = ui.painter().layout_no_wrap(says.clone(), egui::FontId::proportional(12.0), caution).size().x;
-    let x = (peak.x + shift).clamp(body.left() + 6.0 + if shown >= 0.5 { 0.0 } else { width }, body.right() - 6.0 - if shown >= 0.5 { width } else { 0.0 });
+    let (on_left, on_right) = if shown >= 0.5 { (0.0, width) } else { (width, 0.0) };
+    // in a narrow chart the words may not fit: their beginning is what stays
+    let x = (peak.x + shift).min(body.right() - 6.0 - on_right).max(body.left() + 6.0 + on_left);
     charts::text(ui, pos2(x, peak.y - 5.0), align, &says, 12.0, caution);
     let apart = tr!("For this radar, speeds {step} kt apart are the same: a fast aircraft is read among the slow ones", step = (2.0 * fastest_kt).round());
     ui.interact(plot, ui.id().with("speeds"), Sense::hover()).on_hover_text(apart);
