@@ -227,10 +227,30 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if radars(app).is_empty() {
         return charts::message(ui, rect, tr!("No radar on your side"));
     }
-    if working_radar(app).is_none() {
-        return charts::message(ui, rect, tr!("This radar is lost: choose another one on the right"));
+    match radars(app).get(app.inspector.radar).map(|radar| (radar.state, radar.position)) {
+        Some((RadarState::Working, _)) => lay_out(app, ui, rect),
+        Some((RadarState::Lost { since_s }, position)) => lost(app, ui, rect, since_s, position),
+        None => charts::message(ui, rect, tr!("This radar is lost")),
     }
-    lay_out(app, ui, rect);
+}
+
+/// Since when, and the way to the nearest radar that works.
+fn lost(app: &mut App, ui: &mut Ui, rect: Rect, since_s: f64, position: Flat) {
+    let time = app.session.as_ref().map(|session| session.clock(since_s)).unwrap_or_default();
+    charts::message(ui, rect, &tr!("This radar was lost at {time}: choose another one on the right", time = time));
+    let Some(nearest) = nearest_working(radars(app), position) else { return };
+    let text = tr!("Inspect {radar}, the nearest that works", radar = radars(app)[nearest].name);
+    let under = Rect::from_center_size(rect.center() + Vec2::new(0.0, 32.0), Vec2::new(rect.width() - 40.0, 22.0));
+    let mut under_ui = ui.new_child(egui::UiBuilder::new().max_rect(under).id_salt("nearest-radar").layout(egui::Layout::top_down(egui::Align::Center)));
+    if draw::button(&mut under_ui, &text, draw::ButtonKind::Plain, under.width()).clicked() {
+        app.inspector.radar = nearest;
+        ui.ctx().request_repaint();
+    }
+}
+
+fn nearest_working(radars: &[RadarStatus], from: Flat) -> Option<usize> {
+    let from_there_m = |index: &usize| distance_m(radars[*index].position, from);
+    (0..radars.len()).filter(|&index| radars[index].state == RadarState::Working).min_by(|a, b| from_there_m(a).total_cmp(&from_there_m(b)))
 }
 
 /// Speeds are read around one aircraft: without its echo there is nothing to draw, and the signal takes the room.
@@ -315,5 +335,19 @@ fn section(app: &mut App, ui: &mut Ui, rect: Rect, chart: Chart) {
         Chart::Around => around::show(app, &mut body_ui, body),
         Chart::Speeds => speeds::show(app, &mut body_ui, body),
         Chart::Signal => signal::show(app, &mut body_ui, body),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lost_radar_leads_to_the_nearest_that_works() {
+        let radar = |east_m: f64, state: RadarState| RadarStatus { position: [east_m, 0.0], state, ..RadarStatus::default() };
+        let lost = RadarState::Lost { since_s: 1.0 };
+        let radars = [radar(0.0, lost), radar(500.0, lost), radar(9000.0, RadarState::Working), radar(-2000.0, RadarState::Working)];
+        assert_eq!(nearest_working(&radars, [0.0, 0.0]), Some(3));
+        assert_eq!(nearest_working(&radars[..2], [0.0, 0.0]), None);
     }
 }

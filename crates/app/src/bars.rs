@@ -546,4 +546,9 @@ mod tests {
         assert_eq!(coordinates_text([42.0 + 31.4 / 60.0, 41.0 + 44.9 / 60.0]), "N42 31.4 E041 44.9");
         assert_eq!(coordinates_text([-(1.0 + 59.97 / 60.0), -0.5]), "S02 00.0 W000 30.0");
     }
+
+    #[test]
+    fn the_line_of_the_time_gives_way_only_to_the_first_cells() {
+        assert_eq!([700.0, 400.0].map(playback_width), [playback::LEAST_WIDTH_WITH_LINE, playback::LEAST_WIDTH]);
+    }
 }
