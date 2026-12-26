@@ -27,6 +27,9 @@ const SAME_AIRCRAFT_M: f64 = 1500.0;
 /// A track is not always where its aircraft is: in a turn, or behind a ridge.
 const TRACKED_WITHIN_M: f64 = 4000.0;
 
+/// What draws knows nothing of radars: the two crates say the same number each on its side.
+const _: () = assert!(scope::FOUND_FROM == inspection::FOUND_FROM);
+
 /// The raw video of one turn and of the one before, ready to be drawn.
 pub struct VideoPicture {
     pub video: Video,

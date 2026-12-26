@@ -131,8 +131,6 @@ fn the_picture_of_a_turn_shows_what_became_plots() {
         let (now, before) = (of_turn(turn), of_turn(turn - 1));
         let video = video(&post, radar, from_s, &now, &before);
         assert_eq!((video.raw.now.len(), video.filtered.now.len()), (video.cells * video.bearings, video.cells * video.bearings));
-        let [low_db, high_db] = video.filtered.scale_db;
-        let threshold_db = machine(post.model.radar).receiver.video_threshold_db();
         // the strongest of the cells around a place
         let brightest = |plot: &Plot| {
             let bearing = bearing_deg([0.0, 0.0], plot.outwards) / 360.0 * video.bearings as f64;
@@ -140,16 +138,15 @@ fn the_picture_of_a_turn_shows_what_became_plots() {
             let half_beam = (post.model.radar.beam_width_deg / 360.0 * video.bearings as f64 / 2.0).ceil() as i64;
             let around = (-half_beam..=half_beam).flat_map(|aside| (-2..=2).map(move |along| (bearing as i64 + aside, cell as i64 + along)));
             let byte = |(bearing, cell): (i64, i64)| video.filtered.now[bearing.rem_euclid(video.bearings as i64) as usize * video.cells + cell.clamp(0, video.cells as i64 - 1) as usize];
-            low_db + f32::from(around.map(byte).max().unwrap()) / 255.0 * (high_db - low_db)
+            around.map(byte).max().unwrap()
         };
         let of_turn = |plot: &&Plot| plot.radar == post.number && plot.has_echo && (from_s..to_s).contains(&plot.time_s);
         let plots: Vec<&Plot> = told.plots.iter().filter(of_turn).collect();
-        let shown = plots.iter().filter(|plot| brightest(plot) > threshold_db - 1.0).count();
+        let shown = plots.iter().filter(|plot| brightest(plot) >= FOUND_FROM).count();
         assert!(shown + plots.len() / 20 >= plots.len(), "{}: {shown} of {}", post.model.shown_as(), plots.len());
         assert!(plots.len() > 2, "{}", post.model.shown_as());
-        // over the threshold in few other places: the ground is mostly taken away
-        let byte = ((threshold_db - low_db) / (high_db - low_db) * 255.0) as u8;
-        let share = video.filtered.now.iter().filter(|value| **value > byte + 8).count() as f64 / video.filtered.now.len() as f64;
+        // what is found is found in both pictures, and in few other places: the ground is mostly taken away
+        let share = video.filtered.now.iter().filter(|value| **value >= FOUND_FROM).count() as f64 / video.filtered.now.len() as f64;
         assert!(share < 0.02, "{}: {share}", post.model.shown_as());
     }
 }

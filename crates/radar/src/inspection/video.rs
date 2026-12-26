@@ -1,7 +1,7 @@
 //! What a radar receives while it turns: the same pulses, over the same ground and with the same noise as those from which plots are made.
 
 use super::site::{Passage, Post};
-use super::{Beam, SignalLine, TwoTurns, Video};
+use super::{Beam, FOUND_FROM, SignalLine, TwoTurns, Video};
 use crate::detection::Antenna;
 use crate::engine::{machine, with_returns};
 use crate::stand::{Stand, in_parallel};
@@ -18,9 +18,14 @@ const MOST_CELLS: usize = 1500;
 const MOST_BEARINGS: usize = 1024;
 /// A wide beam is drawn on more bearings than it has lines, or its echoes would be blocks.
 const LEAST_BEARINGS: usize = 720;
-/// The ground goes beyond, as in a receiver that limits: an aircraft would be faint otherwise.
+/// Of what the radar did not find, up to `HIGHEST_OF_THE_REST`: raw, over the noise.
 const RAW_SCALE_DB: [f32; 2] = [0.0, 56.0];
-const FILTERED_SCALE_DB: [f32; 2] = [8.0, 24.0];
+const HIGHEST_OF_THE_REST: u8 = 200;
+/// Once filtered, the noise is all but black: only what almost passed the threshold is there, from so far under it.
+const ALMOST_DB: f32 = 3.0;
+const HIGHEST_OF_ALMOST: u8 = 40;
+/// What passes the threshold by so much is as bright as can be.
+const PLAIN_DB: f32 = 12.0;
 /// Lines that one thread works out at a time.
 const LINES_AT_ONCE: usize = 24;
 const THREADS: usize = 4;
@@ -120,6 +125,12 @@ pub fn turn_of_video(terrain: &Terrain, post: &Post, turn: i64, passages: &[Pass
     let fill = |bearing_deg: f64, first_cell: i64, land: &mut [f32], sea: &mut [f32]| ground.fill(bearing_deg, first_cell, land, sea);
     let has_ground = !terrain.is_flat();
 
+    let threshold_db = receiver.video_threshold_db();
+    let threshold = from_db(threshold_db.into()) as f32;
+    let raw_scale = Scale::new(RAW_SCALE_DB, [0, HIGHEST_OF_THE_REST]);
+    let almost_scale = Scale::new([threshold_db - ALMOST_DB, threshold_db], [0, HIGHEST_OF_ALMOST]);
+    let found_scale = Scale::new([threshold_db, threshold_db + PLAIN_DB], [FOUND_FROM, u8::MAX]);
+
     let turn_of_line = |line: usize| post.beams.turn_at_bearing(turn, receiver.line_bearing_deg(line));
     let looks_there = |line: usize| post.beams.covers(receiver.line_bearing_deg(line), post.antenna.facing_deg);
     let bytes = with_echoes(post, terrain, turn, passages, |returns| {
@@ -136,13 +147,16 @@ pub fn turn_of_video(terrain: &Terrain, post: &Post, turn: i64, passages: &[Pass
                 let first = (part.start - of_batch.start) * kept_cells;
                 with_memory(|workspace, video| {
                     receiver.video(post.stand.key, of_radar, part.clone(), cells, returns, has_ground.then_some(&fill), workspace, video);
-                    for (bytes, (strengths, scale_db)) in bytes.iter_mut().zip([(&video.raw, RAW_SCALE_DB), (&video.filtered, FILTERED_SCALE_DB)]) {
-                        let scale = Scale::new(scale_db);
-                        for (line, strengths) in strengths.chunks_exact(cells).enumerate().filter(|(line, _)| looks_there(part.start + line)) {
-                            let row = &mut bytes[first + line * kept_cells..][..kept_cells];
-                            for (byte, together) in row.iter_mut().zip(strengths.chunks(cells_together)) {
-                                *byte = scale.byte(together.iter().copied().fold(0.0, f32::max));
-                            }
+                    let [raw_bytes, filtered_bytes] = &mut bytes;
+                    for line in (0..part.len()).filter(|line| looks_there(part.start + line)) {
+                        let of_line = |strengths: &[f32], kept: usize| strengths[line * cells..(line + 1) * cells][kept * cells_together..((kept + 1) * cells_together).min(cells)].iter().copied().fold(0.0, f32::max);
+                        for kept in 0..kept_cells {
+                            let (raw, filtered) = (of_line(&video.raw, kept), of_line(&video.filtered, kept));
+                            // the radar found something there: that is what one looks for, even over a stronger ground
+                            let found = (filtered >= threshold).then(|| found_scale.byte(filtered));
+                            let place = first + line * kept_cells + kept;
+                            raw_bytes[place] = found.unwrap_or_else(|| raw_scale.byte(raw));
+                            filtered_bytes[place] = found.unwrap_or_else(|| almost_scale.byte(filtered));
                         }
                     }
                 });
@@ -169,18 +183,27 @@ fn with_memory<T>(work: impl FnOnce(&mut Workspace, &mut receiver::Video) -> T) 
 struct Scale {
     low_db: f32,
     by_db: f32,
+    bytes: [f32; 2],
 }
 
 impl Scale {
-    fn new([low_db, high_db]: [f32; 2]) -> Scale {
-        Scale { low_db, by_db: 255.0 / (high_db - low_db) }
+    fn new([low_db, high_db]: [f32; 2], bytes: [u8; 2]) -> Scale {
+        let bytes = bytes.map(f32::from);
+        Scale { low_db, by_db: (bytes[1] - bytes[0]) / (high_db - low_db), bytes }
     }
 
     fn byte(&self, strength: f32) -> u8 {
         let decibels = wave::chance::ln_f32(strength.max(1e-6)) * (10.0 / std::f32::consts::LN_10);
-        // a cast stops at both ends
-        ((decibels - self.low_db) * self.by_db) as u8
+        (self.bytes[0] + (decibels - self.low_db) * self.by_db).clamp(self.bytes[0], self.bytes[1]) as u8
     }
+}
+
+/// Between two lines. What was found on one of them only stays what it is: half of it would be neither.
+fn between(before: u8, after: u8, part: u32) -> u8 {
+    if (before >= FOUND_FROM) != (after >= FOUND_FROM) {
+        return if part < 128 { before } else { after };
+    }
+    ((u32::from(before) * (256 - part) + u32::from(after) * part) >> 8) as u8
 }
 
 /// The lines of a radar do not follow one another evenly, and there may be fewer or more of them than bearings to draw. Each bearing takes
@@ -203,7 +226,7 @@ fn on_even_bearings(bytes: &[u8], cells: usize, lines_deg: &[f64], bearings: usi
         let before = (after + lines - 1) % lines;
         let gap_deg = (lines_deg[after % lines] - lines_deg[before]).rem_euclid(360.0).max(1e-9);
         let part = ((middle_deg - lines_deg[before]).rem_euclid(360.0) / gap_deg * 256.0) as u32;
-        even.extend(line(before).iter().zip(line(after)).map(|(&before, &after)| ((u32::from(before) * (256 - part) + u32::from(after) * part) >> 8) as u8));
+        even.extend(line(before).iter().zip(line(after)).map(|(&before, &after)| between(before, after, part)));
     }
     even
 }
@@ -218,8 +241,8 @@ pub fn video(post: &Post, radar: usize, north_s: f64, now: &TurnOfVideo, before:
         bearings: now.bearings,
         north_s,
         turn_s: post.model.turn_s,
-        raw: TwoTurns { now: now.raw.clone(), before: before.raw.clone(), scale_db: RAW_SCALE_DB },
-        filtered: TwoTurns { now: now.filtered.clone(), before: before.filtered.clone(), scale_db: FILTERED_SCALE_DB },
+        raw: TwoTurns { now: now.raw.clone(), before: before.raw.clone() },
+        filtered: TwoTurns { now: now.filtered.clone(), before: before.filtered.clone() },
     }
 }
 
