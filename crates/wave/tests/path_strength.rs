@@ -43,7 +43,8 @@ fn a_climb_has_no_step() {
             // under -25 dB, that is -50 for an echo, no radar of ours looks
             stepped.extend(found.into_iter().find(|(_, a, b)| a.strength_db.max(b.strength_db) > -25.0).map(|jump| (index, jump)));
         }
-        // over broken ground two neighbours of one top, or two bumps of the same length, can still change places: 3 dB at most, one climb in 50
+        // Over broken ground, two neighbours of one top or two bumps of the same length still change places at once: 2 to 12 dB, all under
+        // -13 dB, in one climb of 75.
         assert!(stepped.len() <= 3, "{length_m} m: {stepped:#?}");
     }
 }
