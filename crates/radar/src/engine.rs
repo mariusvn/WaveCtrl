@@ -19,6 +19,9 @@ use wave::receiver::{self, Evidence, GroundLevel, Receiver, Return, Workspace};
 use wave::{from_db, to_db};
 use world::{Flat, Terrain};
 
+/// Slower and lower than both, an aircraft rolls on its wheels, or flies between the houses. Our ground is not exactly that of the simulator.
+const ROLLING_KT: f64 = 50.0;
+const ROLLING_M: f64 = 20.0;
 /// Under this speed over the ground an aircraft is said to hover.
 const HOVERING_KT: f64 = 20.0;
 /// An echo with less chance than this to be seen is not worth playing its pulses.
@@ -108,6 +111,8 @@ pub(crate) struct Met {
     pub ground: GroundLevel,
     /// It stood there long enough for the map of the ground to have taken it in: only what turns on it is left.
     pub is_in_map: bool,
+    /// Among the houses, where only surface radars look.
+    is_rolling: bool,
     /// Nothing but the strength of its echo keeps it from being seen.
     volume: Result<(), Reason>,
 }
@@ -143,6 +148,8 @@ impl Met {
             Ok(())
         };
         let is_in_map = matches!(radar.chain, Chain::Filters) && !radar.is_airborne && has_stood(look, slant_m);
+        let height_m = state.altitude_m - look.terrain.height_m(state.position);
+        let is_rolling = height_m < ROLLING_M && state.velocity_mps[0].hypot(state.velocity_mps[1]) < ROLLING_KT * MPS_PER_KNOT;
         walk.go(&grid(look.terrain), antenna.position, antenna.altitude_m, state.position);
         let path = walk.strength(state.altitude_m, machine.wave, |elevation_deg| radar.pattern_db(elevation_deg));
         let along = [0, 1].map(|axis| (state.position[axis] - antenna.position[axis]) / slant_m);
@@ -152,7 +159,7 @@ impl Met {
         let back_deg = -elevation_deg - 2.0 * drop_m(ground_m).atan2(ground_m).to_degrees();
         let view = View::new(state.heading_deg + sway[0], state.roll_deg + sway[1], state.pitch_deg + sway[2], bearing_deg + 180.0, back_deg);
         let ground = if volume.is_ok() { look.stand.level(antenna, state.position) } else { Default::default() };
-        Met { slant_m, bearing_deg, elevation_deg, path, away_mps, view, body: look.body, ground: GroundLevel { land: ground.land, sea: ground.sea }, is_in_map, volume }
+        Met { slant_m, bearing_deg, elevation_deg, path, away_mps, view, body: look.body, ground: GroundLevel { land: ground.land, sea: ground.sea }, is_in_map, is_rolling, volume }
     }
 
     /// Of one pulse over the noise, beam right on it, for an echo of that size.
@@ -176,7 +183,7 @@ impl Met {
 
     /// Of being seen in one turn, whatever it does from turn to turn.
     pub fn chance(&self, machine: &Machine, radar: &wave::Radar) -> f64 {
-        if self.volume.is_err() || self.is_still(machine) || self.is_rejected(radar) {
+        if self.volume.is_err() || self.is_rolling || self.is_still(machine) || self.is_rejected(radar) {
             return 0.0;
         }
         machine.receiver.chance_to_see(self.mean_strength(machine, radar), self.ground, Some(self.away_mps))
@@ -288,8 +295,9 @@ impl Detector for OurModel {
     }
 
     fn observe(&self, looks: &[Look], findings: &mut Findings) {
-        for Seen { look, plot } in seen_by_all(looks, None).0 {
+        for Seen { look, neighbour, plot } in seen_by_all(looks, None).0 {
             findings.detected.push(look);
+            findings.detected.extend(neighbour);
             findings.plots.push(plot);
         }
         findings.detected.sort_unstable();
@@ -374,7 +382,7 @@ fn seen_by_all(looks: &[Look], followed: Option<usize>) -> (Vec<Seen>, Option<He
         let mut all = Vec::with_capacity(seen.len() + work.answers.len());
         for (answer, (asked, &look)) in work.answers.iter().zip(work.asked.iter().zip(&askers)) {
             if answer.is_heard {
-                all.push(Seen { look, plot: join(&looks[look], asked, answer, &mut seen) });
+                all.push(join(looks, look, asked, answer, &mut seen));
             }
         }
         all.append(&mut seen);
@@ -462,8 +470,7 @@ fn asked(look: &Look, machine: &Machine, walk: &mut Walk, met: &Met) -> Option<A
 
 /// What an aircraft sends back this time, unless nobody could see it.
 fn echo(look: &Look, index: usize, machine: &Machine, met: &Met) -> Option<Echoing> {
-    // on its wheels an aircraft is among the houses: only surface radars look there
-    if met.volume.is_err() || met.is_rejected(look.model.radar) || look.is_on_ground() {
+    if met.volume.is_err() || met.is_rejected(look.model.radar) || met.is_rolling {
         return None;
     }
     let echo = met.body.echo(&met.view, machine.wave.length_m, look.entropy);
@@ -513,6 +520,8 @@ struct Probe {
 /// A plot, and the look of the aircraft it is of.
 struct Seen {
     look: usize,
+    /// The look whose echo went with the answer: that of the same aircraft, or of its neighbour, which is detected too.
+    neighbour: Option<usize>,
     plot: Plot,
 }
 
@@ -608,7 +617,9 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
         let height = model.measures_altitude.then(|| {
             let in_cell = |index: &&usize| (echoing[**index].range_m - detection.range_m).abs() < 1.5 * radar.cell_m && apart(index).1 < 0.7;
             let (mut sum, mut weight) = (0.0, 0.0);
-            for index in group.iter().filter(in_cell).chain([&nearest]) {
+            // the nearest may be out of that cell, when its echo is lost in another
+            let nearest = Some(&nearest).filter(|index| !in_cell(index));
+            for index in group.iter().filter(in_cell).chain(nearest) {
                 sum += looks[echoing[*index].look].state.altitude_m * echoing[*index].strength;
                 weight += echoing[*index].strength;
             }
@@ -620,6 +631,7 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
         // the rates of the pulses sometimes agree on a speed that nobody flies at
         let away = detection.radial_speed_mps.filter(|away_mps| away_mps.abs() < FASTEST_MPS).map(|away_mps| RadialSpeed { away_mps, error_mps: speed_error_mps(radar), fold_mps: None });
         seen.push(Seen {
+            neighbour: None,
             look: echoing[nearest].look,
             plot: Plot {
                 time_s: look.time_s,
@@ -672,7 +684,8 @@ fn turning<'a>(look: &'a Look, machine: &'a Machine, echoing: &'a Echoing) -> Tu
 }
 
 /// An answer goes with the echo of the same place, or makes a plot by itself.
-fn join(look: &Look, asked: &Asked, answer: &answer::Answer, seen: &mut Vec<Seen>) -> Plot {
+fn join(looks: &[Look], index: usize, asked: &Asked, answer: &answer::Answer, seen: &mut Vec<Seen>) -> Seen {
+    let look = &looks[index];
     let radar = look.model.radar;
     let (range_m, bearing_deg) = ((asked.slant_range_m + answer.range_error_m).max(NEAREST_M), asked.bearing_deg + answer.bearing_error_deg);
     let (sine, cosine) = bearing_deg.to_radians().sin_cos();
@@ -691,8 +704,14 @@ fn join(look: &Look, asked: &Asked, answer: &answer::Answer, seen: &mut Vec<Seen
         is_near.then_some(along_m + across_m)
     };
     let nearest = (0..seen.len()).filter_map(|index| Some((index, near_m(&seen[index].plot)?))).min_by(|a, b| a.1.total_cmp(&b.1));
-    let echo = nearest.map(|(index, _)| seen.remove(index).plot);
-    Plot {
+    let (neighbour, echo) = match nearest {
+        Some((index, _)) => {
+            let echo = seen.remove(index);
+            (Some(echo.look), Some(echo.plot))
+        }
+        None => (None, None),
+    };
+    let plot = Plot {
         time_s: look.time_s,
         radar: look.radar,
         antenna: look.antenna,
@@ -706,7 +725,8 @@ fn join(look: &Look, asked: &Asked, answer: &answer::Answer, seen: &mut Vec<Seen
         has_echo: echo.is_some(),
         chance: 0.99,
         false_per_m2: 0.0,
-    }
+    };
+    Seen { look: index, neighbour, plot }
 }
 
 /// Of a plot made by an answer: the clock of the station and the delay of the transponder, and its monopulse (Thales RSM 970 S).
@@ -756,6 +776,9 @@ fn why(look: &Look, machine: &Machine, met: &Met) -> Reason {
             is_horizon: sight.ridge.as_ref().is_some_and(Ridge::is_horizon),
             missing_db,
         };
+    }
+    if met.is_rolling {
+        return Reason::InGround { missing_db: missing_db.max(0.0) };
     }
     let quiet = GroundLevel::default();
     let strength = met.mean_strength(machine, look.model.radar);

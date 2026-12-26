@@ -206,6 +206,15 @@ fn an_aircraft_on_its_wheels_is_for_the_surface_radars() {
 }
 
 #[test]
+fn a_slow_helicopter_near_the_ground_is_seen_or_there_is_a_reason() {
+    let flying = |altitude_m: f64| Sky::new("Approach", &[Flight { kind: "Mi-24P", tags: &["Air", "Rotorcraft"], speed_kt: 45.0, altitude_m, range_nm: 4.0, ..Flight::default() }]);
+    let above = flying(45.0);
+    assert!(above.reason().is_none() && above.seen() > 60, "{:?}, {}", above.reason(), above.seen());
+    let rolling = flying(10.0);
+    assert!(matches!(rolling.reason(), Some(Reason::InGround { missing_db }) if missing_db >= 0.0) && rolling.seen() == 0, "{:?}", rolling.reason());
+}
+
+#[test]
 fn two_aircraft_side_by_side_are_one_echo_and_apart_two() {
     let echoes = |apart_nm: f64| {
         let pair = [Flight::default(), Flight { range_nm: 20.0 + apart_nm, ..Flight::default() }];
@@ -214,6 +223,37 @@ fn two_aircraft_side_by_side_are_one_echo_and_apart_two() {
     };
     assert!(echoes(0.03) < 1.1, "{}", echoes(0.03));
     assert!(echoes(0.6) > 1.8, "{}", echoes(0.6));
+}
+
+#[test]
+fn whoever_gave_the_echo_that_goes_with_an_answer_was_detected() {
+    let pair = [Flight { squawks: vec![(0.0, Some(4201))], ..Flight::default() }, Flight { altitude_m: 3010.0, ..Flight::default() }];
+    let sky = Sky::new("Approach", &pair);
+    let detections = |turn: u64| {
+        sky.with_looks(turn, |looks| {
+            let mut findings = Findings::default();
+            OurModel.observe(looks, &mut findings);
+            assert_eq!(findings.plots.len(), 1, "the two are one echo, and it goes with the answer");
+            findings.detected
+        })
+    };
+    let of_the_silent_one = (0..50).filter(|&turn| detections(turn).contains(&1)).count();
+    assert!((10..=40).contains(&of_the_silent_one), "{of_the_silent_one}");
+}
+
+#[test]
+fn the_height_of_two_echoes_in_one_is_that_of_their_middle() {
+    let at = |altitude_m: f64| Flight { altitude_m, range_nm: 30.0, ..Flight::default() };
+    let sky = Sky::new("FPS-117", &[at(4000.0), at(7000.0)]);
+    let machine = machine(sky.stage.sites[0].model.radar);
+    let of_turn = |turn: u64| {
+        sky.with_looks(turn, |looks| {
+            let alike = |look: usize| Echoing { look, range_m: 55_560.0, bearing_deg: 90.0, strength: 1e4, phase_turns: 0.0, away_mps: -200.0, is_turning: false, amplitude: [1.0, 0.0] };
+            play(looks, machine, &[alike(0), alike(1)], &mut Workspace::default(), &mut Probe::default())[0].plot.height.unwrap().altitude_ft * METRES_PER_FOOT
+        })
+    };
+    let mean_m = (0..100).map(of_turn).sum::<f64>() / 100.0;
+    assert!((mean_m - 5500.0).abs() < 100.0, "{mean_m}");
 }
 
 #[test]
