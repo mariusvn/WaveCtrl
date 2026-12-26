@@ -571,7 +571,8 @@ fn draw_symbol(canvas: &mut Canvas, scene: &Scene, contact: &Contact, flight: &F
     let color = symbol_color(scene, contact, flight).gamma_multiply(if flight.is_reduced { REDUCED_OPACITY } else { 1.0 });
     let around = scene.profile.symbols.around();
     if is_speaking {
-        canvas.ring(centre, around.speaking_radius, 1.5, scene.theme.speaking);
+        canvas.ring(centre, around.speaking_radii[0], 2.0, scene.theme.speaking);
+        canvas.ring(centre, around.speaking_radii[1], 1.0, scene.theme.speaking.gamma_multiply(0.5));
     }
     if is_selected {
         canvas.ring(centre, around.selected_radius, 1.2, color);
