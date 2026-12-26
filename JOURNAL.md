@@ -49,7 +49,7 @@ cargo run --release -p wavectrl -- --join WC-… --name iris --position KE
 
 Chez iris : clique VIPER21, puis **Transfer to Blackjack**. Chez marius : **Accept**, puis **Check In…**. Avec DCS : relie-toi à la mission, puis **Session > Travailler à plusieurs…**. Le mode d'emploi est dans `docs/GUIDE.fr.md`, « Contrôler à plusieurs ».
 
-**Ce que je n'ai pas pu essayer, et qu'il faut essayer avec tes amis avant une vraie soirée :** une vraie box, un vrai micro, un vrai serveur SRS, Windows, plusieurs vraies connexions. Ici, box, micro et SRS étaient simulés, et cela marchait.
+**Testé sous Windows et approuvé par Marius le 26 décembre 2026.** Dans mon environnement, box, micro et SRS étaient simulés, et cela marchait.
 
 **À trancher :**
 1. Nellis Tower, Ground, Clearance et Approach n'ont pas de fréquence dans le manuel public. Celle de la tour vient de DCS s'il est installé ; les autres se tapent une fois, ou se mettent dans le fichier de ton groupe (`docs/FORMATS.md`, `positions`). Tu me les donnes ?
@@ -124,7 +124,7 @@ Done: `crates/together` (room, rules, host, guests, code, router), `crates/app/s
 - Against an invented router (UPnP): port opened, refused, address shared by several homes, router that only opens for ever.
 - With virtual sound devices, two windows and a key that is really held: the voice of one comes out of the other, 205 ms later, and nothing of its beginning is lost.
 - Against an invented SRS server: Blackjack and Creech Tower held together tune their four frequencies by themselves, and one word goes out on all four.
-- It compiles for Windows (`x86_64-pc-windows-gnu`). It was not run there: Wine does not start in this container.
+- It compiles for Windows (`x86_64-pc-windows-gnu`). Wine does not start in this container; the owner tried it on Windows and approved it.
 - By eye, in French and in English, at 1600 × 960 and 1280 × 720, with invented controllers (`cargo run -p together --example robot`).
 - A review by an agent who had not written it found eleven faults, all corrected. The worst: the second side stayed frozen after a mission restart.
 

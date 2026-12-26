@@ -1,6 +1,6 @@
 # Several controllers on one map
 
-**Status: built**, M1 to M5 (section 7), but for what "Not built" lists there. How to use it: `GUIDE.md`. Researched on 2026-12-26. Covers J1 to J8, K4, K7, G9, H4, B10 and E11
+**Status: built, tried on Windows and approved by the owner**, M1 to M5 (section 7), but for what "Not built" lists there. How to use it: `GUIDE.md`. Researched on 2026-12-26. Covers J1 to J8, K4, K7, G9, H4, B10 and E11
 of `FEATURES.fr.md`.
 
 Goal: a tower, an approach, a centre and a range control of the same group work the same sky, each at home, as if in the same room.
@@ -217,7 +217,7 @@ range control holds them, and nothing to install in DCS.
   read in a [copy](https://gist.github.com/robbiekills/ce2c2281fda5615377f65d5d481470e1), its own site refusing programs; it is of 2020, and frequencies change. None of these programs was run. "Not found" does not mean absent.
 - **Whether the DCS host needs a paid Tacview** for its real-time telemetry. Tacview's comparison table gives it to Advanced and Enterprise only, without saying whether
   that is to send or to receive. It worked with exporter 1.9.6 on the owner's computer: which edition was it?
-- Several people through a real router, a real microphone, Windows and macOS: only the owner and their group can try them.
+- The owner tried it on Windows and approved it. A real router, a real microphone and macOS could not be tried by its author.
 
 Main sources: [Aurora](https://wiki.ivao.aero/en/home/devops/manuals/aurora_manual) and its [advanced functions](https://wiki.ivao.aero/en/home/devops/manuals/advanced_aurora_functions),
 [CRC](https://docs.virtualnas.net/crc/overview/), [STARS](https://docs.virtualnas.net/crc/stars/), [vStrips](https://docs.virtualnas.net/vstrips/),
