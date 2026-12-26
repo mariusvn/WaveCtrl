@@ -571,10 +571,7 @@ fn turning<'a>(look: &'a Look, machine: &'a Machine, echoing: &'a Echoing) -> Op
 /// An answer goes with the echo of the same place, or makes a plot by itself.
 fn join(look: &Look, asked: &Asked, answer: &answer::Answer, seen: &mut Vec<Seen>, plots: &mut Vec<Plot>) {
     let radar = look.model.radar;
-    // what the wave does in half a microsecond of the transponder
-    let delay_m = asked.delay_us * 1e-6 * wave::LIGHT_MPS / 2.0;
-    let (range_m, bearing_deg) = (asked.slant_range_m + delay_m + answer.range_error_m, asked.bearing_deg + answer.bearing_error_deg);
-    let range_m = range_m.max(NEAREST_M);
+    let (range_m, bearing_deg) = ((asked.slant_range_m + answer.range_error_m).max(NEAREST_M), asked.bearing_deg + answer.bearing_error_deg);
     let (sine, cosine) = bearing_deg.to_radians().sin_cos();
     let reply = match answer.code {
         Reading::Valid(code) => Reply::Valid { code: Some(code), is_friend: answer.is_friend },
