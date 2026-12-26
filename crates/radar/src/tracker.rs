@@ -32,6 +32,7 @@ const LAST_TURN_MARGIN_S: f64 = 0.8;
 const CELL_ERRORS: f64 = 3.0;
 /// Velocity is shown once known this well, and from then on: in a hard turn it is less sure, but better than a track that stops.
 const VELOCITY_ERROR_MPS: f64 = 25.0;
+const ROUGH_VELOCITY_ERROR_MPS: f64 = 100.0;
 /// Two tracks are one aircraft only if both speeds are known this well and agree.
 const TWIN_SPEED_ERROR_MPS: f64 = 20.0;
 const TWIN_SPEED_GAP_MPS: f64 = 40.0;
@@ -55,8 +56,17 @@ const NEW_PER_M2: f64 = 2.3e-11;
 const LEAST_FALSE_PER_M2: f64 = 1e-13;
 /// A seed is a track once its score, the logarithm of the odds that it is an aircraft, reaches this: some hundreds of new aircraft are
 /// expected in an hour by the density above, and less than one false track is wanted.
-const SURE_SCORE: f64 = 7.0;
-/// It is dropped once its score fell this far below what it began with, or after that many turns without a plot.
+const SURE_SCORE: f64 = 9.5;
+/// A track keeps a score too, no higher than this. A plot that would bring it under zero, all the turns missed before it counted, is not
+/// believed: where the ground sends back false plots, a lost track would live on them.
+const MOST_FAITH: f64 = 12.0;
+/// A plot whose own part of the score is over this is not false, and belongs to the nearest track however it flies.
+const SURE_GAIN: f64 = 6.0;
+/// Of an aircraft that is still there to be seen at each turn, whatever the track knows of its own.
+const FAITHFUL_CHANCE: f64 = 0.7;
+/// Of one that no radar sees any more, or that should be too slow along the beam for that one, to be seen just now.
+const CHANCE_OF_COMING_BACK: f64 = 0.1;
+/// A seed is dropped once its score fell this far below what it began with, or after that many turns without a plot.
 const HOPELESS_LOSS: f64 = 4.7;
 const MOST_MISSED_BY_A_SEED: f64 = 3.3;
 /// How far a radar may trust that it sees again what it saw once.
@@ -110,6 +120,8 @@ struct Live {
     load_g: f32,
     /// Share of the turns at which it is seen, of late.
     chance: f32,
+    /// See `MOST_FAITH`.
+    faith: f32,
     former_numbers: Vec<u32>,
     first_plot_s: f64,
     last_plot_s: f64,
@@ -154,6 +166,16 @@ struct Candidate {
     is_coasting: bool,
     radar: usize,
     edge: Edge,
+    belief: Belief,
+}
+
+/// What a plot is worth to a track.
+#[derive(Clone, Copy)]
+struct Belief {
+    /// Score of the track once it has it.
+    faith: f32,
+    /// Nothing else explains the plot, wherever it is.
+    is_sure: bool,
 }
 
 /// Where a plot is, whatever the height of the aircraft: quick to compare with where tracks may be.
@@ -251,21 +273,24 @@ impl Tracker {
         let reaches: Vec<Reach> = self.tracks.iter().map(|track| track.reach_at(last_s)).collect();
         let (mut pairs, ambiguous) = self.pairs(plots, &reaches, models);
         // in time order
-        pairs.sort_unstable();
+        pairs.sort_unstable_by_key(|&(plot, track, _)| (plot, track));
         for (plot, track) in ambiguous {
             self.tracks[track].count_silence(&plots[plot], models[plots[plot].radar]);
         }
         let mut is_placed = vec![false; plots.len()];
         let mut back = Vec::new();
-        for &(plot, track) in &pairs {
-            is_placed[plot] = true;
+        for &(plot, track, Belief { faith, is_sure }) in &pairs {
             let lost_s = self.tracks[track].last_plot_s;
-            self.refresh(track, &plots[plot], models);
+            is_placed[plot] = self.refresh(track, &plots[plot], models, is_sure);
+            if !is_placed[plot] {
+                continue;
+            }
+            self.tracks[track].faith = faith;
             if plots[plot].code().is_some() && plots[plot].time_s - lost_s > models[plots[plot].radar].turn_s {
                 back.push((plot, self.tracks[track].number, lost_s));
             }
         }
-        for &(plot, track) in &pairs {
+        for &(plot, track, _) in pairs.iter().filter(|(plot, ..)| is_placed[*plot]) {
             self.doubt_codes(track, &plots[plot], &reaches, models[plots[plot].radar]);
         }
         back.into_iter().for_each(|(plot, number, lost_s)| self.take_back(number, lost_s, &plots[plot], models[plots[plot].radar]));
@@ -281,7 +306,7 @@ impl Tracker {
             let same = (first_new..self.tracks.len()).find(|&index| self.tracks[index].may_be_discovery_of(plot, model).is_some());
             let same_seed = || (first_new_seed..self.seeds.len()).find_map(|index| Some((index, self.seeds[index].live.may_be_discovery_of(plot, model)?)));
             if let Some(index) = same {
-                self.refresh(index, plot, models);
+                self.refresh(index, plot, models, false);
             } else if let Some((index, fit)) = same_seed() {
                 self.seeds[index].grow(plot, &fit, model);
             } else {
@@ -291,9 +316,9 @@ impl Tracker {
         self.promote_seeds(plots[plots.len() - 1].time_s, models);
     }
 
-    /// Which plot refreshes which track: `(plot, track)`, at most one of each radar for a track. Then the silent echoes that may be of a
+    /// Which plot refreshes which track, and what the track is then worth: at most one of each radar for a track. Then the silent echoes that may be of a
     /// flight or of who flies beside it, and go to neither for that.
-    fn pairs(&self, plots: &[Plot], reaches: &[Reach], models: &[&RadarModel]) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+    fn pairs(&self, plots: &[Plot], reaches: &[Reach], models: &[&RadarModel]) -> (Vec<(usize, usize, Belief)>, Vec<(usize, usize)>) {
         let (mut candidates, mut ambiguous) = (Vec::new(), Vec::new());
         for (plot_index, plot) in plots.iter().enumerate() {
             let whereabouts = Whereabouts::of(plot);
@@ -307,16 +332,22 @@ impl Tracker {
                     ambiguous.push((plot_index, track_index));
                     continue;
                 }
+                let belief = track.belief_in(plot, &fit, models[plot.radar]);
+                if belief.faith < 0.0 {
+                    continue;
+                }
+                let is_coasting = track.is_coasting(plot.time_s, models);
                 // of two tracks, the one that is missed more often is the less likely to be this plot
-                let chance = f64::from(track.chance).clamp(0.3, 0.95);
+                let is_hard_to_see = is_coasting || track.crosses_the_beam(plot, models[plot.radar]);
+                let chance = if is_hard_to_see { CHANCE_OF_COMING_BACK } else { f64::from(track.chance).clamp(0.3, 0.95) };
                 let cost = fit.cost - 2.0 * (chance / (1.0 - chance)).ln() - alone_cost(plot) + if is_unanswered { COST_OF_SILENCE } else { 0.0 };
                 let edge = Edge { plot: plot_index, track: track_index, cost };
-                candidates.push(Candidate { has_same_code, is_coasting: track.is_coasting(plot.time_s, models), radar: plot.radar, edge });
+                candidates.push(Candidate { has_same_code, is_coasting, radar: plot.radar, edge, belief });
             }
         }
         let mut pairs: Vec<(usize, usize)> = Vec::new();
         if candidates.is_empty() {
-            return (pairs, ambiguous);
+            return (Vec::new(), ambiguous);
         }
         let is_open = |pairs: &[(usize, usize)], radar: usize, edge: &Edge| {
             !pairs.iter().any(|&(plot, track)| plot == edge.plot || track == edge.track && plots[plot].radar == radar)
@@ -340,7 +371,8 @@ impl Tracker {
                 pairs.extend(cheapest(&edges));
             }
         }
-        (pairs, ambiguous)
+        let belief_of = |pair: &(usize, usize)| candidates.iter().find(|candidate| (candidate.edge.plot, candidate.edge.track) == *pair).map(|candidate| candidate.belief);
+        (pairs.into_iter().filter_map(|pair| Some((pair.0, pair.1, belief_of(&pair)?))).collect(), ambiguous)
     }
 
     /// Whether another track, known to be silent, stands where that echo came from, or where this flight is expected. An echo of the flight
@@ -389,7 +421,7 @@ impl Tracker {
         if let Some(flight) = self.tracks.iter_mut().find(|track| track.number == number) {
             // where it went meanwhile is known by what followed it
             (flight.movement, flight.is_velocity_known) = (gone.movement.clone(), gone.is_velocity_known);
-            flight.follow(plot);
+            flight.follow(plot, true);
             flight.take_over(Live { silences: 0.0, mode_4_silences: 0.0, ..gone });
         }
     }
@@ -424,10 +456,9 @@ impl Tracker {
                 let fit = fits.iter().find(|(edge, _)| (edge.plot, edge.track) == (plot, seed)).map(|(_, fit)| *fit);
                 // another radar may have given it one meanwhile: it is then a little better known, and no worse a fit
                 if let Some(fit) = fit {
-                    is_placed[plot] = true;
                     let is_rival = |(edge, other): &(Edge, Fit)| (edge.plot == plot) != (edge.track == seed) && plots[edge.plot].radar == radar && other.cost < fit.cost + DISPUTE_COST;
                     self.seeds[seed].is_disputed = fits.iter().any(is_rival);
-                    self.seeds[seed].grow(&plots[plot], &fit, models[radar]);
+                    is_placed[plot] = self.seeds[seed].grow(&plots[plot], &fit, models[radar]);
                 }
             }
         }
@@ -470,9 +501,10 @@ impl Tracker {
         }
     }
 
-    fn refresh(&mut self, index: usize, plot: &Plot, models: &[&RadarModel]) {
+    /// False when it does not take the plot.
+    fn refresh(&mut self, index: usize, plot: &Plot, models: &[&RadarModel], is_sure: bool) -> bool {
         self.free_code(plot.code(), plot.time_s, Some(index));
-        self.tracks[index].refresh(plot, models[plot.radar]);
+        self.tracks[index].refresh(plot, models[plot.radar], is_sure)
     }
 
     /// A code just heard is taken from the tracks that have not said it for long.
@@ -556,14 +588,18 @@ impl From<&Plot> for Refresh {
 }
 
 impl Seed {
-    fn grow(&mut self, plot: &Plot, fit: &Fit, model: &RadarModel) {
-        if let Some(refresh) = self.live.refresh_by(plot.radar) {
-            let missed = ((plot.time_s - refresh.time_s) / model.turn_s).round() - 1.0;
-            self.score -= missed.max(0.0) * self.loss_of_a_turn();
+    /// False when it does not take the plot.
+    fn grow(&mut self, plot: &Plot, fit: &Fit, model: &RadarModel) -> bool {
+        let former = self.live.refresh_by(plot.radar).copied();
+        let chance = self.chance();
+        let loss_of_a_turn = self.loss_of_a_turn();
+        if !self.live.refresh(plot, model, false) {
+            return false;
         }
+        let missed = former.map_or(0.0, |refresh| ((plot.time_s - refresh.time_s) / model.turn_s).round() - 1.0);
         self.plot_count += 1;
-        self.score += self.chance().ln() - fit.cost / 2.0 - log_of_false(plot);
-        self.live.refresh(plot, model);
+        self.score += chance.ln() - missed.max(0.0) * loss_of_a_turn - fit.cost / 2.0 - log_of_false(plot);
+        true
     }
 
     /// Of an aircraft there to be seen at each turn.
@@ -627,6 +663,7 @@ impl Live {
             is_velocity_known: false,
             load_g: 0.0,
             chance: plot.chance,
+            faith: MOST_FAITH as f32,
             former_numbers: Vec::new(),
             first_plot_s: plot.time_s,
             last_plot_s: plot.time_s,
@@ -678,6 +715,29 @@ impl Live {
         let fit = self.movement.fit(plot)?;
         let is_near = fit.squared <= GATE || has_same_code && fit.distance_m < SAME_CODE_M;
         (is_near && !self.is_someone_else(plot, models)).then_some((has_same_code, fit))
+    }
+
+    /// The filters of that radar should take it for the ground: an echo there is more likely to be another's, or nobody's.
+    fn crosses_the_beam(&self, plot: &Plot, model: &RadarModel) -> bool {
+        let [east_mps, north_mps] = self.movement.velocity_mps();
+        let away_mps = east_mps * plot.outwards[0] + north_mps * plot.outwards[1];
+        self.is_velocity_known && !matches!(plot.reply, Reply::Valid { .. }) && away_mps.abs() < model.slowest_kt * MPS_PER_KNOT
+    }
+
+    /// What that plot would be worth to it.
+    fn belief_in(&self, plot: &Plot, fit: &Fit, model: &RadarModel) -> Belief {
+        if matches!(plot.reply, Reply::Valid { .. }) {
+            return Belief { faith: MOST_FAITH as f32, is_sure: true };
+        }
+        let missed = self.missed_before(plot, model) * -(1.0 - FAITHFUL_CHANCE).ln();
+        let gain = FAITHFUL_CHANCE.ln() - fit.cost / 2.0 - log_of_false(plot);
+        Belief { faith: (f64::from(self.faith) - missed + gain).min(MOST_FAITH) as f32, is_sure: gain > SURE_GAIN }
+    }
+
+    /// Turns of the radar of that plot since its last one.
+    fn missed_before(&self, plot: &Plot, model: &RadarModel) -> f64 {
+        let turns = self.refresh_by(plot.radar).map_or(1.0, |refresh| ((plot.time_s - refresh.time_s) / model.turn_s).round());
+        (turns - 1.0).clamp(0.0, MOST_MISSED_TURNS)
     }
 
     /// Rule 1: a name is never given to an echo by its place alone. A flight goes on for a turn or two with an echo that kept silent when it
@@ -732,8 +792,11 @@ impl Live {
         self.movement.fit(plot).filter(|fit| is_possible && fit.squared <= GATE)
     }
 
-    fn refresh(&mut self, plot: &Plot, model: &RadarModel) {
-        self.follow(plot);
+    /// False when it does not take the plot: nothing flies so, unless the plot is surely its own.
+    fn refresh(&mut self, plot: &Plot, model: &RadarModel, is_sure: bool) -> bool {
+        if !self.follow(plot, is_sure || matches!(plot.reply, Reply::Valid { .. })) {
+            return false;
+        }
         if let Some(height) = plot.height {
             match &mut self.climb {
                 Some(climb) => climb.update(plot.time_s, height),
@@ -765,16 +828,25 @@ impl Live {
         self.last_plot_s = self.last_plot_s.max(plot.time_s);
         self.count_turns(plot, model);
         self.note(Refresh::from(plot));
+        true
     }
 
-    fn follow(&mut self, plot: &Plot) {
+    /// Goes where the plot is, if an aircraft can; whatever its way when the plot is surely its own.
+    fn follow(&mut self, plot: &Plot, is_sure: bool) -> bool {
         let (before_mps, elapsed_s) = (self.movement.velocity_mps(), plot.time_s - self.movement.time_s);
-        let is_same_way = self.movement.update(plot);
-        // radars that look at nearly the same moment tell nothing of it
-        if self.is_velocity_known && elapsed_s > 1.0 {
-            self.load_g = (distance_m(before_mps, self.movement.velocity_mps()) / elapsed_s / 9.81) as f32;
+        if self.movement.update(plot) {
+            // radars that look at nearly the same moment tell nothing of a turn
+            if self.is_velocity_known && elapsed_s > 1.0 {
+                self.load_g = (distance_m(before_mps, self.movement.velocity_mps()) / elapsed_s / 9.81) as f32;
+            }
+            return true;
         }
-        self.is_velocity_known &= is_same_way;
+        if !is_sure {
+            return false;
+        }
+        self.movement.restart(plot);
+        self.is_velocity_known = false;
+        true
     }
 
     /// An echo came without the answer that it should have had.
@@ -800,8 +872,7 @@ impl Live {
 
     /// Seen at this turn, and missed at those that went by since the last plot of that radar.
     fn count_turns(&mut self, plot: &Plot, model: &RadarModel) {
-        let turns = self.refresh_by(plot.radar).map_or(1.0, |refresh| ((plot.time_s - refresh.time_s) / model.turn_s).round());
-        let missed = (turns - 1.0).clamp(0.0, MOST_MISSED_TURNS) as i32;
+        let missed = self.missed_before(plot, model) as i32;
         self.chance *= (1.0 - LAST_TURN_WEIGHT).powi(missed);
         self.chance += LAST_TURN_WEIGHT * (plot.chance - self.chance);
     }
@@ -861,9 +932,10 @@ impl Live {
         younger.refreshes.into_iter().for_each(|refresh| self.note(refresh));
     }
 
-    /// A speed that is not known yet does not carry it anywhere.
+    /// A speed that is not known at all does not carry it anywhere; one that is too rough to be shown is still better than none.
     fn position_at(&self, time_s: f64) -> Flat {
-        self.movement.position_at(if self.is_velocity_known { time_s } else { self.movement.time_s })
+        let is_known = self.is_velocity_known || self.movement.speed_error_mps() < ROUGH_VELOCITY_ERROR_MPS;
+        self.movement.position_at(if is_known { time_s } else { self.movement.time_s })
     }
 
     /// The radars that refreshed it in their last turn.

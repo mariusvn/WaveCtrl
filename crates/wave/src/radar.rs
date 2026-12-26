@@ -34,6 +34,9 @@ pub struct Radar {
     pub chain: Chain,
     /// How many decibels of still echoes the receiver can take away at best: stability of the transmitter, movement of the antenna.
     pub best_improvement_db: f64,
+    /// Echoes slower than this along the beam are left out on purpose: a radar in flight would show the roads. Over the ground, in knots.
+    #[serde(default)]
+    pub rejected_below_kt: f64,
     pub noise_db: f64,
 
     pub gain_db: f64,

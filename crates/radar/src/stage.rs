@@ -1,12 +1,16 @@
 //! The world, the radars of the side and the aircraft that they look at: what never changes during a replay, but for what a mission adds.
 
 use crate::detection::{Antenna, Look};
-use crate::model::{Echo, RadarModel, Reason, echo_of, radar_model, radar_models};
+use crate::model::{RadarModel, Reason, radar_model, radar_models};
 use crate::plot::mix;
 use crate::scan::Beams;
+use crate::engine::machine;
 use crate::sites::{carried_antenna, is_during, station_on, working_periods};
+use crate::stand::{Posting, Stand, postings};
 use picture::{RadarState, RadarStatus};
 use std::sync::Arc;
+use wave::body::{Body, body_of};
+use wave::ground::Wind;
 use world::{Mount, Object, ObjectId, Recording, Side, State, Station, World};
 
 /// Radars do not turn together: the golden angle spreads their beams, however many they are.
@@ -22,13 +26,15 @@ pub(crate) struct Site {
     /// Of a radar that never moves.
     pub fixed_antenna: Option<Antenna>,
     pub beams: Beams,
+    /// Where it stands, one after the other.
+    pub postings: Vec<Posting>,
 }
 
 pub(crate) struct Flyer {
     pub id: ObjectId,
     /// Index in the recording.
     pub object: usize,
-    pub echo: Echo,
+    pub body: Body,
     /// See `Look::entropy`.
     pub entropy: u64,
 }
@@ -40,6 +46,26 @@ pub(crate) struct Stage {
     pub sites: Vec<Site>,
     pub models: Vec<&'static RadarModel>,
     pub flyers: Vec<Flyer>,
+}
+
+impl Site {
+    /// The last one goes on: a radar is still somewhere once it is lost.
+    pub fn stand_at(&self, time_s: f64) -> &Stand {
+        let index = self.postings.partition_point(|posting| posting.from_s <= time_s).saturating_sub(1);
+        &self.postings[index].stand
+    }
+}
+
+fn postings_of(world: &World, station: &Station, model: &RadarModel) -> Vec<Posting> {
+    let pulse_level_db = machine(model.radar).pulse_level_db;
+    let postings = postings(world, station.mount, model.radar, Wind::default(), pulse_level_db);
+    if !postings.is_empty() {
+        return postings;
+    }
+    // a carrier that was announced and never placed: it does not work either
+    let nowhere = Antenna { position: [0.0, 0.0], altitude_m: 0.0, facing_deg: 0.0 };
+    let stand = Stand::shared(model.radar, nowhere, true, &world.terrain, Wind::default(), pulse_level_db);
+    vec![Posting { from_s: f64::NEG_INFINITY, to_s: f64::INFINITY, stand }]
 }
 
 impl Stage {
@@ -60,11 +86,12 @@ impl Stage {
                     Some(index) => (working_periods(model, &objects[index]), None),
                     None => (vec![(f64::NEG_INFINITY, f64::INFINITY)], crate::sites::antenna_at(&world, &station, 0.0)),
                 };
-                sites.push(Site { station, model, carrier, periods, fixed_antenna, beams });
+                let postings = postings_of(&world, &station, model);
+                sites.push(Site { station, model, carrier, periods, fixed_antenna, beams, postings });
             }
         }
         let flyers = objects.iter().enumerate().filter(|(_, object)| is_flyer(object));
-        let flyers = flyers.map(|(index, object)| Flyer { id: object.id, object: index, echo: echo_of(object), entropy: entropy_of(object) }).collect();
+        let flyers = flyers.map(|(index, object)| Flyer { id: object.id, object: index, body: body_of(&object.kind, &object.tags), entropy: entropy_of(object) }).collect();
         let models = sites.iter().map(|site| site.model).collect();
         Stage { side, sites, models, flyers, world }
     }
@@ -92,10 +119,10 @@ impl Stage {
             let index = index_of(id);
             let object = &objects[index];
             if is_flyer(object) {
-                let echo = echo_of(object);
+                let body = body_of(&object.kind, &object.tags);
                 match self.flyers.iter_mut().find(|flyer| flyer.id == id) {
-                    Some(flyer) => flyer.echo = echo,
-                    None => self.flyers.push(Flyer { id, object: index, echo, entropy: entropy_of(object) }),
+                    Some(flyer) => flyer.body = body,
+                    None => self.flyers.push(Flyer { id, object: index, body, entropy: entropy_of(object) }),
                 }
             }
             let is_known_site = || self.sites.iter().any(|site| site.carrier == Some(index));
@@ -105,7 +132,7 @@ impl Stage {
                 for (model, station) in radars_of(&station) {
                     let beams = Beams::new(model.scan, model.turn_s, self.sites.len() as f64 * PHASE_STEP_DEG);
                     self.models.push(model);
-                    self.sites.push(Site { station, model, carrier: Some(index), periods: Vec::new(), fixed_antenna: None, beams });
+                    self.sites.push(Site { station, model, carrier: Some(index), periods: Vec::new(), fixed_antenna: None, beams, postings: Vec::new() });
                 }
             }
         }
@@ -113,6 +140,7 @@ impl Stage {
         for site in &mut self.sites {
             if let Some(carrier) = site.carrier {
                 site.periods = working_periods(site.model, &objects[carrier]);
+                site.postings = postings_of(world, &site.station, site.model);
             }
         }
         changed_s
@@ -168,7 +196,7 @@ impl Stage {
         let model = site.model;
         Some(RadarStatus {
             name: site.station.name.clone(),
-            kind: model.shown_as.clone(),
+            kind: model.shown_as().into(),
             position: antenna.position,
             antenna_altitude_m: antenna.altitude_m,
             state,
@@ -195,7 +223,8 @@ impl Stage {
             antenna,
             aircraft: &self.world.recording.objects[flyer.object],
             state,
-            echo: flyer.echo,
+            body: flyer.body,
+            stand: site.stand_at(time_s),
             terrain: &self.world.terrain,
         }
     }
@@ -204,7 +233,7 @@ impl Stage {
 /// Each radar of a station, with its name: that of the station, and its kind too when there are several.
 fn radars_of(station: &Station) -> Vec<(&'static RadarModel, Station)> {
     let models: Vec<&RadarModel> = radar_models(&station.kind).collect();
-    let named = |model: &RadarModel| if models.len() > 1 { format!("{} {}", station.name, model.shown_as) } else { station.name.clone() };
+    let named = |model: &RadarModel| if models.len() > 1 { format!("{} {}", station.name, model.shown_as()) } else { station.name.clone() };
     models.iter().map(|&model| (model, Station { name: named(model), ..station.clone() })).collect()
 }
 

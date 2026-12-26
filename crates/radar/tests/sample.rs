@@ -98,7 +98,10 @@ fn two_helicopters_are_hidden_each_for_its_own_reason() {
 
 #[test]
 fn an_aircraft_that_crosses_the_beams_disappears() {
-    let mut replay = replay_of(sample());
+    // for the AWACS alone: the others look at it from elsewhere
+    let world = sample();
+    let stations = world.stations.iter().filter(|station| station.name == "Magic 1-1").cloned().collect();
+    let mut replay = replay_of(World { stations, ..world });
     let crossing = (100..400).step_by(10).any(|time_s| {
         replay.picture_at(time_s as f64);
         let is_crossing = |hidden: &Hidden| {
@@ -123,8 +126,8 @@ fn the_picture_of_the_mock_ups() {
     let echo = |pilot: &str| track_near(&picture, &truth(replay.world(), pilot, 300.0)).unwrap_or_else(|| panic!("{pilot} is not seen"));
     assert!((echo("Red 33").altitude_ft.unwrap() - 24_000.0).abs() < 1000.0);
     assert!((echo("Red 47").altitude_ft.unwrap() - 8500.0).abs() < 1000.0);
-    // across the beam of the only radar that measures heights
-    assert_eq!(echo("Red 41").altitude_ft, None);
+    // across the beam of the AWACS: its height comes from the metric radar alone, which is rough
+    assert!((echo("Red 41").altitude_ft.unwrap() - 9000.0).abs() < 2000.0);
     for pilot in ["Red 33", "Red 41", "Red 47"] {
         assert_eq!((echo(pilot).code, echo(pilot).is_friend), (None, false));
     }

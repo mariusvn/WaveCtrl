@@ -24,7 +24,7 @@ const LEAD_TICKS: u64 = 2;
 const KEPT_BLOCKS: usize = 24;
 const KEPT_PLOTS: usize = 120_000;
 /// Aircraft looked for by a radar during a tick, under which another thread costs more than it brings.
-const LEAST_SEARCHES_FOR_A_THREAD: u64 = 15_000;
+const LEAST_SEARCHES_FOR_A_THREAD: u64 = 1000;
 /// Rough sieve on the side of the beam where an aircraft is, in parts of its distance: far more than the error of the calculation.
 const SIEVE: f64 = 1e-6;
 
@@ -156,6 +156,7 @@ impl<'a> Lookout<'a> {
             station: &site.station,
             model: site.model,
             antenna,
+            stand: site.stand_at(from_s),
             terrain: &self.stage.world.terrain,
         }
     }
@@ -460,7 +461,7 @@ impl Work<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::detection::OurModel;
+    use crate::engine::OurModel;
     use crate::model::{RadarModel, radar_model};
     use crate::scan::Scan;
     use picture::geometry::offset;
@@ -485,6 +486,15 @@ mod tests {
         stage
     }
 
+    /// A radar that misses nothing.
+    struct Certain;
+
+    impl Detector for Certain {
+        fn examine(&self, _look: &Look) -> crate::detection::Answer {
+            crate::detection::Answer { echo: Ok(()), has_answered: false }
+        }
+    }
+
     fn streams(stage: &Stage, detector: &dyn Detector, until_tick: u64) -> Vec<Stream> {
         let blocks = 0..until_tick.div_ceil(BLOCK_TICKS);
         let mut streams: Vec<Stream> = blocks.map(Stream::new).collect();
@@ -496,7 +506,7 @@ mod tests {
     fn every_kind_of_radar_meets_each_aircraft_once_a_turn() {
         for (scan, turn_s) in [(Scan::Turning, 4.8), (Scan::Turning, 1.0), (Scan::AllAround, 2.0), (Scan::AllAround, 0.5)] {
             let stage = stage(scan, turn_s);
-            let streams = streams(&stage, &OurModel, 150);
+            let streams = streams(&stage, &Certain, 150);
             for flyer in 0..stage.flyers.len() {
                 let met_s: Vec<f64> = streams.iter().flat_map(|stream| &stream.sightings).filter(|(_, sighting)| sighting.flyer == flyer).map(|(_, sighting)| sighting.time_s).collect();
                 let turns = 60.0 / turn_s;
@@ -509,7 +519,7 @@ mod tests {
     #[test]
     fn a_fixed_array_sees_nothing_behind_it() {
         let stage = stage(Scan::Sector { width_deg: 120.0 }, 2.0);
-        let streams = streams(&stage, &OurModel, 150);
+        let streams = streams(&stage, &Certain, 150);
         let bearings_deg: Vec<f64> = streams.iter().flat_map(|stream| &stream.plots).map(|(_, plot)| bearing_deg([0.0, 0.0], plot.outwards)).collect();
         assert!(bearings_deg.len() > 50 && bearings_deg.iter().all(|&bearing_deg| !(61.0..299.0).contains(&bearing_deg)), "{bearings_deg:?}");
     }
@@ -543,7 +553,8 @@ mod tests {
                 antenna: sweep.antenna,
                 aircraft: &Object::default(),
                 state: &State { position: [east * 9000.0, north * 9000.0], ..State::default() },
-                echo: crate::model::Echo { nose_m2: 1.0, side_m2: 1.0, tail_m2: 1.0 },
+                body: wave::body::body_of("Su-27", &[]),
+                stand: sweep.stand,
                 terrain: sweep.terrain,
             };
             plots.push(Plot { chance: 0.0, ..crate::plot::measure(&any, &crate::detection::Answer { echo: Ok(()), has_answered: false }) });

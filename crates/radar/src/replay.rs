@@ -4,7 +4,8 @@
 //! The recording may still be growing, when a mission is followed: `Replay::grow` takes in what came. The picture of a moment is then
 //! that of the whole recording, as long as nothing about that moment comes after it was settled.
 
-use crate::detection::{Antenna, Detector, OurModel};
+use crate::detection::{Antenna, Detector};
+use crate::engine::OurModel;
 use crate::front::{BLOCK_TICKS, FrontEnd};
 use crate::model::Reason;
 use crate::plot::Plot;

@@ -131,7 +131,7 @@
         frequency_mhz: 3300.0, polarisation: Horizontal, average_power_w: 2500.0, // ITU M.1465; the same; derived from 1 MW, 1.25 us and 2000 Hz
         cell_m: 150.0, // assumed
         intervals: [(pulses: 24, rate_hz: 2000.0), (pulses: 24, rate_hz: 2300.0), (pulses: 24, rate_hz: 2700.0)], // ITU M.1465; assumed; assumed; ambiguous
-        chain: Filters, best_improvement_db: 60.0, noise_db: 3.0, // quoted from the maker; assumed; ITU M.1465
+        chain: Filters, best_improvement_db: 60.0, rejected_below_kt: 90.0, noise_db: 3.0, // quoted from the maker; assumed; ITU M.1465; assumed
         gain_db: 38.0, beam_width_deg: 1.2, beam_height_deg: 6.0, beams_in_turn: 1, // ITU M.1465 (40 dB there, more than its beam allows)
         tilt_deg: -1.5, elevation: Stacked, // assumed; APA
         lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed (ITU M.1465: 60 each way)
@@ -149,7 +149,7 @@
         frequency_mhz: 3000.0, polarisation: Horizontal, average_power_w: 1000.0, // S band: radartutorial; assumed; derived, for 13 dB of losses
         cell_m: 200.0, // assumed
         intervals: [(pulses: 24, rate_hz: 6500.0), (pulses: 24, rate_hz: 7500.0), (pulses: 24, rate_hz: 8700.0)], // assumed; ambiguous
-        chain: Filters, best_improvement_db: 50.0, noise_db: 4.0, // assumed
+        chain: Filters, best_improvement_db: 50.0, rejected_below_kt: 95.0, noise_db: 4.0, // assumed; assumed
         gain_db: 39.0, beam_width_deg: 0.75, beam_height_deg: 4.0, beams_in_turn: 2, // derived from 10 x 1.7 m (radartutorial); assumed
         tilt_deg: -1.5, elevation: Stacked, // assumed; radartutorial
         lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
@@ -167,7 +167,7 @@
         frequency_mhz: 1300.0, polarisation: Vertical, average_power_w: 15000.0, // radartutorial; ITU M.1463, a similar aircraft; the same
         cell_m: 150.0, // assumed
         intervals: [(pulses: 24, rate_hz: 5000.0), (pulses: 24, rate_hz: 5800.0), (pulses: 24, rate_hz: 7000.0)], // assumed; assumed; ITU M.1463; ambiguous
-        chain: Filters, best_improvement_db: 55.0, noise_db: 3.0, // radartutorial; assumed; ITU M.1463
+        chain: Filters, best_improvement_db: 55.0, rejected_below_kt: 90.0, noise_db: 3.0, // radartutorial; assumed; ITU M.1463; assumed
         gain_db: 30.0, beam_width_deg: 2.0, beam_height_deg: 12.0, beams_in_turn: 4, // ITU M.1463; the same; derived; assumed
         tilt_deg: -1.0, elevation: Stacked, // assumed
         lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
@@ -185,7 +185,7 @@
         frequency_mhz: 425.0, polarisation: Horizontal, average_power_w: 3900.0, // radartutorial; ITU M.1462; derived from 1 MW and 13 us
         cell_m: 200.0, // assumed
         intervals: [(pulses: 10, rate_hz: 300.0), (pulses: 10, rate_hz: 270.0), (pulses: 10, rate_hz: 330.0)], // radartutorial, one of three; assumed; ambiguous
-        chain: Canceller(delays: 2), best_improvement_db: 45.0, noise_db: 5.0, // radartutorial; assumed; ITU M.1462
+        chain: Canceller(delays: 2), best_improvement_db: 45.0, rejected_below_kt: 85.0, noise_db: 5.0, // radartutorial; assumed; ITU M.1462; assumed
         gain_db: 22.0, beam_width_deg: 7.0, beam_height_deg: 20.0, beams_in_turn: 1, // ITU M.1462; radartutorial; ITU M.1462
         tilt_deg: -1.0, elevation: Stacked, // assumed
         lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
@@ -203,7 +203,7 @@
         frequency_mhz: 435.0, polarisation: Horizontal, average_power_w: 8000.0, // UHF: maker; radartutorial; assumed
         cell_m: 100.0, // assumed
         intervals: [(pulses: 12, rate_hz: 500.0), (pulses: 12, rate_hz: 600.0), (pulses: 12, rate_hz: 700.0)], // ITU M.1462, up to 3000; ambiguous
-        chain: Filters, best_improvement_db: 60.0, noise_db: 3.0, // assumed; assumed; ITU M.1462
+        chain: Filters, best_improvement_db: 60.0, rejected_below_kt: 60.0, noise_db: 3.0, // assumed; assumed; ITU M.1462; assumed
         gain_db: 21.0, beam_width_deg: 7.0, beam_height_deg: 20.0, beams_in_turn: 1, // derived (ITU M.1462: 19); ITU M.1462; assumed
         tilt_deg: -1.0, elevation: Stacked, // assumed
         lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
