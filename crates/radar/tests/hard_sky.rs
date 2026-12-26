@@ -363,3 +363,52 @@ fn silent_aircraft_in_formation_keep_their_tracks() {
         }
     }
 }
+
+/// Of the picture before an early warning radar of 12 s and one that does not part neighbours, from `from_s` on: the most tracks at once, how
+/// many there are on average, and the share of those still followed that are over a mile from every aircraft.
+fn tracks_of_silent_ones(count: usize, from_s: u32, duration_s: u32, place: &dyn Fn(usize, f64) -> Flat) -> (usize, f64, f64) {
+    let radars = vec![station("FPS-117", [0.0, 0.0]), station("p-19 s-125 sr", [8_000.0, -5_000.0])];
+    let flights = (0..count).map(|rank| aircraft(rank as u64 + 1, None, duration_s as f64, 7000.0, |time_s| place(rank, time_s))).collect();
+    let mut replay = replay(radars, flights, duration_s as f64, OurModel);
+    let (mut most, mut shown, mut far) = (0, 0, 0);
+    for second in from_s..duration_s {
+        let picture = replay.picture_at(second as f64);
+        let is_far = |track: &&Track| {
+            let is_near = |rank: usize| distance_m(track.position, place(rank, second as f64)) < 1852.0;
+            track.coasting_s.is_none() && !(0..count).any(is_near)
+        };
+        most = most.max(picture.tracks.len());
+        shown += picture.tracks.len();
+        far += picture.tracks.iter().filter(is_far).count();
+    }
+    (most, shown as f64 / (duration_s - from_s) as f64, far as f64 / shown.max(1) as f64)
+}
+
+#[test]
+fn a_silent_formation_that_turns_back_together_makes_no_ghosts() {
+    const SPEED_MPS: f64 = 220.0;
+    const TURN_S: f64 = 240.0;
+    // half a turn of 5 km of radius, 120 km away
+    let place = |rank: usize, time_s: f64| {
+        let angle = ((time_s - TURN_S) * SPEED_MPS / 5000.0).clamp(0.0, PI);
+        let after_m = SPEED_MPS * (time_s - TURN_S - PI * 5000.0 / SPEED_MPS).max(0.0);
+        let north_m = 140_000.0 - SPEED_MPS * time_s.min(TURN_S) - 5000.0 * angle.sin() + after_m;
+        [20_000.0 + rank as f64 * 1200.0 + 5000.0 * (1.0 - angle.cos()), north_m]
+    };
+    let (most, mean, far) = tracks_of_silent_ones(4, 60, 480, &place);
+    assert!(most <= 4 && far < 0.05, "{most} at most, {mean:.1} on average, {:.1} % far away", 100.0 * far);
+}
+
+#[test]
+fn a_dogfight_of_silent_aircraft_makes_few_ghosts() {
+    const SPEED_MPS: f64 = 250.0;
+    // 4 g each, on circles that cross, one way and the other
+    let radius_m = SPEED_MPS * SPEED_MPS / (4.0 * 9.81);
+    let place = |rank: usize, time_s: f64| {
+        let side = if rank % 2 == 0 { 1.0 } else { -1.0 };
+        let (sine, cosine) = (side * time_s * SPEED_MPS / radius_m + rank as f64).sin_cos();
+        [10_000.0 + rank as f64 * 1500.0 + radius_m * cosine, 100_000.0 + (rank / 2) as f64 * 2000.0 + radius_m * sine]
+    };
+    let (most, mean, far) = tracks_of_silent_ones(4, 30, 300, &place);
+    assert!(mean <= 5.0 && far < 0.05, "{most} at most, {mean:.1} on average, {:.1} % far away", 100.0 * far);
+}
