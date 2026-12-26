@@ -4,7 +4,7 @@
 use super::site::Passage;
 use super::video::Ground;
 use super::{EchoStudy, Measured, Miss, Pass, RangeDoppler, Term};
-use crate::engine::{Machine, Passing, machine, pass, with_returns};
+use crate::engine::{EVEN_CHANCE, Machine, Passing, machine, pass, why, with_returns};
 use crate::plot::Plot;
 use picture::geometry::{METRES_PER_FOOT, bearing_deg};
 use wave::ground::near_gain;
@@ -67,6 +67,10 @@ pub fn study(terrain: &Terrain, radar_index: usize, passages: &[Passage], truth:
     let model = last.post.model;
     let machine = machine(model.radar);
     let budget = budget(machine, model.radar, &passing);
+    let (met, radar) = (&passing.met, model.radar);
+    let chance = met.chance(machine, radar);
+    let filters_db = machine.receiver.filter_loss_db(met.ground, met.away_mps).max(0.0);
+    let taken_db = if met.is_taken_as_still(machine, radar) { filters_db.max(radar.best_improvement_db) } else { filters_db };
     let received_dbm = budget.iter().map(|(_, decibels)| decibels).sum::<f64>();
     let noise_dbm = machine.receiver.noise_dbm();
     Some(EchoStudy {
@@ -83,7 +87,9 @@ pub fn study(terrain: &Terrain, radar_index: usize, passages: &[Passage], truth:
         received_dbm,
         noise_dbm,
         pulse_db: received_dbm - noise_dbm,
-        chance: passing.met.chance(machine, model.radar),
+        taken_db,
+        reason: (chance < EVEN_CHANCE).then(|| why(&last.look(terrain), machine, met)),
+        chance,
         passes,
         measured: passing.plot.as_ref().map(measured),
         speeds: Some(speeds(terrain, last)),

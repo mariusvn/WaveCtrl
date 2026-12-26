@@ -17,6 +17,7 @@ pub use study::{Truth, passes, study};
 pub use video::{TurnOfVideo, beam, turn_of_video, video};
 pub use wave_cut::wave_cut;
 
+use crate::model::Reason;
 use picture::Flat;
 
 /// What one looks at with a radar.
@@ -169,6 +170,8 @@ pub enum Term {
     Elevation,
     Aircraft,
     Losses,
+    /// What the filters take of it with the echoes of the ground: not in `EchoStudy::budget`, which ends before them.
+    Filters,
 }
 
 /// One turn of the radar over an aircraft.
@@ -218,6 +221,10 @@ pub struct EchoStudy {
     pub noise_dbm: f64,
     /// Of one pulse, over the noise.
     pub pulse_db: f64,
+    /// What the filters then take away with the ground: an echo that does not move goes with it.
+    pub taken_db: f64,
+    /// Why it is seen less than every other turn; none when it is seen.
+    pub reason: Option<Reason>,
     /// In one turn, 0 to 1.
     pub chance: f64,
     /// The last ones, the oldest first.

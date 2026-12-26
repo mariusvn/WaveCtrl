@@ -186,6 +186,7 @@ fn a_budget_adds_up_to_the_strength_of_the_engine() {
                 let sum: f64 = study.budget.iter().map(|(_, decibels)| decibels).sum();
                 assert!((sum - study.received_dbm).abs() < 1e-9 && (study.received_dbm - study.noise_dbm - study.pulse_db).abs() < 1e-9);
                 assert!((0.0..=1.0).contains(&study.chance) && study.budget.len() == 7);
+                assert!(study.reason.is_some() == (study.chance < 0.5) && study.taken_db >= 0.0);
                 let speeds = study.speeds.unwrap();
                 assert_eq!(speeds.strength_db.len(), speeds.cells * speeds.speeds);
                 count += 1;

@@ -6,12 +6,14 @@ use crate::app::App;
 use crate::charts;
 use crate::control::draw;
 use crate::control::radars::kind_text;
+use crate::debrief::words;
 use crate::mode::Panel;
 use crate::widgets::{self, Cell, Column, GOOD};
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use i18n::tr;
 use picture::geometry::{METRES_PER_NM, MPS_PER_KNOT, bearing_deg, distance_m};
 use picture::{RadarState, RadarStatus};
+use radar::Reason;
 use radar::inspection::{self, EchoStudy, Miss, Pass, Term};
 use ui::icons::{self, icon};
 use ui::theme;
@@ -255,20 +257,38 @@ fn term_text(term: Term) -> &'static str {
         Term::Elevation => tr!("Height in the beam"),
         Term::Aircraft => tr!("Size of the aircraft"),
         Term::Losses => tr!("Losses in the radar"),
+        Term::Filters => tr!("Taken away with the ground"),
+    }
+}
+
+/// In one line, why it is seen or not.
+fn verdict(app: &App, study: &EchoStudy) -> String {
+    let radar = super::radars(app).get(study.radar).map(|radar| radar.name.as_str()).unwrap_or_default();
+    match &study.reason {
+        None => tr!("Seen at most turns").to_string(),
+        // the sentence is about all radars
+        Some(reason @ Reason::OutOfRange { .. }) => words::short(reason).to_string(),
+        Some(reason) => words::sentence(reason, radar),
     }
 }
 
 fn strength(app: &App, ui: &mut Ui) {
     let Some(study) = study(app) else { return nothing(ui) };
     const ROW: f32 = 23.0;
-    ui.add_space(6.0);
+    ui.add_space(4.0);
+    let (row, response) = draw::row(ui, 22.0, Sense::hover());
+    let verdict = verdict(app, study);
+    let color = if study.reason.is_none() { GOOD } else { theme::ERROR };
+    draw::put(ui, pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, draw::cut(ui, &verdict, draw::body(), color, row.width() - 17.0));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &verdict));
+    let terms: Vec<(Term, f64)> = study.budget.iter().copied().chain([(Term::Filters, -study.taken_db)]).collect();
     // each bar starts where the one before ended
     let mut ends = vec![0.0];
-    for (_, decibels) in &study.budget {
+    for (_, decibels) in &terms {
         ends.push(ends[ends.len() - 1] + decibels);
     }
     let (least, most) = (ends.iter().copied().fold(0.0, f64::min), ends.iter().copied().fold(0.0, f64::max));
-    for (i, &(term, decibels)) in study.budget.iter().enumerate() {
+    for (i, &(term, decibels)) in terms.iter().enumerate() {
         let (row, _) = draw::row(ui, ROW, Sense::hover());
         let middle = row.center().y;
         let value = if i == 0 { i18n::format_decimal(decibels, 0) } else { charts::signed(decibels, if decibels.abs() < 9.95 { 1 } else { 0 }) };
@@ -279,7 +299,7 @@ fn strength(app: &App, ui: &mut Ui) {
         let (from, to) = (x(ends[i]), x(ends[i + 1]));
         let bar = Rect::from_x_y_ranges(from.min(to)..=from.max(to).max(from.min(to) + 2.0), middle - 6.0..=middle + 6.0);
         ui.painter().rect_filled(bar, 2.0, if decibels < 0.0 { charts::GREY } else { charts::BLUE });
-        if i + 1 < study.budget.len() {
+        if i + 1 < terms.len() {
             ui.painter().vline(to, middle + 7.0..=middle + ROW - 7.0, Stroke::new(1.0_f32, theme::DISABLED));
         }
     }
@@ -293,7 +313,7 @@ fn strength(app: &App, ui: &mut Ui) {
     for (name, value, color) in [
         (tr!("Received"), tr!("{power} dBm", power = decibels(study.received_dbm)), charts::BRIGHT),
         (tr!("Noise of the receiver"), tr!("{power} dBm", power = decibels(study.noise_dbm)), theme::MENU_TEXT),
-        (tr!("One pulse over the noise"), tr!("{strength} dB", strength = decibels(study.pulse_db)), judged(study.pulse_db > 0.0)),
+        (tr!("One pulse over the noise"), tr!("{strength} dB", strength = decibels(study.pulse_db)), if study.pulse_db > 0.0 { theme::MENU_TEXT } else { theme::ERROR }),
         (tr!("Chance to be seen each turn"), tr!("{chance} %", chance = chance), judged(chance >= 50.0)),
     ] {
         let (row, _) = draw::row(ui, 22.0, Sense::hover());
