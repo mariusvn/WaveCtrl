@@ -526,7 +526,9 @@ impl Tracker {
     }
 
     pub fn drop_lost(&mut self, time_s: f64, models: &[&RadarModel]) {
-        self.tracks.retain(|track| time_s - track.last_plot_s <= TRACK_LIFE_S);
+        // one that goes nobody knows where is of no use once it is missed
+        let is_nowhere = |track: &Live| track.code.is_none() && !track.is_velocity_known && track.is_coasting(time_s, models);
+        self.tracks.retain(|track| time_s - track.last_plot_s <= TRACK_LIFE_S && !is_nowhere(track));
         for track in &mut self.tracks {
             if track.is_code_doubtful && time_s - track.code_heard_s > CODE_LIFE_S {
                 (track.code, track.friend_heard_s, track.is_code_doubtful) = (None, None, false);
@@ -731,7 +733,7 @@ impl Live {
 
     /// What that plot would be worth to it.
     fn belief_in(&self, plot: &Plot, fit: &Fit, model: &RadarModel) -> Belief {
-        if matches!(plot.reply, Reply::Valid { .. }) {
+        if plot.code().is_some() {
             return Belief { faith: MOST_FAITH as f32, is_sure: true };
         }
         let missed = self.missed_before(plot, model) * -(1.0 - FAITHFUL_CHANCE).ln();
@@ -802,7 +804,7 @@ impl Live {
 
     /// False when it does not take the plot: nothing flies so, unless the plot is surely its own.
     fn refresh(&mut self, plot: &Plot, model: &RadarModel, is_sure: bool) -> bool {
-        if !self.follow(plot, is_sure || matches!(plot.reply, Reply::Valid { .. })) {
+        if !self.follow(plot, is_sure || plot.code().is_some()) {
             return false;
         }
         if let Some(height) = plot.height {
