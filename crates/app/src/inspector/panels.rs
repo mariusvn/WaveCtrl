@@ -412,3 +412,51 @@ pub fn pass_text(session: &crate::session::Session, pass: &Pass) -> String {
     };
     format!("{text}\n{why}")
 }
+
+/// What the last plot said. While a mission goes on, where the track is, without the errors of one radar.
+fn measures(app: &App, ui: &mut Ui) {
+    let columns = [Column::left(tr!("Measure"), 117.0), Column::right(tr!("Value"), 92.0), Column::right(tr!("Error"), 171.0)];
+    let unknown = |why: &str| [Cell::weak(tr!("not measured")), Cell::weak(why)];
+    let Some(radar) = super::radars(app).get(app.inspector.radar) else { return };
+    let why_no_altitude = if radar.measures_altitude { String::new() } else { tr!("2D radar").to_string() };
+    let rows = if let Some(study) = study(app) {
+        let Some(measured) = &study.measured else { return ui::panels::message(ui, tr!("Not seen in the last turn: nothing is measured")) };
+        let error_nm = i18n::format_decimal(measured.error_distance_m / METRES_PER_NM, 2);
+        let speed = measured.closing_mps.map_or_else(
+            || unknown(""),
+            |(closing_mps, error_mps)| {
+                let error = tr!("± {error} kt", error = (error_mps / MPS_PER_KNOT).round());
+                [Cell::new(tr!("{speed} kt", speed = charts::signed(closing_mps / MPS_PER_KNOT, 0).trim_start_matches('+'))), Cell::weak(error)]
+            },
+        );
+        let altitude = measured.altitude_ft.map_or_else(|| unknown(&why_no_altitude), |(altitude_ft, error_ft)| [Cell::new(widgets::feet(altitude_ft)), Cell::weak(tr!("± {error} ft", error = i18n::group_digits(error_ft.round() as i64)))]);
+        let code = measured.code.map_or_else(|| [Cell::weak(tr!("no answer")), Cell::new("")], |code| [Cell::new(format!("{code:04}")), Cell::new("")]);
+        vec![
+            (tr!("Distance"), [Cell::new(charts::miles(measured.distance_m)), Cell::weak(tr!("± {error} NM", error = error_nm))]),
+            (tr!("Bearing"), [Cell::new(precise_bearing(app, measured.bearing_deg)), Cell::weak(format!("± {}°", i18n::format_decimal(measured.error_bearing_deg, 2)))]),
+            (tr!("Speed towards it"), speed),
+            (tr!("Altitude"), altitude),
+            (tr!("Code"), code),
+        ]
+    } else {
+        let Some(Aim::Track(number)) = app.inspector.aim else { return nothing(ui) };
+        let (Some(contact), Some(place)) = (contact_of(app, number), target_place(app)) else { return nothing(ui) };
+        let altitude = contact.track.altitude_ft.map_or_else(|| unknown(&why_no_altitude), |altitude_ft| [Cell::new(widgets::feet(altitude_ft)), Cell::new("")]);
+        let code = contact.track.code.map_or_else(|| [Cell::weak(tr!("no answer")), Cell::new("")], |code| [Cell::new(format!("{code:04}")), Cell::new("")]);
+        vec![
+            (tr!("Distance"), [Cell::new(charts::miles(distance_m(radar.position, place))), Cell::new("")]),
+            (tr!("Bearing"), [Cell::new(bearing_text(app, bearing_deg(radar.position, place))), Cell::new("")]),
+            (tr!("Altitude"), altitude),
+            (tr!("Code"), code),
+        ]
+    };
+    let rows: Vec<Vec<Cell>> = rows.into_iter().map(|(name, [value, error])| vec![Cell::new(name), value, error]).collect();
+    widgets::table(ui, &columns, &rows, None);
+}
+
+/// "354.9°", magnetic.
+fn precise_bearing(app: &App, bearing_deg: f64) -> String {
+    let tenths = ((bearing_deg - app.chart.variation_deg).rem_euclid(360.0) * 10.0).round() as u32 % 3600;
+    let tenths = if tenths == 0 { 3600 } else { tenths };
+    format!("{}°", i18n::format_decimal(f64::from(tenths) / 10.0, 1))
+}
