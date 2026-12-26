@@ -6,7 +6,7 @@ use crate::plot::mix;
 use crate::scan::Beams;
 use crate::engine::machine;
 use crate::sites::{carried_antenna, is_during, station_on, working_periods};
-use crate::stand::{Posting, Stand, postings, prepare};
+use crate::stand::{Moorings, Posting, Stand, postings_after, prepare};
 use picture::{RadarState, RadarStatus};
 use std::sync::Arc;
 use wave::body::{Body, body_of};
@@ -28,6 +28,8 @@ pub(crate) struct Site {
     pub beams: Beams,
     /// Where it stands, one after the other.
     pub postings: Vec<Posting>,
+    /// Of its carrier until the samples that were thinned.
+    moorings: Option<Moorings>,
 }
 
 pub(crate) struct Flyer {
@@ -56,9 +58,9 @@ impl Site {
     }
 }
 
-fn postings_of(world: &World, station: &Station, model: &RadarModel) -> Vec<Posting> {
+fn postings_of(world: &World, station: &Station, model: &RadarModel, moorings: Option<&Moorings>) -> Vec<Posting> {
     let pulse_level_db = machine(model.radar).pulse_level_db;
-    let postings = postings(world, station.mount, model.radar, Wind::default(), pulse_level_db);
+    let postings = postings_after(moorings, world, station.mount, model.radar, Wind::default(), pulse_level_db);
     if !postings.is_empty() {
         return postings;
     }
@@ -86,8 +88,8 @@ impl Stage {
                     Some(index) => (working_periods(model, &objects[index]), None),
                     None => (vec![(f64::NEG_INFINITY, f64::INFINITY)], crate::sites::antenna_at(&world, &station, 0.0)),
                 };
-                let postings = postings_of(&world, &station, model);
-                sites.push(Site { station, model, carrier, periods, fixed_antenna, beams, postings });
+                let postings = postings_of(&world, &station, model, None);
+                sites.push(Site { station, model, carrier, periods, fixed_antenna, beams, postings, moorings: None });
             }
         }
         let flyers = objects.iter().enumerate().filter(|(_, object)| is_flyer(object));
@@ -135,7 +137,7 @@ impl Stage {
                 for (model, station) in radars_of(&station) {
                     let beams = Beams::new(model.scan, model.turn_s, self.sites.len() as f64 * PHASE_STEP_DEG);
                     self.models.push(model);
-                    self.sites.push(Site { station, model, carrier: Some(index), periods: Vec::new(), fixed_antenna: None, beams, postings: Vec::new() });
+                    self.sites.push(Site { station, model, carrier: Some(index), periods: Vec::new(), fixed_antenna: None, beams, postings: Vec::new(), moorings: None });
                 }
             }
         }
@@ -143,10 +145,21 @@ impl Stage {
         for site in &mut self.sites {
             if let Some(carrier) = site.carrier {
                 site.periods = working_periods(site.model, &objects[carrier]);
-                site.postings = postings_of(world, &site.station, site.model);
+                site.postings = postings_of(world, &site.station, site.model, site.moorings.as_ref());
             }
         }
         changed_s
+    }
+
+    /// Keeps fewer samples between two moments (`Recording::thin`); the radars stay where they stood.
+    pub fn thin(&mut self, from_s: f64, to_s: f64) {
+        let recording = &mut Arc::make_mut(&mut self.world).recording;
+        for site in &mut self.sites {
+            if let Some(carrier) = site.carrier {
+                site.moorings = Moorings::followed(site.moorings.as_ref(), &recording.objects[carrier], to_s);
+            }
+        }
+        recording.thin(from_s, to_s);
     }
 
     pub fn carrier(&self, site: &Site) -> Option<&Object> {
@@ -293,5 +306,26 @@ mod tests {
                 assert_eq!(heights_m, [site.model.mast_m; 2], "{kind}, {}", site.station.name);
             }
         }
+    }
+
+    /// A ship that slows down to a stop, followed for an hour: its samples are thinned in the middle of its stay.
+    #[test]
+    fn a_ship_at_anchor_keeps_its_stand_when_its_past_is_thinned() {
+        let place_m = |time_s: f64| -60_000.0 + if time_s < 600.0 { 8.0 * time_s - time_s * time_s / 150.0 } else { 2400.0 + 8.0 * (time_s - 3000.0).max(0.0) };
+        let samples = |from: u32, to: u32| (from..to).map(|second| Sample::new(f64::from(second), [place_m(second.into()), 0.0], 0.0, 90.0)).collect::<Vec<_>>();
+        let told = |stage: &Stage| -> Vec<(f64, f64, u64)> { stage.sites[0].postings.iter().map(|posting| (posting.from_s, posting.to_s, posting.stand.key)).collect() };
+        let whole = told(&alone("MOSCOW", &["Sea"], samples(0, 3600)));
+        // under way, at anchor, under way, and maybe at anchor
+        assert_eq!(whole.len(), 4, "{whole:?}");
+        let mut live = alone("MOSCOW", &["Sea"], samples(0, 100));
+        for minute in 1..36 {
+            let known = &live.world.recording.objects[0];
+            let piece = Object { samples: samples(minute * 100, (minute + 1) * 100), ..known.clone() };
+            live.grow(Recording { duration_s: f64::from(minute + 1) * 100.0, objects: vec![piece], ..Recording::default() });
+            let to_s = f64::from(minute * 100) - 300.0;
+            live.thin((to_s - 100.0).max(0.0), to_s.max(0.0));
+        }
+        assert!(live.world.recording.objects[0].samples.len() < 1000);
+        assert_eq!(told(&live), whole);
     }
 }
