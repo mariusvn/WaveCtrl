@@ -120,6 +120,20 @@ pub fn button(ui: &mut Ui, text: &str, kind: ButtonKind, max_width: f32) -> Resp
     response
 }
 
+/// The same button, which ends at `right`; returns where it is.
+pub fn button_before(ui: &mut Ui, right: Pos2, id: egui::Id, text: &str) -> (Rect, Response) {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), body(), hex(0xdfe3e8));
+    let size = Vec2::new((galley.size().x + 16.0).ceil(), 22.0);
+    let rect = Rect::from_min_size(egui::pos2((right.x - size.x).round(), (right.y - 11.0).round()), size);
+    let response = ui.interact(rect, id, Sense::click());
+    let is_lit = response.hovered() && !response.is_pointer_button_down_on();
+    let border = if response.has_focus() { theme::FOCUS } else if is_lit { hex(0x454a52) } else { hex(0x3b4047) };
+    ui.painter().rect(rect, 3.0, if is_lit { hex(0x32363d) } else { hex(0x2a2d33) }, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    put(ui, rect.center(), Align2::CENTER_CENTER, galley);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
+    (rect, response)
+}
+
 pub struct Segment<'a> {
     pub text: &'a str,
     pub is_on: bool,
@@ -130,6 +144,15 @@ pub struct Segment<'a> {
 
 /// Switches joined in one 24-point frame that ends at `right`; returns where they are and the one that was clicked.
 pub fn segments(ui: &mut Ui, right: Pos2, id: egui::Id, segments: &[Segment]) -> (Rect, Option<usize>) {
+    segments_of_height(ui, right, id, segments, 24.0)
+}
+
+/// Same, for a title strip.
+pub fn low_segments(ui: &mut Ui, right: Pos2, id: egui::Id, segments: &[Segment]) -> (Rect, Option<usize>) {
+    segments_of_height(ui, right, id, segments, 20.0)
+}
+
+fn segments_of_height(ui: &mut Ui, right: Pos2, id: egui::Id, segments: &[Segment], height: f32) -> (Rect, Option<usize>) {
     let color = |segment: &Segment| match segment.is_on {
         true if segment.fill_on == PRIMARY => Color32::WHITE,
         true => theme::SEL_TEXT,
@@ -138,7 +161,7 @@ pub fn segments(ui: &mut Ui, right: Pos2, id: egui::Id, segments: &[Segment]) ->
     let galleys: Vec<Arc<Galley>> = segments.iter().map(|segment| ui.painter().layout_no_wrap(segment.text.to_string(), body(), color(segment))).collect();
     let width = |galley: &Arc<Galley>| (galley.size().x + 21.0).round();
     let total: f32 = galleys.iter().map(width).sum::<f32>() + 1.0;
-    let frame = Rect::from_min_size(egui::pos2((right.x - total).round(), (right.y - 12.0).round()), Vec2::new(total, 24.0));
+    let frame = Rect::from_min_size(egui::pos2((right.x - total).round(), (right.y - height / 2.0).round()), Vec2::new(total, height));
     let line = Stroke::new(1.0_f32, FIELD_LINE);
     ui.painter().rect_filled(frame, 3.0, hex(0x1a1c20));
     let mut clicked = None;

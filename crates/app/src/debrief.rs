@@ -196,7 +196,7 @@ fn draw_hidden(app: &App, canvas: &mut Canvas, on_scope: &[Unseen]) {
     }
 }
 
-fn dashed_circle(canvas: &mut Canvas, centre: egui::Pos2, radius: f32, color: Color32) {
+pub fn dashed_circle(canvas: &mut Canvas, centre: egui::Pos2, radius: f32, color: Color32) {
     const SEGMENTS: usize = 36;
     let points: Vec<egui::Pos2> = (0..=SEGMENTS).map(|i| centre + Vec2::angled(i as f32 / SEGMENTS as f32 * std::f32::consts::TAU) * radius).collect();
     canvas.dashed_polyline(&points, 2.0, color, 4.0, 3.33);

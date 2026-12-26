@@ -88,7 +88,8 @@ fn is_working(radar: &RadarStatus) -> bool {
     radar.state == RadarState::Working
 }
 
-fn color(radar: usize) -> Color32 {
+/// Of a radar, by its index in the picture.
+pub fn color(radar: usize) -> Color32 {
     COLORS[radar % COLORS.len()]
 }
 

@@ -3,7 +3,7 @@
 use crate::app::App;
 use crate::control::{controllers, coordination, flight, radars, radio, sectors};
 use crate::mode::Panel;
-use crate::{approach, coverage, debrief};
+use crate::{approach, coverage, debrief, inspector};
 use egui::Ui;
 use ui::panels::{Dock, PanelHost, PanelId, Panels};
 
@@ -22,6 +22,11 @@ pub fn has_something(app: &App, panel: Panel) -> bool {
         Coordination => !session.plans.is_empty() && !app.chart.sectors.is_empty(),
         ChosenPoint | RadarDetails | LineOfSight => !session.picture().radars.is_empty(),
         SayNow | Sequence | ApproachSettings | BrokenOff | Spacing => !app.chart.airfields.is_empty(),
+        InspectedRadar => !session.picture().radars.is_empty(),
+        AircraftInRange => inspector::lists_aircraft(app),
+        // the strength of one aircraft is the truth: of a recording alone
+        EchoStrength | TurnAfterTurn => inspector::studies_aircraft(app) && !session.is_live(),
+        Measures => inspector::studies_aircraft(app),
         // until DCS is asked
         Check => false,
         _ => true,
@@ -69,6 +74,7 @@ impl PanelHost for App {
             Detection | CoverageRadars | ChosenPoint | RadarDetails | Answers | LineOfSight => coverage::panel_note(self, panel),
             SayNow | Sequence | ApproachSettings | BrokenOff | Spacing => approach::panel_note(self, panel),
             Unseen | Why | Check | Done | Timeline => debrief::panel_note(self, panel),
+            InspectedRadar | EchoStrength | TurnAfterTurn | Measures | AircraftInRange => inspector::panel_note(self, panel),
         }
     }
     fn panel_body(&mut self, ui: &mut Ui, panel: PanelId) {
@@ -85,6 +91,7 @@ impl PanelHost for App {
             Detection | CoverageRadars | ChosenPoint | RadarDetails | Answers | LineOfSight => coverage::panel(self, ui, panel),
             SayNow | Sequence | ApproachSettings | BrokenOff | Spacing => approach::panel(self, ui, panel),
             Unseen | Why | Check | Done | Timeline => debrief::panel(self, ui, panel),
+            InspectedRadar | EchoStrength | TurnAfterTurn | Measures | AircraftInRange => inspector::panel(self, ui, panel),
         }
     }
 }
