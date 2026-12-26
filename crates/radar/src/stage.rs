@@ -56,6 +56,15 @@ impl Site {
         let index = self.postings.partition_point(|posting| posting.from_s <= time_s).saturating_sub(1);
         &self.postings[index].stand
     }
+
+    /// Where it works before that moment: a ship under way will only be at anchor after the end of what is known of it.
+    fn stands_until(&self, end_s: f64) -> impl Iterator<Item = &Arc<Stand>> {
+        let is_used = move |posting: &&Posting| {
+            let works = |&(from_s, to_s): &(f64, f64)| from_s < posting.to_s && posting.from_s < to_s && from_s <= end_s;
+            posting.from_s <= end_s && self.periods.iter().any(works)
+        };
+        self.postings.iter().filter(is_used).map(|posting| &posting.stand)
+    }
 }
 
 fn postings_of(world: &World, station: &Station, model: &RadarModel, moorings: Option<&Moorings>) -> Vec<Posting> {
@@ -95,7 +104,7 @@ impl Stage {
         let flyers = objects.iter().enumerate().filter(|(_, object)| is_flyer(object));
         let flyers = flyers.map(|(index, object)| Flyer { id: object.id, object: index, body: body_of(&object.kind, &object.tags), entropy: entropy_of(object) }).collect();
         // the grounds of all radars together: the first picture needs them
-        let stands: Vec<Arc<Stand>> = sites.iter().flat_map(|site: &Site| site.postings.iter().map(|posting| posting.stand.clone())).collect();
+        let stands: Vec<Arc<Stand>> = sites.iter().flat_map(|site: &Site| site.stands_until(world.recording.duration_s)).cloned().collect();
         prepare(&stands);
         let models = sites.iter().map(|site| site.model).collect();
         Stage { side, sites, models, flyers, world }
@@ -327,5 +336,14 @@ mod tests {
         }
         assert!(live.world.recording.objects[0].samples.len() < 1000);
         assert_eq!(told(&live), whole);
+    }
+
+    #[test]
+    fn no_ground_is_made_for_where_a_ship_never_stands() {
+        let sails = |from: u32, to: u32| (from..to).map(|second| Sample::new(f64::from(second), [-60_000.0 + 9.0 * f64::from(second), 0.0], 0.0, 90.0)).collect::<Vec<_>>();
+        let fixed = |stage: &Stage| stage.sites[0].postings.iter().filter(|posting| posting.stand.antenna.is_some()).map(|posting| posting.stand.is_ready()).collect::<Vec<_>>();
+        // `alone` ends at 200 s: under way until then, or at anchor since 160 s
+        assert_eq!(fixed(&alone("MOSCOW", &["Sea"], sails(0, 200))), [false]);
+        assert_eq!(fixed(&alone("MOSCOW", &["Sea"], sails(0, 100))), [true]);
     }
 }

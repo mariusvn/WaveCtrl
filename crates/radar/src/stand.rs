@@ -101,6 +101,12 @@ impl Stand {
         self.ground_with(std::thread::available_parallelism().map_or(1, NonZero::get).min(SECTORS))
     }
 
+    /// Whether its ground is made.
+    #[cfg(test)]
+    pub(crate) fn is_ready(&self) -> bool {
+        self.ground.get().is_some()
+    }
+
     fn ground_with(&self, threads: usize) -> Option<&Ground> {
         let Antenna { position, altitude_m, .. } = self.antenna.filter(|_| !self.terrain.is_flat())?;
         Some(self.ground.get_or_init(|| {
