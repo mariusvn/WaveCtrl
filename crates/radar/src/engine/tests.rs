@@ -34,6 +34,10 @@ impl Default for Flight {
 impl Sky {
     /// Each flight is where it is said to be at `NOON_S`.
     fn new(radar: &str, flights: &[Flight]) -> Sky {
+        Sky::with_mast(radar, 25.0, flights)
+    }
+
+    fn with_mast(radar: &str, mast_m: f64, flights: &[Flight]) -> Sky {
         let object = |(index, flight): (usize, &Flight)| {
             let place = offset([0.0, 0.0], flight.bearing_deg, flight.range_nm * METRES_PER_NM);
             let at = |time_s: f64| {
@@ -51,7 +55,7 @@ impl Sky {
             }
         };
         let recording = Recording { duration_s: 400.0, objects: flights.iter().enumerate().map(object).collect(), ..Recording::default() };
-        let station = Station { name: "Test".into(), kind: radar.into(), mount: Mount::Fixed { position: [0.0, 0.0], mast_m: 25.0 }, side: Side::Blue };
+        let station = Station { name: "Test".into(), kind: radar.into(), mount: Mount::Fixed { position: [0.0, 0.0], mast_m }, side: Side::Blue };
         let world = World { recording, terrain: Terrain::flat(), stations: vec![station], airports: Vec::new() };
         Sky { stage: Stage::new(Arc::new(world), Side::Blue) }
     }
@@ -128,6 +132,21 @@ fn a_helicopter_that_hovers_becomes_ground_and_its_blades_show_it_to_old_radars(
     // above the sea some heights lie between two lobes
     let seen = [400.0, 700.0, 1000.0, 1300.0].map(|altitude_m| Sky::new("p-19 s-125 sr", &[Flight { altitude_m, ..hovering() }]).seen());
     assert!(seen.iter().any(|count| *count > 5), "{seen:?}");
+}
+
+#[test]
+fn a_radar_in_flight_sees_what_flies_under_it() {
+    for (radar, nearest_nm) in [("E-3A", 10.0), ("A-50", 10.0), ("KJ-2000", 10.0), ("E-2C", 20.0), ("E-2D", 20.0)] {
+        for altitude_m in [500.0, 5000.0] {
+            for range_nm in [nearest_nm, 30.0] {
+                let sky = Sky::with_mast(radar, 9000.0, &[Flight { altitude_m, range_nm, ..Flight::default() }]);
+                assert!(sky.reason().is_none() && sky.seen() > 60, "{radar} at {altitude_m} m, {range_nm} NM: {:?}, {}", sky.reason(), sky.seen());
+            }
+        }
+    }
+    // too steep for a fan that is not moved: the reason and the coverage say the same
+    let under = Sky::with_mast("E-2C", 9000.0, &[Flight { altitude_m: 500.0, range_nm: 12.0, ..Flight::default() }]);
+    assert_eq!(under.reason(), Some(Reason::BelowBeam));
 }
 
 #[test]

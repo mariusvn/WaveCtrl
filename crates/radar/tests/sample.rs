@@ -125,7 +125,9 @@ fn the_picture_of_the_mock_ups() {
     }
     let echo = |pilot: &str| track_near(&picture, &truth(replay.world(), pilot, 300.0)).unwrap_or_else(|| panic!("{pilot} is not seen"));
     assert!((echo("Red 33").altitude_ft.unwrap() - 24_000.0).abs() < 1000.0);
-    assert!((echo("Red 47").altitude_ft.unwrap() - 8500.0).abs() < 1000.0);
+    // three times the error that the table gives to the radar aircraft which measures it
+    let altitude_ft = echo("Red 47").altitude_ft.unwrap();
+    assert!((altitude_ft - 8500.0).abs() < 3000.0, "{altitude_ft} ft");
     // across the beam of the AWACS: its height comes from the metric radar alone, which is rough
     assert!((echo("Red 41").altitude_ft.unwrap() - 9000.0).abs() < 2000.0);
     for pilot in ["Red 33", "Red 41", "Red 47"] {

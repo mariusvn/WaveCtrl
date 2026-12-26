@@ -133,7 +133,7 @@
         intervals: [(pulses: 24, rate_hz: 2000.0), (pulses: 24, rate_hz: 2300.0), (pulses: 24, rate_hz: 2700.0)], // ITU M.1465; assumed; assumed; ambiguous
         chain: Filters, best_improvement_db: 60.0, rejected_below_kt: 90.0, noise_db: 3.0, // quoted from the maker; assumed; ITU M.1465; assumed
         gain_db: 38.0, beam_width_deg: 1.2, beam_height_deg: 6.0, beams_in_turn: 1, // ITU M.1465 (40 dB there, more than its beam allows)
-        tilt_deg: -1.5, elevation: Stacked, // assumed; APA
+        tilt_deg: -42.0, elevation: Stacked, // derived: half its height over the lowest; APA
         lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed (ITU M.1465: 60 each way)
         reference: (echo_m2: 5.0, range_nm: 216.0, chance: 0.5), // radartutorial's range; its echo assumed
         instrumented_range_nm: 250.0, ceiling_ft: 100000.0, // mock-ups; assumed
@@ -151,7 +151,7 @@
         intervals: [(pulses: 24, rate_hz: 6500.0), (pulses: 24, rate_hz: 7500.0), (pulses: 24, rate_hz: 8700.0)], // assumed; ambiguous
         chain: Filters, best_improvement_db: 50.0, rejected_below_kt: 95.0, noise_db: 4.0, // assumed; assumed
         gain_db: 39.0, beam_width_deg: 0.75, beam_height_deg: 4.0, beams_in_turn: 2, // derived from 10 x 1.7 m (radartutorial); assumed
-        tilt_deg: -1.5, elevation: Stacked, // assumed; radartutorial
+        tilt_deg: -43.0, elevation: Stacked, // derived: half its height over the lowest; radartutorial
         lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
         reference: (echo_m2: 3.0, range_nm: 124.0, chance: 0.5), // quoted: 230 km; its echo assumed
         instrumented_range_nm: 215.0, ceiling_ft: 100000.0, // radartutorial; assumed
@@ -169,7 +169,7 @@
         intervals: [(pulses: 24, rate_hz: 5000.0), (pulses: 24, rate_hz: 5800.0), (pulses: 24, rate_hz: 7000.0)], // assumed; assumed; ITU M.1463; ambiguous
         chain: Filters, best_improvement_db: 55.0, rejected_below_kt: 90.0, noise_db: 3.0, // radartutorial; assumed; ITU M.1463; assumed
         gain_db: 30.0, beam_width_deg: 2.0, beam_height_deg: 12.0, beams_in_turn: 4, // ITU M.1463; the same; derived; assumed
-        tilt_deg: -1.0, elevation: Stacked, // assumed
+        tilt_deg: -39.0, elevation: Stacked, // derived: half its height over the lowest; assumed
         lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
         reference: (echo_m2: 5.0, range_nm: 216.0, chance: 0.5), // quoted: more than 400 km; its echo assumed
         instrumented_range_nm: 255.0, ceiling_ft: 100000.0, // radartutorial; assumed
@@ -188,7 +188,7 @@
         chain: Canceller(delays: 2), best_improvement_db: 45.0, rejected_below_kt: 85.0, noise_db: 5.0, // radartutorial; assumed; ITU M.1462; assumed
         gain_db: 22.0, beam_width_deg: 7.0, beam_height_deg: 20.0, beams_in_turn: 1, // ITU M.1462; radartutorial; ITU M.1462
         tilt_deg: -1.0, elevation: Stacked, // assumed
-        lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
+        lowest_elevation_deg: -15.0, highest_elevation_deg: 30.0, // derived: its fan is not moved down, and falls by 6 dB there; assumed
         reference: (echo_m2: 5.0, range_nm: 160.0, chance: 0.5), // derived from its power, for 12 dB of losses
         instrumented_range_nm: 350.0, ceiling_ft: 100000.0, // radartutorial; quoted
         measures_altitude: true, measures_speed: false, // assumed
@@ -206,7 +206,7 @@
         chain: Filters, best_improvement_db: 60.0, rejected_below_kt: 60.0, noise_db: 3.0, // assumed; assumed; ITU M.1462; assumed
         gain_db: 21.0, beam_width_deg: 7.0, beam_height_deg: 20.0, beams_in_turn: 1, // derived (ITU M.1462: 19); ITU M.1462; assumed
         tilt_deg: -1.0, elevation: Stacked, // assumed
-        lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
+        lowest_elevation_deg: -15.0, highest_elevation_deg: 30.0, // derived: its fan is not moved down, and falls by 6 dB there; assumed
         reference: (echo_m2: 5.0, range_nm: 200.0, chance: 0.5), // assumed
         instrumented_range_nm: 350.0, ceiling_ft: 100000.0, // radartutorial; assumed
         measures_altitude: true, measures_speed: true, // assumed
