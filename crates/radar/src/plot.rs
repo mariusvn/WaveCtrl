@@ -1,12 +1,13 @@
 //! What one passage of a beam brings back: only what that radar measures, with its error, and nothing that says who it is.
 
-use crate::detection::Antenna;
+use crate::detection::{Answer, Look};
 use crate::model::RadarModel;
 use picture::geometry::{METRES_PER_FOOT, distance_m};
-use world::{Flat, State};
+use std::cmp::Ordering;
+use world::Flat;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) struct Height {
+pub struct Height {
     pub altitude_ft: f64,
     /// One standard deviation.
     pub error_ft: f64,
@@ -16,14 +17,14 @@ pub(crate) struct Height {
 
 /// Uncertainty of a position: variances along east and north, and their covariance, in square metres.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) struct Spread {
+pub struct Spread {
     pub east: f64,
     pub both: f64,
     pub north: f64,
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub(crate) struct Plot {
+pub struct Plot {
     pub time_s: f64,
     /// Index of the radar on its side.
     pub radar: usize,
@@ -65,7 +66,6 @@ const MODE_C_STEP_FT: f64 = 100.0;
 /// Error of a height rounded to a hundred feet, with a little more for its smoothing.
 const MODE_C_ERROR_FT: f64 = 40.0;
 
-/// Chance that is the same at each run: drawn from what the radar measures, never from an identifier of the simulator.
 struct Chance(u64);
 
 impl Chance {
@@ -100,12 +100,23 @@ pub(crate) struct Heard {
     pub is_friend: bool,
 }
 
+impl Heard {
+    pub fn of(look: &Look, answer: &Answer) -> Heard {
+        let code = look.squawk().filter(|_| answer.has_answered);
+        Heard { has_echo: answer.echo.is_ok(), code, is_friend: answer.has_answered && look.is_friend_in_mode_4() }
+    }
+}
+
+/// Chance that is the same at each run: drawn from what the radar measures, never from an identifier of the simulator.
+const SEED: u64 = 0x5761_7665_4374_726c;
+
 /// Distances are counted over the ground. A 2D radar measures them along the slant, and draws an echo of unknown height too far: 0.7 NM
 /// for one at 20,000 ft and 7 NM. It is left out: two such radars would then disagree about one aircraft, and show two.
-pub(crate) fn measure(seed: u64, time_s: f64, radar: usize, model: &RadarModel, antenna: Antenna, state: &State, heard: Heard) -> Plot {
+pub(crate) fn measure(look: &Look, heard: Heard) -> Plot {
+    let Look { time_s, radar, model, antenna, state, .. } = *look;
     let distance_m = distance_m(antenna.position, state.position).max(1.0);
     let [out_east, out_north] = [0, 1].map(|axis| (state.position[axis] - antenna.position[axis]) / distance_m);
-    let mut chance = Chance::new(seed, [radar as u64, time_s.to_bits(), state.position[0].to_bits(), state.position[1].to_bits()]);
+    let mut chance = Chance::new(SEED, [radar as u64, time_s.to_bits(), state.position[0].to_bits(), state.position[1].to_bits()]);
 
     let across_error_m = model.error_bearing_deg.to_radians() * distance_m;
     let along_m = chance.error() * model.error_range_m;
@@ -140,19 +151,25 @@ pub(crate) fn measure(seed: u64, time_s: f64, radar: usize, model: &RadarModel, 
     }
 }
 
-/// Takes out of `pending` (plots of one radar in time order) those that no later one can join: the beam has left the resolution cell
-/// of every plot older than `before_s`. Echoes of one cell come out as one.
-pub(crate) fn take_complete(pending: &mut Vec<Plot>, model: &RadarModel, before_s: f64, complete: &mut Vec<Plot>) {
+/// The same order whatever that of the recording, which is that of the simulator's identifiers.
+pub(crate) fn plot_order(a: &Plot, b: &Plot) -> Ordering {
+    let by_position = || a.position[0].total_cmp(&b.position[0]).then(a.position[1].total_cmp(&b.position[1]));
+    a.time_s.total_cmp(&b.time_s).then(a.radar.cmp(&b.radar)).then_with(by_position).then_with(|| a.code.cmp(&b.code))
+}
+
+/// Echoes of one radar that fall in one of its resolution cells come out as one, and the others as they are.
+pub(crate) fn merge_cells(mut plots: Vec<Plot>, model: &RadarModel, merged: &mut Vec<Plot>) {
+    plots.sort_by(plot_order);
     let cell_s = model.resolution_deg / 360.0 * model.turn_s;
-    while pending.first().is_some_and(|first| first.time_s < before_s) {
-        let (first_time_s, first_range_m) = (pending[0].time_s, pending[0].range_m);
+    while !plots.is_empty() {
+        let (first_time_s, first_range_m) = (plots[0].time_s, plots[0].range_m);
         let is_in_cell = |plot: &Plot| plot.time_s - first_time_s <= cell_s && (plot.range_m - first_range_m).abs() <= model.resolution_m;
-        if pending.iter().skip(1).any(is_in_cell) {
-            let (cell, others): (Vec<Plot>, Vec<Plot>) = std::mem::take(pending).into_iter().partition(is_in_cell);
-            *pending = others;
-            merge(&cell, complete);
+        if plots.iter().skip(1).any(is_in_cell) {
+            let (cell, others): (Vec<Plot>, Vec<Plot>) = plots.into_iter().partition(is_in_cell);
+            plots = others;
+            merge(&cell, merged);
         } else {
-            complete.push(pending.remove(0));
+            merged.push(plots.remove(0));
         }
     }
 }
@@ -206,11 +223,10 @@ mod tests {
         Plot { time_s, radar: 0, position, spread, range_m, outwards: [1.0, 0.0], height: None, code, is_friend: false, has_echo: true }
     }
 
-    fn seen(mut pending: Vec<Plot>) -> Vec<(f64, Option<u16>)> {
-        let mut complete = Vec::new();
-        take_complete(&mut pending, radar_model("Approach").unwrap(), 10.0, &mut complete);
-        assert!(pending.is_empty());
-        complete.iter().map(|plot| (plot.position[0], plot.code)).collect()
+    fn seen(plots: Vec<Plot>) -> Vec<(f64, Option<u16>)> {
+        let mut merged = Vec::new();
+        merge_cells(plots, radar_model("Approach").unwrap(), &mut merged);
+        merged.iter().map(|plot| (plot.position[0], plot.code)).collect()
     }
 
     #[test]

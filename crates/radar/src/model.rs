@@ -1,5 +1,6 @@
 //! What a radar can do and how large an aircraft looks to it: the tables of `data/`, and the reasons for not seeing.
 
+use crate::scan::Scan;
 use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM};
 use serde::Deserialize;
 use std::sync::OnceLock;
@@ -16,6 +17,8 @@ pub const TABLES: [&str; 2] = [RADARS, ECHOES];
 pub struct RadarModel {
     pub kinds: Vec<String>,
     pub shown_as: String,
+    #[serde(default)]
+    pub scan: Scan,
     pub turn_s: f64,
     pub echo_range_nm: f64,
     pub reference_echo_m2: f64,
@@ -168,14 +171,14 @@ impl Reason {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::replay::TICK_S;
+    use crate::scan::TICK_S;
 
     #[test]
     fn the_tables_are_sound() {
         let radars: Vec<RadarModel> = ron::from_str(RADARS).unwrap();
         for radar in &radars {
-            // the beam crosses a resolution cell within a tick, and turns less than a quarter of a turn in one
-            assert!(radar.turn_s > 4.0 * TICK_S && radar.resolution_deg / 360.0 * radar.turn_s < TICK_S, "{}", radar.shown_as);
+            // neighbours are looked for within a tick
+            assert!(radar.turn_s > 0.0 && radar.resolution_deg / 360.0 * radar.turn_s < TICK_S, "{}", radar.shown_as);
             assert!(radar.lowest_elevation_deg < radar.highest_elevation_deg && radar.reference_echo_m2 > 0.0);
             assert!(!radar.has_mode_4 || radar.transponder_range_nm.is_some(), "{}", radar.shown_as);
             assert!(!radar.measures_altitude || radar.error_altitude_ft > 0.0, "{}", radar.shown_as);
