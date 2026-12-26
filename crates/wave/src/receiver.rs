@@ -13,7 +13,7 @@ mod threshold;
 mod video;
 
 pub use oracle::GroundLevel;
-pub use video::{LinePoint, RangeSpeed, Video, video_db};
+pub use video::{LinePoint, RangeSpeed, Video};
 
 use crate::chance::exp;
 use crate::radar::Radar;
@@ -35,6 +35,8 @@ const SEA_SPREAD_MPS: f64 = 1.0;
 const PATCH_BEAMS: f64 = 1.0;
 const PATCH_CELLS: i64 = 2;
 const NARROW: usize = 32;
+/// Two aircraft side by side.
+const MIDDLE: usize = 48;
 const WIDE: usize = 128;
 
 /// The echo of one aircraft, or of anything else that is a point.
@@ -111,6 +113,7 @@ pub struct Evidence {
 #[derive(Default)]
 pub struct Workspace {
     narrow: Tile<NARROW>,
+    middle: Tile<MIDDLE>,
     wide: Tile<WIDE>,
     map: Map,
     met_beams: Vec<f64>,
@@ -124,6 +127,15 @@ impl Workspace {
     pub fn detections(&self) -> &[Detection] {
         &self.detections
     }
+}
+
+/// What is kept of the processing besides the decision.
+#[derive(Clone, Copy, Default)]
+struct Wanted {
+    /// How many filters to keep one by one.
+    filters: usize,
+    wants_raw: bool,
+    leaves_still_out: bool,
 }
 
 /// A radar ready to look: its pulses, filters and thresholds, worked out once.
@@ -156,6 +168,8 @@ pub struct Receiver {
     /// Strength of one pulse at a range of one metre for one square metre.
     strength_at_one: f64,
     loss_db: f64,
+    pulse_dbm: f64,
+    noise_dbm: f64,
 }
 
 impl Receiver {
@@ -188,8 +202,11 @@ impl Receiver {
         let gain = crate::from_db(radar.gain_db);
         let spread = square(4.0 * std::f64::consts::PI) * 4.0 * std::f64::consts::PI * fourth(reference_range_m);
         let noise_w_per_hz = 1.380_649e-23 * 290.0 * crate::from_db(radar.noise_db);
-        let ideal =
-            radar.average_power_w * dwell.beam_s * square(gain * wavelength_m) * radar.reference.echo_m2 / (spread * noise_w_per_hz);
+        let energy_j = radar.average_power_w * radar.dwell_s();
+        let ideal = energy_j * square(gain * wavelength_m) * radar.reference.echo_m2 / (spread * noise_w_per_hz);
+        // a pulse as long as its cell, once compressed, and the noise that comes in with it
+        let pulse_s = 2.0 * radar.cell_m / crate::LIGHT_MPS;
+        let to_dbm = |watts: f64| crate::to_db(watts) + 30.0;
         Receiver {
             instructions: Instructions::best(),
             is_airborne: radar.is_airborne,
@@ -209,6 +226,8 @@ impl Receiver {
             fall_of_row: 1.0 / (1.0 / BEAM_FALL + square(row_beams) / 6.0),
             strength_at_one,
             loss_db: crate::to_db(ideal / (needed * dwell.pulses_per_beam())),
+            pulse_dbm: to_dbm(energy_j / dwell.pulses_per_beam() / pulse_s),
+            noise_dbm: to_dbm(noise_w_per_hz / pulse_s),
             dwell,
             processing,
             oracle,
@@ -225,6 +244,16 @@ impl Receiver {
     /// What must be lost, beyond the noise, for the reference to hold with the power and the antenna given.
     pub fn loss_db(&self) -> f64 {
         self.loss_db
+    }
+
+    /// Power of a pulse, compressed to the length of its cell. When only part of the pulses is played, each holds the energy of several.
+    pub fn pulse_dbm(&self) -> f64 {
+        self.pulse_dbm
+    }
+
+    /// Noise of the receiver in the band of such a pulse.
+    pub fn noise_dbm(&self) -> f64 {
+        self.noise_dbm
     }
 
     pub fn cell_m(&self) -> f64 {
@@ -269,7 +298,7 @@ impl Receiver {
     pub fn look(&self, look: &Look, workspace: &mut Workspace) {
         let patch = &look.patch;
         let filters = if self.measures_speed { self.most_filters() } else { 0 };
-        self.play(look.radar, patch, look.returns, look.ground, filters, false, workspace);
+        self.play(look.radar, patch, look.returns, look.ground, Wanted { filters, ..Wanted::default() }, workspace);
         if let Processing::Filters(_) = self.processing {
             workspace.map.decide_by_pairs(&mut workspace.values);
         }
@@ -298,22 +327,27 @@ impl Receiver {
         patch: &Patch,
         returns: &[Return],
         ground: Option<Ground>,
-        filters: usize,
-        wants_raw: bool,
+        Wanted { filters, wants_raw, leaves_still_out }: Wanted,
         workspace: &mut Workspace,
     ) {
-        let Workspace { narrow, wide, map, met_beams, .. } = workspace;
+        let Workspace { narrow, middle, wide, map, met_beams, .. } = workspace;
         met_beams.clear();
         met_beams.extend(returns.iter().map(|one| self.beams_near(patch.middle_beams, one.bearing_deg)));
         map.reset(patch.first_row, patch.rows, patch.first_cell, patch.cells, filters, wants_raw);
-        let job = Job { radar, first_row: patch.first_row, rows: patch.rows, returns, met_beams, ground, wants_raw };
+        let job = Job { radar, first_row: patch.first_row, rows: patch.rows, returns, met_beams, ground, wants_raw, leaves_still_out, must_see_ground: false };
         let margin = kernel::MARGIN as i64;
         if patch.cells <= NARROW - UNTESTED {
             kernel::play(self, &job, patch.first_cell - margin, narrow, map);
             return;
         }
         for first in (0..patch.cells).step_by(WIDE - UNTESTED) {
-            kernel::play(self, &job, patch.first_cell + first as i64 - margin, wide, map);
+            let first_cell = patch.first_cell + first as i64 - margin;
+            // the filters do not round alike with some ground and with none: a tile of another width must not see one for the other
+            let must_see_ground = ground.is_some() && matches!(self.processing, Processing::Filters(_));
+            let is_enough = patch.cells - first <= MIDDLE - UNTESTED;
+            if !(is_enough && kernel::play(self, &Job { must_see_ground, ..job }, first_cell, middle, map)) {
+                kernel::play(self, &job, first_cell, wide, map);
+            }
         }
     }
 

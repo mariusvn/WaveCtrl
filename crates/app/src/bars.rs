@@ -7,7 +7,7 @@ use crate::control::floating::FloatingWindow;
 use crate::control::playback;
 use crate::mode::{Mode, Panel};
 use crate::preferences;
-use egui::{Align2, Color32, Galley, ImageSource, Rect, Response, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, Galley, ImageSource, Rect, Response, Sense, Stroke, Ui, Vec2, pos2};
 use i18n::tr;
 use picture::{Chart, geometry};
 use scope::map::{BRIGHTNESS_PERCENT, Brightness};
@@ -210,15 +210,23 @@ fn weather(app: &mut App, ui: &mut Ui, cells: &mut Cells) {
     }
 }
 
-/// The five views; returns where they begin.
+/// The five views, and the way out of the inspector; returns where they begin.
 fn tabs(app: &mut App, ui: &mut Ui, bar: Rect) -> f32 {
-    let segments = Mode::ALL.map(|mode| draw::Segment { text: mode.label(), is_on: mode == app.mode, fill_on: theme::SEL_BG, tooltip: "" });
+    let segments = Mode::TABS.map(|mode| draw::Segment { text: mode.label(), is_on: mode == app.mode, fill_on: theme::SEL_BG, tooltip: "" });
     let (rect, clicked) = draw::segments(ui, egui::pos2(bar.right() - 14.0, bar.center().y - 0.5), ui.id().with("tabs"), &segments);
     if let Some(chosen) = clicked {
-        app.mode = Mode::ALL[chosen];
+        app.mode = Mode::TABS[chosen];
         ui.ctx().request_repaint();
     }
-    rect.left()
+    if app.mode != Mode::Inspector {
+        return rect.left();
+    }
+    let (close, is_clicked) = draw::button_before(ui, pos2(rect.left() - 8.0, rect.center().y), ui.id().with("close-inspector"), tr!("Close the inspector"));
+    if is_clicked.on_hover_text(tr!("Back to the last view (Esc)")).clicked() {
+        crate::inspector::close(app);
+        ui.ctx().request_repaint();
+    }
+    close.left()
 }
 
 // ---------------- status bar ----------------
@@ -284,7 +292,7 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     ui.painter().hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0_f32, Color32::from_rgb(0x24, 0x27, 0x2b)));
     let mut cells = StatusCells { bar, left: bar.left() };
     // under the mouse; the centre of the scope when it is elsewhere
-    let has_scope = matches!(app.mode, Mode::Control | Mode::Coverage | Mode::Debrief);
+    let has_scope = matches!(app.mode, Mode::Control | Mode::Coverage | Mode::Debrief | Mode::Inspector);
     let view = *app.view_on_show();
     let pointer = ui.ctx().pointer_hover_pos().filter(|&pointer| has_scope && view.rect.contains(pointer));
     let place = pointer.map_or(view.centre, |pointer| view.to_flat(pointer));
@@ -386,13 +394,17 @@ fn terrain_notice(app: &App, ui: &mut Ui, left: f32, right: f32, middle: f32) ->
     rect.left() - 20.0
 }
 
-/// Debrief is the only view that shows what no radar gave: it is said as long as it does. As `terrain_notice`.
+/// Debrief and the inspector are the only ones that show what no radar gave: it is said as long as they do. As `terrain_notice`.
 fn shows_truth(app: &App, ui: &mut Ui, left: f32, right: f32, middle: f32) -> f32 {
     // closed as long as the mission is live
-    if app.session.as_ref().is_none_or(|session| session.is_live()) || app.mode != Mode::Debrief || !crate::debrief::shows_unseen(app) || right - left < 40.0 {
+    if app.session.as_ref().is_none_or(|session| session.is_live()) || right - left < 40.0 {
         return right;
     }
-    let text = tr!("Debrief: what no radar saw is shown");
+    let text = match app.mode {
+        Mode::Debrief if crate::debrief::shows_unseen(app) => tr!("Debrief: what no radar saw is shown"),
+        Mode::Inspector => tr!("Recording: the inspector shows what the simulator knows"),
+        _ => return right,
+    };
     let rect = draw::put(ui, egui::pos2(right, middle), Align2::RIGHT_CENTER, draw::cut(ui, text, draw::small(), theme::WARN, right - left));
     let response = ui.interact(rect, ui.id().with("shows-truth"), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
@@ -445,7 +457,7 @@ fn layers_menu(app: &mut App, ui: &mut Ui) {
     layers(app, ui);
     if app.mode == Mode::Control {
         draw::menu_title(ui, LAYERS_WIDTH, tr!("Windows"));
-        for (window, name) in [(FloatingWindow::SectorInbound, tr!("Sector inbound")), (FloatingWindow::Final, tr!("Final from the side")), (FloatingWindow::Alerts, tr!("Alerts"))] {
+        for (window, name) in [(FloatingWindow::SectorInbound, tr!("Sector inbound")), (FloatingWindow::Final, tr!("Final from the side")), (FloatingWindow::Alerts, tr!("Alerts")), (FloatingWindow::RawVideo, tr!("Raw video"))] {
             if check_row(ui, LAYERS_WIDTH, name, app.control.floating.is_open(window)) {
                 app.control.floating.toggle(window);
             }

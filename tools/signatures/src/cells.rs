@@ -33,6 +33,13 @@ pub fn result_path(folder: &Path, shape: &Shape, band: &str) -> PathBuf {
     folder.join(format!("{}.{band}.csv", shape.name))
 }
 
+pub fn optics_key(shape: &Shape) -> String {
+    format!("{} {METHOD}", shape.key)
+}
+
+/// Add one when the calculation changes: what was computed before is then done again.
+const METHOD: u32 = 2;
+
 /// The key is on the first line of every result.
 pub fn is_up_to_date(path: &Path, key: &str) -> bool {
     std::fs::read_to_string(path).is_ok_and(|text| text.lines().next() == Some(&format!("# {key}")))

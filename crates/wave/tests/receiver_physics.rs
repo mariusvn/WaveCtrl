@@ -5,7 +5,7 @@ use receiver_common::*;
 use wave::Radar;
 use wave::chance::exponential;
 use wave::radar::{Chain, Interval};
-use wave::receiver::{Ground, GroundLevel, Look, Receiver, Return, Video, Workspace, video_db};
+use wave::receiver::{Ground, GroundLevel, Look, Receiver, Return, Video, Workspace};
 use wave::to_db;
 
 fn reference_strength(receiver: &Receiver, radar: &Radar) -> f64 {
@@ -368,10 +368,10 @@ fn the_pictures_show_the_aircraft() {
         receiver.video(5, 2, 20..40, 300, &[echo], None, &mut workspace, &mut video);
         assert_eq!((video.lines, video.cells, video.raw.len(), video.filtered.len()), (20, 300, 6000, 6000));
         let place = (line - 20) * 300 + 150;
-        assert!((video_db(video.raw[place]) - 24.8).abs() < 2.0, "{}", video_db(video.raw[place]));
-        assert!(video_db(video.filtered[place]) > receiver.video_threshold_db());
+        assert!((to_db(video.raw[place] as f64) - 24.8).abs() < 2.0, "{}", video.raw[place]);
+        assert!(to_db(video.filtered[place] as f64) > receiver.video_threshold_db() as f64);
         let far = video.raw.chunks(300).flat_map(|line| &line[200..]);
-        let mean = far.map(|byte| wave::from_db(video_db(*byte) as f64)).sum::<f64>() / 2000.0;
+        let mean = far.map(|power| *power as f64).sum::<f64>() / 2000.0;
         assert!((mean - 1.0).abs() < 0.1, "{mean}");
 
         let points = receiver.line(5, 2, echo.bearing_deg, 300, &[echo], None, &mut workspace);

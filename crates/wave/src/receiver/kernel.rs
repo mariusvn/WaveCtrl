@@ -106,6 +106,10 @@ pub(super) struct Job<'a> {
     pub met_beams: &'a [f64],
     pub ground: Option<Ground<'a>>,
     pub wants_raw: bool,
+    /// Without the filter of what does not move, whose threshold follows the ground itself from cell to cell.
+    pub leaves_still_out: bool,
+    /// A tile without any ground is not played, but left to a wider one.
+    pub must_see_ground: bool,
 }
 
 /// Working memory for tiles of `W` cells, of which `W - UNTESTED` are tested.
@@ -160,18 +164,19 @@ impl Instructions {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn play_avx2<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) {
-    play_body(receiver, job, first_cell, tile, map);
+fn play_avx2<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) -> bool {
+    play_body(receiver, job, first_cell, tile, map)
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx512vl,avx512dq")]
-fn play_avx512<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) {
-    play_body(receiver, job, first_cell, tile, map);
+fn play_avx512<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) -> bool {
+    play_body(receiver, job, first_cell, tile, map)
 }
 
-/// Plays the pulses for `W` cells from `first_cell` on, and writes what comes out of the cells that can be tested.
-pub(super) fn play<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) {
+/// Plays the pulses for `W` cells from `first_cell` on, and writes what comes out of the cells that can be tested. False when it was left to a
+/// wider tile.
+pub(super) fn play<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) -> bool {
     match receiver.instructions {
         // SAFETY: `Instructions::best` found these instructions on this processor
         #[cfg(target_arch = "x86_64")]
@@ -183,12 +188,16 @@ pub(super) fn play<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i
 }
 
 #[inline(always)]
-fn play_body<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) {
+fn play_body<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) -> bool {
     tile.prepare(receiver, job, first_cell);
+    if job.must_see_ground && !tile.has_land && !tile.has_sea {
+        return false;
+    }
     match &receiver.processing {
         Processing::Filters(filters) => filter(receiver, job, first_cell, tile, map, filters),
         Processing::Canceller(canceller) => cancel(receiver, job, first_cell, tile, map, canceller),
     }
+    true
 }
 
 impl<const W: usize> Tile<W> {
@@ -209,16 +218,19 @@ impl<const W: usize> Tile<W> {
         let (first, last) = (job.first_row - 2, job.first_row + job.rows as i64);
         self.first_place = receiver.first_place(receiver.dwell.pulse_beams(first, 0));
         let count = (receiver.first_place(receiver.dwell.pulse_beams(last, 0)) - self.first_place) as usize + PLACES_SEEN;
+        let read = self.places_read(receiver, job);
         self.places.resize_with(count, Place::default);
         for (index, result) in self.places.iter_mut().enumerate() {
             let place = self.first_place + index as i64;
             (result.land_level, result.sea_level) = ([0.0; W], [0.0; W]);
             ground(receiver.bearing_of_place(place), first_cell, &mut result.land_level, &mut result.sea_level);
-            let is_any = |levels: &Lanes<W>| levels.iter().any(|level| *level > 0.0);
+            // all of them, without a way out: the lanes go together
+            let is_any = |levels: &Lanes<W>| levels.iter().fold(false, |is_any, level| is_any | (*level > 0.0));
             let (is_land, is_sea) = (is_any(&result.land_level), is_any(&result.sea_level));
             (self.has_land, self.has_sea) = (self.has_land || is_land, self.has_sea || is_sea);
             let cell = first_cell as u32;
-            if is_land {
+            let is_read = read.contains(&place);
+            if is_land && is_read {
                 // the same ground at each turn, unless the radar moves
                 let there = if receiver.is_airborne { [place as u64, 1] } else { [place.rem_euclid(receiver.places_per_turn) as u64, 0] };
                 let mut windy = Complex::<W>::ZERO;
@@ -240,7 +252,7 @@ impl<const W: usize> Tile<W> {
             } else {
                 (result.still, result.land) = (Complex::ZERO, Complex::ZERO);
             }
-            if is_sea {
+            if is_sea && is_read {
                 noise_row(key(&[job.radar, Draw::Sea as u64, place as u64]), cell, &mut result.sea.re, &mut result.sea.im);
                 for lane in 0..W {
                     let level = result.sea_level[lane].sqrt();
@@ -253,6 +265,15 @@ impl<const W: usize> Tile<W> {
                 result.sea = Complex::ZERO;
             }
         }
+    }
+
+    /// The places that the pulses to play look at; the canceller begins before the first row.
+    fn places_read(&self, receiver: &Receiver, job: &Job) -> std::ops::Range<i64> {
+        let dwell = &receiver.dwell;
+        let first_row = if dwell.delays > 0 { job.first_row - 2 } else { job.first_row };
+        let last_row = job.first_row + job.rows as i64 - 1;
+        let last_pulse = dwell.row(last_row).pulses - 1;
+        receiver.first_place(dwell.pulse_beams(first_row, 0))..receiver.first_place(dwell.pulse_beams(last_row, last_pulse)) + PLACES_SEEN as i64
     }
 
     #[inline(always)]
@@ -274,9 +295,12 @@ impl<const W: usize> Tile<W> {
         let (mut land, mut sea) = ([0f32; W], [0f32; W]);
         if self.has_land || self.has_sea {
             let (first, weights) = self.seen(receiver, beams);
-            for (place, weight) in self.places[first..].iter().zip(&weights) {
-                add_scaled(&mut land, weight * weight, &place.land_level);
-                add_scaled(&mut sea, weight * weight, &place.sea_level);
+            let places = &self.places[first..first + PLACES_SEEN];
+            if self.has_land {
+                add_all(&mut land, places.iter().zip(&weights).map(|(place, weight)| (weight * weight, &place.land_level)));
+            }
+            if self.has_sea {
+                add_all(&mut sea, places.iter().zip(&weights).map(|(place, weight)| (weight * weight, &place.sea_level)));
             }
             for level in [&mut land, &mut sea] {
                 for lane in 0..W - 1 {
@@ -302,8 +326,12 @@ impl<const W: usize> Tile<W> {
         let dwell = &receiver.dwell;
         let shape = dwell.row(row);
         let noise = key(&[job.radar, Draw::Noise as u64, row as u64]);
-        let (mut instability, mut unused) = ([0f32; MOST_PULSES], [0f32; MOST_PULSES]);
-        noise_row(key(&[job.radar, Draw::Instability as u64, row as u64]), 0, &mut instability, &mut unused);
+        // by whole groups of lanes, and no more of them than there are pulses
+        let (mut instability, mut unused) = ([0f32; MOST_PULSES.next_multiple_of(8)], [0f32; 8]);
+        let of_row = key(&[job.radar, Draw::Instability as u64, row as u64]);
+        for (group, instability) in instability[..pulses.end.next_multiple_of(8)].as_chunks_mut::<8>().0.iter_mut().enumerate() {
+            noise_row(of_row, 8 * group as u32, instability, &mut unused);
+        }
         for (sample, pulse) in samples.iter_mut().zip(pulses.clone()) {
             let beams = dwell.pulse_beams(row, pulse);
             let mut sum = Complex::<W>::ZERO;
@@ -455,7 +483,7 @@ fn filter<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile:
         let tested = &is_ground[MARGIN..W - MARGIN - 1];
         let mut best = Best { ratio: [0.0; W], alone: [0.0; W], power: [0.0; W], level: [1.0; W], filter: [0; W] };
         if tested.iter().any(|is_ground| !is_ground) {
-            pass::<W>(&filters.in_clear, filters, samples, &still_map, &known, &mut best, map, index, first_cell, None, &mut powers);
+            pass::<W>(&filters.in_clear, filters, samples, &still_map, &known, &mut best, map, index, first_cell, None, &mut powers, job.leaves_still_out);
         }
         if tested.iter().any(|is_ground| *is_ground) {
             pass::<W>(
@@ -470,6 +498,7 @@ fn filter<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile:
                 first_cell,
                 Some(&is_ground),
                 &mut powers,
+                job.leaves_still_out,
             );
         }
         map.write(index, first_cell, W, |cells, lanes| {
@@ -499,9 +528,11 @@ impl<const W: usize> Tile<W> {
             }
         }
         let mut still = Complex::<W>::ZERO;
-        for (place, &weight) in self.places[first..].iter().zip(&by_place) {
-            still.add_scaled(weight, &place.still);
-        }
+        // the last places are seen by no pulse
+        let count = by_place.iter().rposition(|weight| *weight != 0.0).map_or(0, |last| last + 1);
+        let places = &self.places[first..];
+        add_all(&mut still.re, places.iter().zip(&by_place[..count]).map(|(place, weight)| (*weight, &place.still.re)));
+        add_all(&mut still.im, places.iter().zip(&by_place[..count]).map(|(place, weight)| (*weight, &place.still.im)));
         for part in [&mut still.re, &mut still.im] {
             for lane in 0..W - 1 {
                 part[lane] = OWN * part[lane] + NEXT * part[lane + 1];
@@ -553,6 +584,7 @@ fn pass<const W: usize>(
     first_cell: i64,
     only: Option<&[bool; W]>,
     powers: &mut [Lanes<W>; MOST_PULSES_OF_FILTERS],
+    leaves_still_out: bool,
 ) {
     let count = samples.len();
     for (filter, weights) in bank.half.iter().enumerate() {
@@ -586,7 +618,7 @@ fn pass<const W: usize>(
     let (multiplier, known_reference) = (filters.threshold.multiplier as f32, filters.threshold.known_reference as f32);
     let allowed: [bool; W] = std::array::from_fn(|lane| only.is_none_or(|only| only[lane]));
     for lane in MARGIN..W - MARGIN - 1 {
-        if allowed[lane] {
+        if allowed[lane] && !leaves_still_out {
             let ratio = powers[0][lane] / (filters.still_threshold * still_map[lane]);
             (best.ratio[lane], best.alone[lane]) = (ratio, ratio / filters.still_alone);
             (best.power[lane], best.level[lane], best.filter[lane]) = (powers[0][lane] / still_map[lane], still_map[lane], 0);
@@ -741,40 +773,33 @@ fn write_raw<const W: usize>(samples: &[Complex<W>], map: &mut Map, index: usize
     });
 }
 
-/// The pulses around one direction, before any processing, for the picture of distance against speed: strength by cell and by frequency.
-/// `frequencies_hz` are those of the pulses as played.
-pub(super) fn spectrum(receiver: &Receiver, job: &Job, first_cell: i64, frequencies_hz: &[f64], strengths: &mut Vec<f32>) {
-    const W: usize = 32;
+/// The pulses around one direction, before any processing, and what the ground gives there.
+pub(super) struct Samples {
+    /// Seconds since the antenna passed north at the first turn.
+    pub times_s: Vec<f64>,
+    /// Pulse after pulse: real and imaginary parts, cell by cell.
+    pub pulses: Vec<[[f32; SAMPLED]; 2]>,
+    pub land: [f32; SAMPLED],
+    pub sea: [f32; SAMPLED],
+}
+
+/// Cells of `samples`, of which the last lacks its neighbour.
+pub(super) const SAMPLED: usize = 32;
+
+pub(super) fn samples(receiver: &Receiver, job: &Job, first_cell: i64) -> Samples {
     let dwell = &receiver.dwell;
-    let mut tile = Tile::<W>::default();
+    let mut tile = Tile::<SAMPLED>::default();
     tile.prepare(receiver, job, first_cell);
-    let mut sums = vec![Complex::<W>::ZERO; frequencies_hz.len()];
-    let (mut samples, mut weighing) = ([Complex::<W>::ZERO; MOST_PULSES], 0f32);
-    let (from, to) = (dwell.pulse_beams(job.first_row, 0), dwell.pulse_beams(job.first_row + job.rows as i64, 0));
-    for index in 0..job.rows {
-        let row = job.first_row + index as i64;
+    let (land, sea) = tile.levels(receiver, dwell.centre_beams(job.first_row + job.rows as i64 / 2));
+    let mut found = Samples { times_s: Vec::new(), pulses: Vec::new(), land, sea };
+    let mut samples = [Complex::<SAMPLED>::ZERO; MOST_PULSES];
+    for row in job.first_row..job.first_row + job.rows as i64 {
         let count = dwell.row(row).pulses;
         tile.pulses(receiver, job, first_cell, row, 0..count, &mut samples[..count]);
         for (pulse, sample) in samples[..count].iter().enumerate() {
-            let beams = dwell.pulse_beams(row, pulse);
-            // rounded edges: a strong ground would otherwise spill over every speed (four-term window of Nuttall)
-            let place = (beams - from) / (to - from);
-            let window = [(-0.488_29, 1.0), (0.141_28, 2.0), (-0.011_68, 3.0)]
-                .iter()
-                .fold(0.358_75, |sum, (part, order)| sum + part * turn_f32(order * place).0 as f64) as f32;
-            weighing += window * window;
-            for (sum, &hz) in sums.iter_mut().zip(frequencies_hz) {
-                let (cosine, sine) = turn_f32(-hz * (beams - from) * dwell.beam_s);
-                let (cosine, sine) = (window * cosine, window * sine);
-                for lane in 0..W {
-                    sum.re[lane] += cosine * sample.re[lane] - sine * sample.im[lane];
-                    sum.im[lane] += cosine * sample.im[lane] + sine * sample.re[lane];
-                }
-            }
+            found.times_s.push(dwell.pulse_beams(row, pulse) * dwell.beam_s);
+            found.pulses.push([sample.re, sample.im]);
         }
     }
-    strengths.clear();
-    for sum in &sums {
-        strengths.extend((0..W - 1).map(|lane| (sum.re[lane] * sum.re[lane] + sum.im[lane] * sum.im[lane]) / weighing));
-    }
+    found
 }

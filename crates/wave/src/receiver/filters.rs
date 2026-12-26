@@ -61,14 +61,14 @@ impl Bank {
             let line = |i: usize| (0..count).map(|j| strength * echo(i as f64 - j as f64) + if i == j { noise } else { 0.0 }).collect();
             (0..count).map(line).collect()
         };
-        let ground = matrix(&still, design_ground, 1.0);
+        let ground = Solvable::new(&matrix(&still, design_ground, 1.0));
         let (land, sea) = (matrix(&still, 1.0, 0.0), matrix(&on_sea, 1.0, 0.0));
         let mut half = Vec::new();
         for filter in 0..=count / 2 {
             let turns = |pulse: usize| TAU * (filter * pulse % count) as f64 / count as f64;
             let (sines, cosines): (Vec<f64>, Vec<f64>) = (0..count).map(|pulse| sin_cos(turns(pulse))).unzip();
             // the filter of what does not move is told apart from the ground by a map, not by its shape
-            let (re, im) = if filter == 0 { (cosines, sines) } else { (solve(&ground, &cosines), solve(&ground, &sines)) };
+            let (re, im) = if filter == 0 { (cosines, sines) } else { (ground.solve(&cosines), ground.solve(&sines)) };
             let noise = re.iter().chain(&im).map(|weight| weight * weight).sum::<f64>().sqrt();
             half.push((
                 re.iter().map(|weight| weight / noise).collect::<Vec<_>>(),
@@ -268,22 +268,31 @@ pub(super) fn before(dwell: &Dwell, row: i64, pulse: usize) -> (i64, usize) {
     if pulse > 0 { (row, pulse - 1) } else { (row - 1, dwell.row(row - 1).pulses - 1) }
 }
 
-/// Solves a symmetric positive system (Cholesky).
-fn solve(matrix: &[Vec<f64>], right: &[f64]) -> Vec<f64> {
-    let count = right.len();
-    let mut lower = vec![vec![0.0; count]; count];
-    for i in 0..count {
-        for j in 0..=i {
-            let rest = matrix[i][j] - (0..j).map(|k| lower[i][k] * lower[j][k]).sum::<f64>();
-            lower[i][j] = if i == j { rest.sqrt() } else { rest / lower[j][j] };
+/// A symmetric positive matrix, ready to be solved (Cholesky).
+pub(super) struct Solvable(Vec<Vec<f64>>);
+
+impl Solvable {
+    pub fn new(matrix: &[Vec<f64>]) -> Solvable {
+        let count = matrix.len();
+        let mut lower = vec![vec![0.0; count]; count];
+        for i in 0..count {
+            for j in 0..=i {
+                let rest = matrix[i][j] - (0..j).map(|k| lower[i][k] * lower[j][k]).sum::<f64>();
+                lower[i][j] = if i == j { rest.sqrt() } else { rest / lower[j][j] };
+            }
         }
+        Solvable(lower)
     }
-    let mut solution = right.to_vec();
-    for i in 0..count {
-        solution[i] = (solution[i] - (0..i).map(|k| lower[i][k] * solution[k]).sum::<f64>()) / lower[i][i];
+
+    pub fn solve(&self, right: &[f64]) -> Vec<f64> {
+        let (lower, count) = (&self.0, right.len());
+        let mut solution = right.to_vec();
+        for i in 0..count {
+            solution[i] = (solution[i] - (0..i).map(|k| lower[i][k] * solution[k]).sum::<f64>()) / lower[i][i];
+        }
+        for i in (0..count).rev() {
+            solution[i] = (solution[i] - (i + 1..count).map(|k| lower[k][i] * solution[k]).sum::<f64>()) / lower[i][i];
+        }
+        solution
     }
-    for i in (0..count).rev() {
-        solution[i] = (solution[i] - (i + 1..count).map(|k| lower[k][i] * solution[k]).sum::<f64>()) / lower[i][i];
-    }
-    solution
 }

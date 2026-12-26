@@ -63,6 +63,16 @@ const COST_OF_WRONG_SPEED: f64 = 6.0;
 /// Of a first plot, above which no speed is believed.
 const FASTEST_FIRST_MPS: f64 = 600.0;
 
+/// Climb of an aircraft that nobody told, one standard deviation.
+const CLIMB_MPS: f64 = 15.0;
+/// Sine of the elevation above which a radial speed is left out while the height is not known within that.
+const STEEP_RAY: f64 = 0.35;
+const KNOWN_ALTITUDE_ERROR_M: f64 = 1000.0;
+/// Nothing flies faster, and nobody holds more than so many g between two plots, that many standard deviations of the speed aside.
+const FASTEST_HELD_MPS: f64 = 850.0;
+const MOST_LOAD_G: f64 = 10.0;
+const HELD_ERRORS: f64 = 3.0;
+
 /// Altitude of an aircraft of which nothing says it, and its error: from the ground to where jets fly.
 const FIRST_ALTITUDE_M: f64 = 5000.0;
 const FIRST_ALTITUDE_ERROR_M: f64 = 3500.0;
@@ -125,6 +135,30 @@ struct Place {
     spread: Spread,
     /// How much it moves for each metre that the aircraft flies higher than supposed.
     lean: Flat,
+    /// Its radial speed, if it tells one over the ground.
+    speed: Option<GroundSpeed>,
+}
+
+/// A speed along the ray, as a part of the speed over the ground.
+#[derive(Clone, Copy)]
+struct GroundSpeed {
+    away: RadialSpeed,
+    /// How much of the speed east and north is along the ray.
+    along: Flat,
+}
+
+impl GroundSpeed {
+    /// The ray climbs with the aircraft: the higher it is above the antenna, the less its speed over the ground shows, and the more its climb.
+    /// None when nobody knows how steep the ray is.
+    fn of(plot: &Plot, farther: f64, altitude_error_m: f64) -> Option<GroundSpeed> {
+        let cosine = 1.0 / (1.0 + farther * farther).sqrt();
+        let steepest = (farther.abs() * cosine + 2.0 * altitude_error_m / plot.slant_range_m.max(1.0)).min(1.0);
+        if altitude_error_m > KNOWN_ALTITUDE_ERROR_M && steepest > STEEP_RAY {
+            return None;
+        }
+        let away = plot.away.map(|away| RadialSpeed { error_mps: away.error_mps.hypot(CLIMB_MPS * farther * cosine), ..away })?;
+        Some(GroundSpeed { away, along: plot.outwards.map(|part| part * cosine) })
+    }
 }
 
 /// A place set against what was expected.
@@ -142,6 +176,8 @@ struct Surprise {
 pub(crate) struct Fit {
     /// In squared standard deviations, with room for a hard turn: to compare with `GATE`.
     pub squared: f64,
+    /// Same, for an aircraft that goes on as it does.
+    pub strain: f64,
     pub distance_m: f64,
     /// Minus twice the logarithm of the density of chance there, for each square metre: the smaller the better.
     pub cost: f64,
@@ -189,18 +225,18 @@ impl Place {
     fn of(plot: &Plot, altitude_m: f64, altitude_variance: f64) -> Place {
         let [east, north] = plot.outwards;
         let mut along_variance = plot.error_along_m * plot.error_along_m;
-        let (position, lean) = match plot.height {
+        let (position, lean, speed) = match plot.height {
             Some(height) => {
                 let (position, farther) = plot.place_at(height.altitude_ft * METRES_PER_FOOT);
                 along_variance += (farther * height.error_ft * METRES_PER_FOOT).powi(2);
-                (position, [0.0, 0.0])
+                (position, [0.0, 0.0], GroundSpeed::of(plot, farther, height.error_ft * METRES_PER_FOOT))
             }
             None => {
                 let (position, farther) = plot.place_at(altitude_m);
                 // right above the antenna, a line is no good likeness of a circle
                 let curve = (1.0 + farther * farther).powf(1.5) / plot.slant_range_m.max(1.0);
                 along_variance += (0.5 * curve * altitude_variance).powi(2);
-                (position, [farther * east, farther * north])
+                (position, [farther * east, farther * north], GroundSpeed::of(plot, farther, altitude_variance.max(0.0).sqrt()))
             }
         };
         let across_variance = plot.error_across_m * plot.error_across_m;
@@ -209,14 +245,14 @@ impl Place {
             both: east * north * (along_variance - across_variance),
             north: north * north * along_variance + east * east * across_variance,
         };
-        Place { position, spread, lean }
+        Place { position, spread, lean, speed }
     }
 }
 
 impl Flight {
     /// Just found, going anywhere, and supposed to fly at that altitude.
     fn found(plot: &Plot, altitude_m: f64, altitude_variance: f64) -> Flight {
-        let Place { position, spread, lean } = Place::of(plot, altitude_m, altitude_variance);
+        let Place { position, spread, lean, speed } = Place::of(plot, altitude_m, altitude_variance);
         let speed_variance = FIRST_SPEED_ERROR_MPS * FIRST_SPEED_ERROR_MPS;
         let mut covariance = [[0.0; SIZE]; SIZE];
         covariance[0][0] = spread.east + lean[0] * lean[0] * altitude_variance;
@@ -228,8 +264,8 @@ impl Flight {
         let with_altitude = [-lean[0] * altitude_variance, -lean[1] * altitude_variance, 0.0, 0.0, 0.0];
         let state = [position[0], position[1], 0.0, 0.0, 0.0];
         let mut flight = Flight { state, covariance, altitude_m, altitude_variance, with_altitude, restlessness: 0, radar: plot.radar };
-        if let Some(away) = plot.away.filter(|away| away.away_mps.abs() < FASTEST_FIRST_MPS) {
-            flight.learn_speed(away, plot.outwards);
+        if let Some(speed) = speed.filter(|speed| speed.away.away_mps.abs() < FASTEST_FIRST_MPS) {
+            flight.learn_speed(speed);
         }
         flight
     }
@@ -300,17 +336,17 @@ impl Flight {
         Surprise { offset, weight, squared, determinant }
     }
 
-    /// How the state and the height go with the speed towards `outwards`, and the variance of that speed.
-    fn with_speed(&self, outwards: Flat) -> (State, f64, f64) {
-        let of_state: State = std::array::from_fn(|row| self.covariance[row][2] * outwards[0] + self.covariance[row][3] * outwards[1]);
-        let of_altitude = self.with_altitude[2] * outwards[0] + self.with_altitude[3] * outwards[1];
-        (of_state, of_altitude, of_state[2] * outwards[0] + of_state[3] * outwards[1])
+    /// How the state and the height go with the speed along a ray, and the variance of that speed.
+    fn with_speed(&self, along: Flat) -> (State, f64, f64) {
+        let of_state: State = std::array::from_fn(|row| self.covariance[row][2] * along[0] + self.covariance[row][3] * along[1]);
+        let of_altitude = self.with_altitude[2] * along[0] + self.with_altitude[3] * along[1];
+        (of_state, of_altitude, of_state[2] * along[0] + of_state[3] * along[1])
     }
 
     /// A radial speed set against what was expected: the difference and its variance. None when it may be several speeds.
-    fn speed_surprise(&self, away: RadialSpeed, outwards: Flat) -> Option<(f64, f64)> {
-        let variance = self.with_speed(outwards).2 + away.error_mps * away.error_mps;
-        let offset_mps = away.away_mps - self.state[2] * outwards[0] - self.state[3] * outwards[1];
+    fn speed_surprise(&self, GroundSpeed { away, along }: GroundSpeed) -> Option<(f64, f64)> {
+        let variance = self.with_speed(along).2 + away.error_mps * away.error_mps;
+        let offset_mps = away.away_mps - self.state[2] * along[0] - self.state[3] * along[1];
         match away.fold_mps {
             Some(fold_mps) if SURE_FOLD_ERRORS * variance.sqrt() > fold_mps => None,
             Some(fold_mps) => Some((offset_mps - (offset_mps / fold_mps).round() * fold_mps, variance)),
@@ -318,15 +354,15 @@ impl Flight {
         }
     }
 
-    fn learn_speed(&mut self, away: RadialSpeed, outwards: Flat) {
-        let Some((offset_mps, variance)) = self.speed_surprise(away, outwards) else { return };
-        let (of_state, of_altitude, _) = self.with_speed(outwards);
+    fn learn_speed(&mut self, speed: GroundSpeed) {
+        let Some((offset_mps, variance)) = self.speed_surprise(speed) else { return };
+        let (of_state, of_altitude, _) = self.with_speed(speed.along);
         self.learn(&of_state, of_altitude, offset_mps, variance);
     }
 
-    fn learn_likely_speed(&mut self, away: RadialSpeed, outwards: Flat) {
-        if self.speed_surprise(away, outwards).is_some_and(|(offset_mps, variance)| offset_mps * offset_mps < WRONG_SPEED * variance) {
-            self.learn_speed(away, outwards);
+    fn learn_likely_speed(&mut self, speed: GroundSpeed) {
+        if self.speed_surprise(speed).is_some_and(|(offset_mps, variance)| offset_mps * offset_mps < WRONG_SPEED * variance) {
+            self.learn_speed(speed);
         }
     }
 
@@ -441,14 +477,14 @@ impl Movement {
         let fit_of = |flight: Flight, allowance_m: f64| {
             let place = Place::of(plot, flight.altitude_m, flight.altitude_variance);
             let surprise = flight.surprise(place.position, &place, allowance_m * allowance_m);
-            let speed = plot.away.and_then(|away| flight.speed_surprise(away, plot.outwards));
+            let speed = place.speed.and_then(|speed| flight.speed_surprise(speed));
             // against a speed taken by chance among all of them
             let speed_cost = speed.map_or(0.0, |(offset_mps, variance)| {
                 let likely = offset_mps * offset_mps / variance + (std::f64::consts::TAU * variance).ln() - 2.0 * FALSE_SPEEDS_MPS.ln();
                 likely.min(COST_OF_WRONG_SPEED)
             });
             let cost = surprise.squared + surprise.determinant.ln() + 2.0 * std::f64::consts::TAU.ln() + speed_cost;
-            Fit { squared: surprise.squared, distance_m: surprise.offset[0].hypot(surprise.offset[1]), cost }
+            Fit { squared: surprise.squared, strain: surprise.squared, distance_m: surprise.offset[0].hypot(surprise.offset[1]), cost }
         };
         let flight = self.flight();
         let as_expected = fit_of(flight.in_mood(elapsed_s, flight.restlessness).arrived(elapsed_s), 0.0);
@@ -471,7 +507,7 @@ impl Movement {
     pub fn distance_to_track(&self, other: &Movement, time_s: f64) -> f64 {
         let other = other.predicted(time_s, 0);
         let spread = Spread { east: other.covariance[0][0], both: other.covariance[0][1], north: other.covariance[1][1] };
-        let place = Place { position: [other.state[0], other.state[1]], spread, lean: [0.0, 0.0] };
+        let place = Place { position: [other.state[0], other.state[1]], spread, lean: [0.0, 0.0], speed: None };
         self.predicted(time_s, 0).surprise(place.position, &place, 0.0).squared
     }
 
@@ -499,7 +535,8 @@ impl Movement {
             }
             let place = Place::of(plot, start.altitude_m, start.altitude_variance);
             let expected = start.arrived(elapsed_s);
-            let speed = plot.away.and_then(|away| expected.speed_surprise(away, plot.outwards)).map_or(0.0, |(offset_mps, variance)| offset_mps * offset_mps / variance);
+            let speed = place.speed.and_then(|speed| expected.speed_surprise(speed));
+            let speed = speed.map_or(0.0, |(offset_mps, variance)| offset_mps * offset_mps / variance);
             let squared = expected.surprise(place.position, &place, 0.0).squared + if speed < WRONG_SPEED { speed } else { 0.0 };
             (squared, start, place)
         };
@@ -562,12 +599,22 @@ impl Movement {
             arrived.altitude_variance -= gain[0] * of_altitude[0] + gain[1] * of_altitude[1];
         }
         arrived.radar = plot.radar;
-        if let Some(away) = plot.away {
-            arrived.learn_likely_speed(away, plot.outwards);
+        if let Some(speed) = place.speed {
+            arrived.learn_likely_speed(speed);
+        }
+        if !is_held(&flight, &arrived, elapsed_s) {
+            return false;
         }
         *self = arrived.packed(self.time_s.max(plot.time_s));
         true
     }
+}
+
+/// Whether an aircraft can have gone from one to the other. An error on the speed is no load.
+fn is_held(before: &Flight, after: &Flight, elapsed_s: f64) -> bool {
+    let change_mps = (after.state[2] - before.state[2]).hypot(after.state[3] - before.state[3]);
+    let error_mps = (before.covariance[2][2] + before.covariance[3][3]).max(0.0).sqrt();
+    after.state[2].hypot(after.state[3]) < FASTEST_HELD_MPS && change_mps < MOST_LOAD_G * 9.81 * elapsed_s + HELD_ERRORS * error_mps
 }
 
 fn turn_allowance_m(elapsed_s: f64) -> f64 {
@@ -787,6 +834,20 @@ mod tests {
         assert!((followed.velocity_mps()[1] - 220.0).abs() < 5.0);
         let cost = |away_mps: f64| movement.fit(&Plot { away: away(away_mps, None), ..plot(10.0, [0.0, 2200.0], 100.0) }).unwrap().cost;
         assert!(cost(220.0) + 4.0 < cost(-100.0));
+    }
+
+    #[test]
+    fn a_steep_ray_shows_less_of_the_speed() {
+        // 45 degrees above the antenna, level, straight away from it at 200 m/s: the ray sees 141 of them
+        let antenna_m = [0.0, 0.0];
+        let seen = |knows_height: bool| {
+            let mut plot = seen_from(antenna_m, 0.0, [10_000.0, 0.0], 10_000.0);
+            plot.height = knows_height.then_some(Height { altitude_ft: 10_000.0 / METRES_PER_FOOT, error_ft: 100.0, is_mode_c: true });
+            plot.away = Some(RadialSpeed { away_mps: 200.0 / 2f64.sqrt(), error_mps: 2.0, fold_mps: None });
+            found(&plot).velocity_mps()[0]
+        };
+        assert!((seen(true) - 200.0).abs() < 10.0, "{}", seen(true));
+        assert!(seen(false).abs() < 1.0, "nobody knows how steep the ray is: {}", seen(false));
     }
 
     #[test]

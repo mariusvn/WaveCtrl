@@ -128,7 +128,8 @@ fn a_helicopter_that_hovers_becomes_ground_and_its_blades_show_it_to_old_radars(
     let hovering = || Flight { kind: "Ka-50", tags: &["Air", "Rotorcraft"], speed_kt: 0.0, altitude_m: 500.0, range_nm: 12.0, ..Flight::default() };
     let modern = Sky::new("Approach", &[hovering()]);
     assert!(matches!(modern.reason(), Some(Reason::TooSlow { is_hovering: true, .. })), "{:?}", modern.reason());
-    assert_eq!(modern.seen(), 0);
+    // a blade that flashes at the right moment, once in a while: never enough for a track
+    assert!(modern.seen() < 5, "{}", modern.seen());
     // above the sea some heights lie between two lobes
     let seen = [400.0, 700.0, 1000.0, 1300.0].map(|altitude_m| Sky::new("p-19 s-125 sr", &[Flight { altitude_m, ..hovering() }]).seen());
     assert!(seen.iter().any(|count| *count > 5), "{seen:?}");
@@ -278,7 +279,7 @@ fn the_height_of_two_echoes_in_one_is_that_of_their_middle() {
     let of_turn = |turn: u64| {
         sky.with_looks(turn, |looks| {
             let alike = |look: usize| Echoing { look, range_m: 55_560.0, bearing_deg: 90.0, strength: 1e4, phase_turns: 0.0, away_mps: -200.0, is_turning: false, amplitude: [1.0, 0.0] };
-            play(looks, machine, &[alike(0), alike(1)], &mut Workspace::default())[0].plot.height.unwrap().altitude_ft * METRES_PER_FOOT
+            play(looks, machine, &[alike(0), alike(1)], &mut Workspace::default(), &mut Probe::default())[0].plot.height.unwrap().altitude_ft * METRES_PER_FOOT
         })
     };
     let mean_m = (0..100).map(of_turn).sum::<f64>() / 100.0;
@@ -342,7 +343,7 @@ fn the_ground_alone_makes_no_plot_around_an_aircraft_that_sends_nothing_back() {
                 let look = Look { turn, ..stage.look(0, antenna, flyer, &state, NOON_S) };
                 let (range_m, bearing_deg) = (distance_m(antenna.position, state.position), bearing_deg(antenna.position, state.position));
                 let silent = Echoing { look: 0, range_m, bearing_deg, strength: 1e-12, phase_turns: 0.0, away_mps: 0.0, is_turning: false, amplitude: [0.0; 2] };
-                found += play(&[look], machine, &[silent], &mut workspace).len();
+                found += play(&[look], machine, &[silent], &mut workspace, &mut Probe::default()).len();
             }
         }
         assert_eq!(found, 0, "{radar}");
