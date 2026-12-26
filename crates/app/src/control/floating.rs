@@ -23,6 +23,7 @@ pub enum FloatingWindow {
     Final,
     /// Those of now and those that ended.
     Alerts,
+    RawVideo,
 }
 
 /// Where a window is, from its own corner of the scope: it follows it when the main window changes size.
@@ -43,6 +44,7 @@ pub struct Floating {
     inbound: Placement,
     final_approach: Placement,
     alerts: Placement,
+    raw_video: Placement,
     /// The program closed the list of the sector because nobody can be in it: it comes back with the next recording.
     is_inbound_put_away: bool,
     /// The list of the measures shows itself when there are several.
@@ -57,7 +59,7 @@ pub struct Floating {
 
 impl Default for Floating {
     fn default() -> Floating {
-        Floating { inbound: Placement::at(Vec2::splat(8.0)), final_approach: Placement::at(Vec2::new(8.0, -8.0)), alerts: Placement { is_open: false, ..Placement::at(Vec2::new(0.0, 8.0)) }, measures: Placement::at(Vec2::splat(-8.0)), is_inbound_put_away: false, horizon_min: 15, chosen_airfield: None, shown_airfield: 0, seen: Seen::default() }
+        Floating { inbound: Placement::at(Vec2::splat(8.0)), final_approach: Placement::at(Vec2::new(8.0, -8.0)), alerts: Placement { is_open: false, ..Placement::at(Vec2::new(0.0, 8.0)) }, raw_video: Placement { is_open: false, ..Placement::at(Vec2::new(8.0, 0.0)) }, measures: Placement::at(Vec2::splat(-8.0)), is_inbound_put_away: false, horizon_min: 15, chosen_airfield: None, shown_airfield: 0, seen: Seen::default() }
     }
 }
 
@@ -67,6 +69,7 @@ impl Floating {
             FloatingWindow::SectorInbound => &mut self.inbound,
             FloatingWindow::Final => &mut self.final_approach,
             FloatingWindow::Alerts => &mut self.alerts,
+            FloatingWindow::RawVideo => &mut self.raw_video,
         }
     }
 
@@ -75,6 +78,7 @@ impl Floating {
             FloatingWindow::SectorInbound => self.inbound.is_open,
             FloatingWindow::Final => self.final_approach.is_open,
             FloatingWindow::Alerts => self.alerts.is_open,
+            FloatingWindow::RawVideo => self.raw_video.is_open,
         }
     }
 
@@ -159,6 +163,11 @@ pub fn show(app: &mut App, ctx: &egui::Context, scope: Rect) {
                 let (rect, there) = alerts_window(&mut floating.alerts, &mut alerts, ctx, scope, app.selected.as_ref(), app.hovered.as_ref());
                 app.obstacles.push(rect);
                 pointed = there.or(pointed);
+            }
+            if floating.raw_video.is_open {
+                let looks = Looks { id: "raw-video", title: tr!("Raw video"), note: "", corner: Align2::LEFT_CENTER, size: crate::raw_video::WINDOW_SIZE, has_settings: false };
+                let (rect, _) = window(ctx, scope, &mut floating.raw_video, looks, |_| {}, |ui, place| crate::raw_video::controls(ui, place, &mut app.preferences.raw_video, &session.picture().radars));
+                app.obstacles.push(rect);
             }
             if floating.measures.is_open && app.work.measures.len() >= SEVERAL_MEASURES {
                 let (rect, on_measure) = measure_list(&mut floating.measures, ctx, scope, &crate::work::measure::lines(app));
@@ -259,6 +268,7 @@ struct Looks<'a> {
     corner: Align2,
     /// Without the strip nor the border.
     size: Vec2,
+    has_settings: bool,
 }
 
 /// A window of the scope: its strip moves, folds and closes it, and opens its `settings`. `body` draws in the place it is given.
@@ -293,7 +303,7 @@ fn title_strip(ui: &mut Ui, strip: Rect, offset: Vec2, placement: &mut Placement
     let corners = if placement.is_collapsed { [(-2.0, -3.5), (2.5, 0.0), (-2.0, 3.5)] } else { [(-3.5, -2.0), (3.5, -2.0), (0.0, 2.5)] };
     painter.add(Shape::convex_polygon(corners.map(|(x, y)| caret + Vec2::new(x, y)).to_vec(), theme::WEAK, Stroke::NONE));
     let button = |from_right: f32| Rect::from_min_size(egui::pos2(strip.right() - 4.0 - 20.0 * (from_right + 1.0) - 2.0 * from_right, strip.top() + 2.0), Vec2::splat(20.0));
-    let text_right = button(1.0).left() - 6.0;
+    let text_right = button(if looks.has_settings { 1.0 } else { 0.0 }).left() - 6.0;
     let title_left = strip.left() + 21.0;
     let title_rect = draw::put(ui, egui::pos2(title_left, strip.center().y), Align2::LEFT_CENTER, draw::cut(ui, looks.title, theme::semibold(12.0), theme::MENU_TEXT, text_right - title_left));
     let note_left = title_rect.right() + 6.0;
@@ -313,6 +323,9 @@ fn title_strip(ui: &mut Ui, strip: Rect, offset: Vec2, placement: &mut Placement
     let close = icons::button_at(ui, button(0.0), ui.id().with("close"), icon!("close"), tr!("Close"), true, false);
     if close.clicked() {
         placement.is_open = false;
+    }
+    if !looks.has_settings {
+        return;
     }
     let gear = icons::button_at(ui, button(1.0), ui.id().with("settings"), own_icon!("settings"), tr!("Settings"), true, false);
     draw::popup(&gear).align(egui::RectAlign::BOTTOM_END).show(settings);
@@ -389,7 +402,7 @@ fn sector_inbound(floating: &mut Floating, ctx: &egui::Context, scope: Rect, sel
     let hidden = seen.inbound.len() - seen.inbound_rows.len();
     let lines = 1 + seen.inbound_rows.len().max(1) + usize::from(hidden > 0);
     let note = tr!("next {minutes} min", minutes = *horizon_min);
-    let looks = Looks { id: "sector-inbound", title: tr!("Sector inbound"), note: &note, corner: Align2::LEFT_TOP, size: Vec2::new(WIDTH, widgets::ROW_HEIGHT * lines as f32) };
+    let looks = Looks { id: "sector-inbound", title: tr!("Sector inbound"), note: &note, corner: Align2::LEFT_TOP, size: Vec2::new(WIDTH, widgets::ROW_HEIGHT * lines as f32), has_settings: true };
     let settings = |ui: &mut Ui| {
         draw::menu_title(ui, 130.0, tr!("Look ahead"));
         for minutes in [10, 15, 30, 60] {
@@ -429,7 +442,7 @@ fn alerts_window(placement: &mut Placement, alerts: &mut Alerts, ctx: &egui::Con
         0 => tr!("none now").to_string(),
         count => tr!("{count} now", count = count),
     };
-    let looks = Looks { id: "alerts", title: tr!("Alerts"), note: &note, corner: Align2::CENTER_TOP, size: Vec2::new(430.0, widgets::ROW_HEIGHT * lines as f32) };
+    let looks = Looks { id: "alerts", title: tr!("Alerts"), note: &note, corner: Align2::CENTER_TOP, size: Vec2::new(430.0, widgets::ROW_HEIGHT * lines as f32), has_settings: true };
     let mut forgets = false;
     let settings = |ui: &mut Ui| {
         draw::menu_title(ui, 190.0, tr!("Alerts"));
@@ -471,7 +484,7 @@ fn measure_list(placement: &mut Placement, ctx: &egui::Context, scope: Rect, lin
     const WIDTH: f32 = 236.0;
     let shown = lines.len().min(MEASURES_SHOWN);
     let note = lines.len().to_string();
-    let looks = Looks { id: "measures", title: tr!("Measures"), note: &note, corner: Align2::RIGHT_BOTTOM, size: Vec2::new(WIDTH, widgets::ROW_HEIGHT * shown as f32) };
+    let looks = Looks { id: "measures", title: tr!("Measures"), note: &note, corner: Align2::RIGHT_BOTTOM, size: Vec2::new(WIDTH, widgets::ROW_HEIGHT * shown as f32), has_settings: true };
     let mut removes_all = false;
     let settings = |ui: &mut Ui| {
         draw::menu_title(ui, 150.0, tr!("Measures"));
@@ -553,7 +566,7 @@ fn final_approach(floating: &mut Floating, ctx: &egui::Context, scope: Rect, cha
     let title = tr!("Final {runway}, {airfield}", runway = airfield.runway.name, airfield = airfield.name);
     let glide_path = i18n::format_decimal(airfield.runway.glide_path_deg, 1);
     let note = tr!("{angle}°, {aircraft}", angle = glide_path, aircraft = super::aircraft_text(aircraft.len()));
-    let looks = Looks { id: "final-approach", title: &title, note: &note, corner: Align2::LEFT_BOTTOM, size: Vec2::new(398.0, 156.0) };
+    let looks = Looks { id: "final-approach", title: &title, note: &note, corner: Align2::LEFT_BOTTOM, size: Vec2::new(398.0, 156.0), has_settings: true };
     let settings = |ui: &mut Ui| {
         const WIDTH: f32 = 190.0;
         draw::menu_title(ui, WIDTH, tr!("Final shown"));

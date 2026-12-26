@@ -28,6 +28,7 @@ mod player;
 mod practice;
 mod plugins;
 mod preferences;
+mod raw_video;
 mod saved_session;
 mod scope_area;
 mod session;

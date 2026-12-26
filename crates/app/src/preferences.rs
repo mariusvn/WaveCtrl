@@ -3,6 +3,7 @@
 
 use crate::control::sectors::MapChoice;
 use crate::plugins::PluginChoice;
+use crate::raw_video::RawVideo;
 use crate::app::App;
 use crate::control::draw;
 use egui::{Align2, Key, Sense, Stroke, Ui, vec2};
@@ -42,11 +43,12 @@ pub struct Preferences {
     pub dcs_folder: Option<PathBuf>,
     /// Those that are on.
     pub plugins: Vec<PluginChoice>,
+    pub raw_video: RawVideo,
 }
 
 impl Default for Preferences {
     fn default() -> Preferences {
-        Preferences { interface_size: 100, colour_vision: ColourVision::Usual, is_north_magnetic: false, reopens_last: false, moves_at_turns: false, procedures: None, maps: Vec::new(), dcs_folder: None, plugins: Vec::new() }
+        Preferences { interface_size: 100, colour_vision: ColourVision::Usual, is_north_magnetic: false, reopens_last: false, moves_at_turns: false, procedures: None, maps: Vec::new(), dcs_folder: None, plugins: Vec::new(), raw_video: RawVideo::default() }
     }
 }
 
@@ -54,6 +56,7 @@ impl Preferences {
     pub fn from_setting(text: &str) -> Preferences {
         let mut read: Preferences = ron::from_str(text).unwrap_or_default();
         read.interface_size = read.interface_size.clamp(INTERFACE_SIZES[0], INTERFACE_SIZES[INTERFACE_SIZES.len() - 1]);
+        read.raw_video = read.raw_video.within_limits();
         read
     }
 
@@ -258,7 +261,7 @@ mod tests {
 
     #[test]
     fn preferences_come_back_and_a_damaged_file_gives_the_usual_ones() {
-        let chosen = Preferences { interface_size: 125, colour_vision: ColourVision::RedGreen, is_north_magnetic: true, reopens_last: true, moves_at_turns: true, procedures: Some("group.ron".into()), maps: vec![MapChoice { path: "maps/class-b.geojson".into(), is_shown: false }], dcs_folder: Some("D:/DCS World".into()), plugins: vec![PluginChoice { file: "pairs.wasm".into(), permissions: vec!["network:example.org".into()] }] };
+        let chosen = Preferences { interface_size: 125, colour_vision: ColourVision::RedGreen, is_north_magnetic: true, reopens_last: true, moves_at_turns: true, procedures: Some("group.ron".into()), maps: vec![MapChoice { path: "maps/class-b.geojson".into(), is_shown: false }], dcs_folder: Some("D:/DCS World".into()), plugins: vec![PluginChoice { file: "pairs.wasm".into(), permissions: vec!["network:example.org".into()] }], raw_video: RawVideo { radar: "Kobuleti".into(), brightness: 80, ..RawVideo::default() } };
         assert_eq!(Preferences::from_setting(&chosen.to_setting()), chosen);
         let chart = Chart { variation_deg: 6.5, ..Chart::default() };
         assert_eq!((chosen.north_deg(&chart), Preferences::default().north_deg(&chart)), (6.5, 0.0));

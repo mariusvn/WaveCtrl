@@ -1,5 +1,10 @@
 pub const ENTRIES: &[(&str, &str)] = &[
     ("Inspect a Radar…", "Inspecter un radar…"),
+    ("Raw Video", "Vidéo brute"),
+    ("Raw video", "Vidéo brute"),
+    ("Afterglow", "Rémanence"),
+    ("Brightness of the echoes", "Luminosité des échos"),
+    ("How long an echo stays after the beam", "Combien de temps un écho reste après le faisceau"),
     ("Inspect this radar", "Inspecter ce radar"),
     ("Radar inspector", "Inspecteur de radar"),
     ("Inspector", "Inspecteur"),

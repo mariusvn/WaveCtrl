@@ -416,6 +416,7 @@ impl App {
     fn wish(&mut self) {
         let wishes = match self.mode {
             Mode::Inspector => self.inspector.wishes(),
+            Mode::Control => Wishes { watched: crate::raw_video::watched(self), ..Wishes::default() },
             _ => Wishes::default(),
         };
         if let Some(session) = &mut self.session {
@@ -549,6 +550,16 @@ impl App {
             ToggleSectorInbound => self.control.floating.toggle(FloatingWindow::SectorInbound),
             ToggleFinal => self.control.floating.toggle(FloatingWindow::Final),
             ToggleAlerts => self.control.floating.toggle(FloatingWindow::Alerts),
+            ToggleRawVideo => {
+                // its window is over the scope of Control
+                if self.mode != Mode::Control {
+                    self.mode = Mode::Control;
+                    if self.control.floating.is_open(FloatingWindow::RawVideo) {
+                        return;
+                    }
+                }
+                self.control.floating.toggle(FloatingWindow::RawVideo);
+            }
             ShowControl => self.mode = Mode::Control,
             ShowLabels => self.mode = Mode::Labels,
             ShowCoverage => self.mode = Mode::Coverage,
@@ -681,6 +692,7 @@ impl App {
             ToggleSectorInbound => self.control.floating.is_open(FloatingWindow::SectorInbound),
             ToggleFinal => self.control.floating.is_open(FloatingWindow::Final),
             ToggleAlerts => self.control.floating.is_open(FloatingWindow::Alerts),
+            ToggleRawVideo => self.control.floating.is_open(FloatingWindow::RawVideo),
             _ => false,
         }
     }
@@ -698,7 +710,7 @@ impl App {
                     ui.separator();
                     ui.menu_button((ui::bars::menu_icon(None), tr!("Saved Views")), |ui| views::menu(self, ui));
                     ui.separator();
-                    self.menu_groups(ui, &[&[ToggleSectorInbound, ToggleFinal, ToggleAlerts], &[LargerInterface, SmallerInterface, UsualInterfaceSize]]);
+                    self.menu_groups(ui, &[&[ToggleSectorInbound, ToggleFinal, ToggleAlerts, ToggleRawVideo], &[LargerInterface, SmallerInterface, UsualInterfaceSize]]);
                     ui.separator();
                     // Labels has columns of its own
                     ui.add_enabled_ui(self.mode != Mode::Labels, |ui| ui.menu_button((ui::bars::menu_icon(None), tr!("Panels")), |ui| self.panels_menu(ui)));
@@ -730,7 +742,7 @@ impl App {
         bars::layers(self, ui);
         ui.separator();
         let asked = self.pending.len();
-        self.menu_groups(ui, &[&[Action::InspectRadar]]);
+        self.menu_groups(ui, &[&[Action::ToggleRawVideo, Action::InspectRadar]]);
         // the layers keep it open while one tries
         if self.pending.len() > asked {
             ui.close();

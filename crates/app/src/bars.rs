@@ -457,7 +457,7 @@ fn layers_menu(app: &mut App, ui: &mut Ui) {
     layers(app, ui);
     if app.mode == Mode::Control {
         draw::menu_title(ui, LAYERS_WIDTH, tr!("Windows"));
-        for (window, name) in [(FloatingWindow::SectorInbound, tr!("Sector inbound")), (FloatingWindow::Final, tr!("Final from the side")), (FloatingWindow::Alerts, tr!("Alerts"))] {
+        for (window, name) in [(FloatingWindow::SectorInbound, tr!("Sector inbound")), (FloatingWindow::Final, tr!("Final from the side")), (FloatingWindow::Alerts, tr!("Alerts")), (FloatingWindow::RawVideo, tr!("Raw video"))] {
             if check_row(ui, LAYERS_WIDTH, name, app.control.floating.is_open(window)) {
                 app.control.floating.toggle(window);
             }
