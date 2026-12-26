@@ -93,7 +93,7 @@ Several controllers, each at home, on the same sky: the same aircraft, the same 
 
 **Ranges (NTTR).** In Nevada the posts of Nellis, **Blackjack** and the 55 areas are ready. A flight comes to Blackjack: **Check In…** (F9), its areas, until when, **Cleared Tactical**; the area is hot for everybody. **Check Out**, then transfer it. An area is lent and asked for from its card (click its name, or the **Areas** panel). The program warns when an aircraft goes there without a clearance, or stays after its time. Elsewhere, draw a zone and choose **Make This Zone an Area…**.
 
-**If the link is cut**, the traffic goes on by prediction, dashed, then goes away; everything comes back by itself, and your place waits three minutes. If the server begins another mission, everybody follows, with the same code.
+**If the link is cut**, the traffic goes on by prediction, dashed, then goes away; everything comes back by itself, and your place waits three minutes, unless a colleague takes it over, with its flights. If the server begins another mission, everybody follows, with the same code.
 
 **A permanent server**, without a window, beside DCS: its codes never change.
 

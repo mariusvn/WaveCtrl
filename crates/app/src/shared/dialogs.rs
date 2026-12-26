@@ -390,10 +390,11 @@ fn positions(app: &App, ctx: &egui::Context, form: &mut PositionForm) -> Option<
                 egui::ScrollArea::vertical().max_height(24.0 * ROWS_SHOWN).show(ui, |ui| {
                     for position in &room.positions {
                         let holder = room.holder(&position.code);
-                        let is_free = holder.is_none_or(|member| member.id == shared.you);
+                        let is_free = holder.is_none_or(|member| member.id == shared.you || member.lost_unix_s.is_some());
                         let place = form.chosen.iter().position(|code| *code == position.code);
                         let note = match holder {
                             Some(member) if member.id == shared.you => tr!("you").to_string(),
+                            Some(member) if member.lost_unix_s.is_some() => tr!("{name}, link lost", name = member.name),
                             Some(member) => member.name.clone(),
                             None => tr!("Free").to_string(),
                         };

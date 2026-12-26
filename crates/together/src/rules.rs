@@ -185,11 +185,14 @@ impl Judge<'_> {
         positions.retain(|code| self.room.position(code).is_some());
         let mut seen = Vec::new();
         positions.retain(|code| !seen.contains(code) && { seen.push(code.clone()); true });
-        for code in &positions {
-            if let Some(holder) = self.room.holder(code).filter(|holder| holder.id != member.id) {
-                return Err(Refusal::PositionTaken(holder.name.clone()));
-            }
+        // that of somebody whose link is cut can be taken over, with its flights: they are the position's
+        let others = |holder: &&Member| holder.id != member.id;
+        if let Some(holder) = positions.iter().filter_map(|code| self.room.holder(code)).filter(others).find(|holder| holder.lost_unix_s.is_none()) {
+            return Err(Refusal::PositionTaken(holder.name.clone()));
         }
+        let is_taken = |holder: &&Member| holder.id != member.id && holder.positions.iter().any(|code| positions.contains(code));
+        let without = |holder: &Member| Member { positions: holder.positions.iter().filter(|code| !positions.contains(code)).cloned().collect(), ..holder.clone() };
+        let taken_over: Vec<Change> = self.room.members.iter().filter(is_taken).map(|holder| Change::Member(without(holder))).collect();
         let left: Vec<PositionCode> = member.positions.iter().filter(|code| !positions.contains(code)).cloned().collect();
         let then = match then {
             Then::KeepThem if positions.is_empty() => Then::LetThemGo,
@@ -206,7 +209,7 @@ impl Judge<'_> {
             (subject, order)
         });
         let moved: Vec<(Subject, Order)> = moved.collect();
-        let mut changes = Vec::new();
+        let mut changes = taken_over;
         if !moved.is_empty() {
             changes.push(self.step(member.id, moved));
         }
@@ -589,6 +592,19 @@ mod tests {
         // refused although nobody has it any more: it is free
         table.orders(1, 7, vec![Order::RefuseOffer { by: String::new(), word: String::new() }]).unwrap();
         assert_eq!((table.work(1, 7).handover.holder, table.states(7)[0]), (None, NotConcerned));
+    }
+
+    #[test]
+    fn the_position_of_a_cut_link_can_be_taken_over_with_its_flights() {
+        let mut table = Table::new();
+        let take = || Ask::Work { positions: vec!["BJ".into()], then: Then::KeepThem };
+        table.orders(2, 7, vec![Order::Assume]).unwrap();
+        assert_eq!(table.ask(4, take()), Err(Refusal::PositionTaken("person2".into())));
+        for room in [&mut table.room, &mut table.guest] {
+            room.members[1].lost_unix_s = Some(1);
+        }
+        table.ask(4, take()).unwrap();
+        assert_eq!((table.work(4, 7).state, table.room.positions_of(2).len(), table.room.positions_of(4)), (Assumed, 0, vec!["BJ".to_string()]));
     }
 
     #[test]

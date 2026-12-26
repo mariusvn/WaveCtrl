@@ -112,7 +112,7 @@ The two sides are kept apart: other picture, other list, other voices.
 |---|---|
 | Link cut for a few seconds | The traffic continues by prediction, dashed; a yellow line says for how long; orders wait greyed, then go |
 | Cut for long | "No radar picture", never old traffic that looks alive. Orders are blocked. It tries again by itself |
-| A controller drops | Position, flights and areas are kept for 3 min, and everybody reads it; then they are free. Coming back finds everything |
+| A controller drops | Position, flights and areas are kept for 3 min, and everybody reads it; meanwhile anybody may take the position over, with its flights; then they are free. Coming back finds everything |
 | The host stops or crashes | Everything is written as it happens; started again, the session resumes with the same positions and orders |
 | The host's window closes | It asks first, and says who is there |
 | Another mission begins | Positions, people and drawings stay; flights and tracks go; everybody follows by themselves |

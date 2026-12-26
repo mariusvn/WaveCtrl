@@ -239,6 +239,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     // people and voices
     ("you are alone", "vous êtes seul"),
     ("{name}, link lost for {time}", "{name}, liaison perdue depuis {time}"),
+    ("{name}, link lost", "{name}, liaison perdue"),
     ("Listen to Their Frequency", "Écouter sa fréquence"),
     ("Remove from the Session", "Retirer de la session"),
     ("Watching", "Regardent"),

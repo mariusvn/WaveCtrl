@@ -95,7 +95,7 @@ Plusieurs contrôleurs, chacun chez soi, sur le même ciel : mêmes avions, mêm
 
 **Les zones de tir (NTTR).** Au Nevada, les postes de Nellis, **Blackjack** et les 55 zones sont prêts. Un vol arrive chez Blackjack : **Enregistrer l'arrivée…** (F9), les zones, l'heure de fin, **Autorisé tactique** ; la zone devient active pour tout le monde. **Enregistrer le départ**, puis transférez. Une zone se prête et se redemande depuis sa fiche (clic sur son nom, ou panneau **Zones**). Le programme prévient quand un avion y va sans autorisation ou y reste après l'heure. Ailleurs, dessinez une zone et choisissez **En faire une zone gérée…**.
 
-**Si la liaison se coupe**, le trafic continue par prédiction, en pointillés, puis s'efface ; tout revient tout seul, et votre place vous attend trois minutes. Si le serveur relance une mission, tout le monde suit, avec le même code.
+**Si la liaison se coupe**, le trafic continue par prédiction, en pointillés, puis s'efface ; tout revient tout seul, et votre place vous attend trois minutes, sauf si un collègue la reprend, avec ses vols. Si le serveur relance une mission, tout le monde suit, avec le même code.
 
 **Un serveur permanent**, sans fenêtre, à côté de DCS : ses codes ne changent jamais.
 
