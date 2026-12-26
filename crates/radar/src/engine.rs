@@ -538,7 +538,9 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
         let height = model.measures_altitude.then(|| {
             let in_cell = |index: &&usize| (echoing[**index].range_m - detection.range_m).abs() < 1.5 * radar.cell_m && apart(index).1 < 0.7;
             let (mut sum, mut weight) = (0.0, 0.0);
-            for index in group.iter().filter(in_cell).chain([&nearest]) {
+            // the nearest may be out of that cell, when its echo is lost in another
+            let nearest = Some(&nearest).filter(|index| !in_cell(index));
+            for index in group.iter().filter(in_cell).chain(nearest) {
                 sum += looks[echoing[*index].look].state.altitude_m * echoing[*index].strength;
                 weight += echoing[*index].strength;
             }

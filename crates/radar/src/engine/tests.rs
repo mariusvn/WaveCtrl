@@ -225,6 +225,21 @@ fn two_aircraft_side_by_side_are_one_echo_and_apart_two() {
 }
 
 #[test]
+fn the_height_of_two_echoes_in_one_is_that_of_their_middle() {
+    let at = |altitude_m: f64| Flight { altitude_m, range_nm: 30.0, ..Flight::default() };
+    let sky = Sky::new("FPS-117", &[at(4000.0), at(7000.0)]);
+    let machine = machine(sky.stage.sites[0].model.radar);
+    let of_turn = |turn: u64| {
+        sky.with_looks(turn, |looks| {
+            let alike = |look: usize| Echoing { look, range_m: 55_560.0, bearing_deg: 90.0, strength: 1e4, phase_turns: 0.0, away_mps: -200.0, is_turning: false, amplitude: [1.0, 0.0] };
+            play(looks, machine, &[alike(0), alike(1)], &mut Workspace::default())[0].plot.height.unwrap().altitude_ft * METRES_PER_FOOT
+        })
+    };
+    let mean_m = (0..100).map(of_turn).sum::<f64>() / 100.0;
+    assert!((mean_m - 5500.0).abs() < 100.0, "{mean_m}");
+}
+
+#[test]
 fn a_plot_is_as_good_as_its_echo_is_strong() {
     let errors = |range_nm: f64| {
         let sky = Sky::new("Approach", &[Flight { range_nm, ..Flight::default() }]);
