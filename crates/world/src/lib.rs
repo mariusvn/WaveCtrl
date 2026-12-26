@@ -6,7 +6,7 @@ pub mod recording;
 pub mod terrain;
 
 pub use clock::Clock;
-pub use recording::{Event, EventKind, Object, ObjectId, Recording, Sample, Side, State};
+pub use recording::{Attitude, Event, EventKind, Object, ObjectId, Recording, Sample, Side, State};
 pub use terrain::Terrain;
 
 /// Flat metres of the simulator's own map: `[east, north]`.

@@ -1,0 +1,15 @@
+# AJS 37. Public: 15.6 m long, 10.6 m of span, a low delta of 46 m2 behind a high foreplane, one large fin.
+kinds AJS37
+length_m 15.6
+median_m2 4 assumed, a little larger than an F-16
+tube fuselage - 2 0,0,.02,.02 1.2,0,.38,.36 3,0,.52,.62 4.5,.05,.95,.8 8,.05,1.05,.88 11.5,.05,.85,.8 15.4,.05,.6,.6
+tube canopy - 2 2.7,.55,.05,.05 3.6,.75,.36,.4 4.8,.75,.36,.38 6.5,.75,.1,.12
+wing foreplane m .04 4.4,.9,.5 6.8,2.72,.5 3.0 .5
+wing wing m .045 6.2,.95,-.45 10.2,3.4,-.45 7.8 3.8
+wing outer m .04 10.2,3.4,-.45 12.6,5.3,-.45 3.8 .95
+wing fin - .045 9.2,0,.8 13.0,0,3.9 4.8 1.4
+tube missile m 2 y2.3 6.8,-.85,.05,.05 7.3,-.85,.2,.2 10.8,-.85,.2,.2 11.1,-.85,.15,.15
+cavity intake m 4.2,.92,.05 -1,0,0 .42 .73 1 4000
+cavity exhaust - 15.2,0,.05 1,0,0 .75 .98 1 5500
+cavity cockpit - 3.7,0,.8 -.7,0,.7 .6 .9 .3
+cavity radome - 1.5,0,0 -1,0,0 .32 .64 .5

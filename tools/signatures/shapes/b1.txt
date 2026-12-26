@@ -1,0 +1,15 @@
+# B-1B. Public: 44.5 m long, 41.8 m of span spread and 24.1 m swept, a body melted in its wing, intakes that hide the engines. The Tu-160 is alike.
+# Drawn with its wing at 45 degrees; the share of the intakes is that of bent ducts, assumed.
+kinds B-1B | Tu-160@54.1
+length_m 44.5
+median_m2 12 popular figures say 15 for the Tu-160 and 10 for the first B-1
+tube fuselage - 2 0,-.3,.05,.05 2.5,-.1,1.0,.95 6,0,1.35,1.45 13,0,1.45,1.5 25,.1,1.4,1.3 36,.3,.9,.9 43.8,.6,.2,.25
+wing glove m .1 9.0,1.2,.2 18.8,5.0,.3 17.0 7.0
+wing wing m .1 19.0,5.0,.3 30.0,16.0,.4 5.8 2.0
+wing tail m .07 36.0,.3,3.0 41.2,6.85,3.0 5.4 1.9
+wing fin - .08 31.5,0,1.2 40.6,0,7.6 9.4 3.0
+tube engines m 5 y3.1 22,-1.2,1.15,.8 24.5,-1.3,1.35,.95 31,-1.1,1.35,.95 34.5,-.9,1.1,.65
+cavity intake m 22,3.1,-1.2 -1,0,0 2.4 1.2 .2
+cavity exhaust m 34.5,3.1,-.9 1,0,0 2.2 1.1 1 4500
+cavity cockpit - 4.6,0,1.2 -.7,0,.7 1.4 1.3 .3
+cavity radome - 2.4,0,-.2 -.94,0,-.34 1 1.1 .3

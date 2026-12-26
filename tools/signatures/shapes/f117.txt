@@ -1,0 +1,4 @@
+# F-117. Its facets and its coatings, not its outline, make its echo: figures quoted in the open go from 0.003 to 0.025 m2, and none is official.
+kinds F-117A
+length_m 20.09
+flat_m2 .01 the middle of what is quoted, in microwaves; nothing was found for metric waves, where it is certainly more

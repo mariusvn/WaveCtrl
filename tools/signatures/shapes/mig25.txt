@@ -1,0 +1,15 @@
+# MiG-25. Public: 19.75 m long without its probe, 14 m of span, 61 m2 of high wing, two fins, large square intakes. The MiG-31 is drawn alike.
+kinds MiG-25PD | MiG-25RBT | MiG-31@21.6
+length_m 19.75
+median_m2 12 assumed, larger than an F-15
+tube fuselage - 2 0,0,.02,.02 1.6,0,.52,.52 3.5,.05,.68,.78 6,.1,.78,.92 10,.1,.9,.85 15,.1,.95,.8 19.5,.05,.7,.4
+tube box m 6 y1.35 5.9,0,.45,.95 8,0,.62,.95 14,0,.68,.9 19.5,.05,.6,.62
+wing wing m .045 8.6,2.0,.75 13.9,7.0,.25 6.0 2.0
+wing tail m .04 15.8,2.0,0 18.9,4.4,0 3.4 1.2
+wing fin m .045 13.0,1.7,.85 17.0,2.25,4.1 4.8 1.6
+wing ventral m .04 14.5,1.7,-.8 15.3,1.9,-1.6 3.0 1.8
+tube missile m 2 y4.6 9.5,-.2,.03,.03 10.2,-.2,.15,.15 15,-.2,.15,.15 15.3,-.2,.12,.12
+cavity intake m 5.9,1.35,0 -1,0,0 1.4 1.33 1 3500
+cavity exhaust m 19.5,.8,.05 1,0,0 1.2 1.24 1 5000
+cavity cockpit - 4.2,0,.85 -.7,0,.7 .6 .9 .3
+cavity radome - 2.2,0,0 -1,0,0 .8 1 .5

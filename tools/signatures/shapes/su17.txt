@@ -1,0 +1,15 @@
+# Su-17M4. Public: 17 m long without its probe, 13.7 m of span spread and 10 m swept, intake in the nose. Drawn with its wing at 45 degrees.
+kinds Su-17M4
+length_m 17
+median_m2 5 assumed, between the light and the large fighters
+tube fuselage - 2 0,0,.48,.48 1.5,0,.62,.62 4,0,.75,.78 8,0,.78,.78 13,0,.75,.75 16.8,0,.55,.55
+tube cone - 2 -.6,0,.02,.02 .3,0,.32,.32 .6,0,.34,.34
+tube spine - 2 3.2,.7,.1,.1 4.2,.92,.34,.36 6,.88,.3,.32 11,.75,.22,.25 12.5,.7,.1,.1
+wing inner m .06 5.8,.7,-.2 8.7,3.1,-.2 5.6 4.2
+wing outer m .08 8.9,3.1,-.2 11.7,5.95,-.2 2.8 1.6
+wing tail m .045 13.4,.6,0 15.7,2.7,0 2.1 1.0
+wing fin - .05 10.4,0,.7 14.6,0,3.6 4.8 1.4
+tube tank m 2 y2.3 6,-.9,.03,.03 7.2,-.9,.3,.3 10,-.9,.33,.33 11.8,-.9,.05,.05
+cavity intake - .02,0,0 -1,0,0 .4 .9 1 4500
+cavity exhaust - 16.75,0,0 1,0,0 .6 .87 1 6000
+cavity cockpit - 4,0,.95 -.7,0,.7 .5 .8 .3

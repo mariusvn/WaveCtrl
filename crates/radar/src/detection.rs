@@ -171,7 +171,7 @@ mod tests {
             Station { name: "Test".into(), kind: "Approach".into(), mount: Mount::Fixed { position: [0.0, 0.0], mast_m: 25.0 }, side: Side::Blue };
         let (sine, cosine) = heading_deg.to_radians().sin_cos();
         let velocity_mps = [sine, cosine].map(|part| part * speed_kt * MPS_PER_KNOT);
-        let state = State { position: [east_nm * METRES_PER_NM, 0.0], altitude_m, heading_deg, velocity_mps, climb_mps: 0.0 };
+        let state = State { position: [east_nm * METRES_PER_NM, 0.0], altitude_m, heading_deg, velocity_mps, ..State::default() };
         OurModel.examine(&Look {
             time_s: 0.0,
             station: &station,
