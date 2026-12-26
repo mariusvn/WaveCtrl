@@ -18,8 +18,9 @@ const MOST_CELLS: usize = 1500;
 const MOST_BEARINGS: usize = 1024;
 /// A wide beam is drawn on more bearings than it has lines, or its echoes would be blocks.
 const LEAST_BEARINGS: usize = 720;
-const RAW_SCALE_DB: [f32; 2] = [-3.0, 62.0];
-const FILTERED_SCALE_DB: [f32; 2] = [5.0, 32.0];
+/// The ground goes beyond, as in a receiver that limits: an aircraft would be faint otherwise.
+const RAW_SCALE_DB: [f32; 2] = [0.0, 56.0];
+const FILTERED_SCALE_DB: [f32; 2] = [8.0, 24.0];
 /// Lines that one thread works out at a time.
 const LINES_AT_ONCE: usize = 24;
 const THREADS: usize = 4;

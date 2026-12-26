@@ -17,7 +17,8 @@ struct Polar {
     /// 0: video. 1: chance.
     kind: u32,
     levels: f32,
-    padding: f32,
+    /// Half of the spot that an echo leaves on the screen, however small it is.
+    spot_m: f32,
     color: vec4<f32>,
     second_color: vec4<f32>,
 };
@@ -28,17 +29,32 @@ struct Polar {
 
 const TURN: f32 = 6.2831853;
 
-/// The turn under way, then the one before, with the precision that the screen can show.
-fn polar_cell(distance: f32, bearing: f32) -> vec2<f32> {
-    let across_m = max(distance, polar.metres_per_pixel) * TURN / polar.cells.y;
+/// The turn under way, then the one before, with the precision of steps of `step_m`.
+fn polar_cell(distance: f32, bearing: f32, step_m: f32) -> vec2<f32> {
+    let across_m = max(distance, step_m) * TURN / polar.cells.y;
     let along_m = polar.range_m / polar.cells.x;
-    let level = clamp(log2(polar.metres_per_pixel / min(across_m, along_m)), 0.0, polar.levels - 1.0);
+    let level = clamp(log2(step_m / min(across_m, along_m)), 0.0, polar.levels - 1.0);
     return textureSampleLevel(polar_texture, polar_sampler, vec2<f32>(distance / polar.range_m, bearing), level).rg;
 }
 
 /// How much of a line `width` pixels wide follows `level` there, from the values around.
 fn contour(value: f32, level: f32, steepness: f32, width: f32) -> f32 {
     return clamp(0.5 * width + 0.5 - abs(value - level) / max(steepness, 1e-4), 0.0, 1.0);
+}
+
+/// What the spot of a tube shows there: a cell is less than a pixel deep on a whole scope, and would hardly be seen.
+fn spot(distance: f32, bearing: f32) -> vec2<f32> {
+    // steps no longer than what each look holds, or the spot would have holes
+    let step_m = max(polar.spot_m / 3.0, polar.metres_per_pixel);
+    let aside = 2.0 * step_m / (TURN * max(distance, 2.0 * step_m));
+    var brightest = polar_cell(distance, bearing, step_m);
+    for (var side = -1.0; side < 2.0; side += 2.0) {
+        let near = polar_cell(abs(distance + side * step_m), bearing, step_m);
+        let far = polar_cell(abs(distance + 2.0 * side * step_m), bearing, step_m);
+        let beside = polar_cell(distance, fract(bearing + side * aside), step_m);
+        brightest = max(brightest, max(near, 0.7 * max(far, beside)));
+    }
+    return brightest;
 }
 
 fn polar_color(position: vec2<f32>) -> vec4<f32> {
@@ -49,16 +65,17 @@ fn polar_color(position: vec2<f32>) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     let bearing = fract(atan2(place.x, place.y) / TURN);
-    let both = polar_cell(distance, bearing);
     if polar.kind == 1u {
         let step_m = polar.metres_per_pixel;
-        let farther = polar_cell(min(distance + step_m, polar.range_m), bearing).r;
-        let aside = polar_cell(distance, fract(bearing + step_m / (TURN * max(distance, step_m)))).r;
+        let both = polar_cell(distance, bearing, step_m);
+        let farther = polar_cell(min(distance + step_m, polar.range_m), bearing, step_m).r;
+        let aside = polar_cell(distance, fract(bearing + step_m / (TURN * max(distance, step_m))), step_m).r;
         let steepness = length(vec2<f32>(farther - both.r, aside - both.r));
         let line = contour(both.r, 0.5, steepness, 1.6) * edge;
         let fill = polar.color * both.r * polar.strength * edge;
         return fill * (1.0 - line) + polar.second_color * line;
     }
+    let both = spot(distance, bearing);
     // since the beam was there, 0 to 1 turn; what it did not reach yet is still that of the turn before
     let age = fract(polar.beam - bearing);
     let is_this_turn = bearing <= polar.beam;

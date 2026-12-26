@@ -21,7 +21,7 @@ const TURNS_KEPT: usize = 4;
 pub const LIVE_DELAY_S: f64 = 1.0;
 /// How much the smaller copies of a picture keep of its strongest cells.
 const RAW_PEAKS: f32 = 0.8;
-const FILTERED_PEAKS: f32 = 0.85;
+const FILTERED_PEAKS: f32 = 1.0;
 /// An aircraft that no radar has is known by its type and its place: in a second it goes no farther than this.
 const SAME_AIRCRAFT_M: f64 = 1500.0;
 /// A track is not always where its aircraft is: in a turn, or behind a ridge.
