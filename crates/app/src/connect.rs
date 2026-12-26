@@ -53,6 +53,8 @@ pub struct State {
     failure: Option<Failure>,
     /// A mission was being followed at the last frame.
     was_live: bool,
+    /// Of the mission that was joined last. Never written anywhere: it has the password.
+    source: Option<Source>,
 }
 
 impl Default for State {
@@ -68,6 +70,7 @@ impl Default for State {
             attempt: None,
             failure: None,
             was_live: false,
+            source: None,
         }
     }
 }
@@ -110,7 +113,7 @@ enum Asked {
 }
 
 /// Stands for a mission among the paths of recordings.
-fn path_of(address: &str) -> PathBuf {
+pub fn path_of(address: &str) -> PathBuf {
     Path::new(MISSIONS).join(address)
 }
 
@@ -222,6 +225,44 @@ fn told(problem: &Problem, server: &Server) -> (usize, String) {
     }
 }
 
+/// Where a mission comes from, for a host to find the next one there.
+#[derive(Clone)]
+pub struct Source {
+    server: Server,
+    password: String,
+}
+
+/// Follows what the server flies now. Waits as long as it takes: only for a thread of its own. None once `is_wanted` says so.
+pub fn follow_again(source: &Source, chart: &Chart, is_wanted: impl Fn() -> bool) -> Option<Session> {
+    const TRY_AGAIN: Duration = Duration::from_secs(3);
+    while is_wanted() {
+        let client = Client::connect(&source.server.address, source.server.port, &source.password);
+        loop {
+            match client.try_next() {
+                Ok(batch) => match prepare(batch, client, &source.server, chart, || {}) {
+                    Ok(session) => return Some(session),
+                    Err(_) => break,
+                },
+                Err(TryRecvError::Empty) if is_wanted() => std::thread::sleep(LOOK_EVERY),
+                Err(_) => break,
+            }
+        }
+        std::thread::sleep(TRY_AGAIN);
+    }
+    None
+}
+
+/// The server that is followed now, if one is.
+pub fn source(app: &App) -> Option<Source> {
+    app.connect.source.clone()
+}
+
+/// Of a server named on the command line: "10.0.0.2" or "10.0.0.2:42674".
+pub fn source_at(address: &str, password: &str, is_red: bool) -> Option<Source> {
+    let (address, port) = target_of(address, &DEFAULT_PORT.to_string())?;
+    Some(Source { server: Server { address, port, is_red, name: String::new() }, password: password.into() })
+}
+
 /// Takes what came of the server being joined.
 fn follow_attempt(app: &mut App, ctx: &egui::Context) {
     let Some(Attempt { mut server, stage }) = app.connect.attempt.take() else { return };
@@ -256,6 +297,7 @@ fn follow_attempt(app: &mut App, ctx: &egui::Context) {
         }
         Stage::Preparing(receiver) => match receiver.try_recv() {
             Ok(Ok(session)) => {
+                app.connect.source = Some(Source { server: server.clone(), password: app.connect.password.clone() });
                 app.connect.remember(server);
                 app.connect.password.clear();
                 app.connect.is_open = false;
@@ -494,6 +536,9 @@ fn host_text(session: &Session) -> String {
 /// For the status bar: how late the picture is and what it follows, and whether it is a problem. None for a recording.
 pub fn live_text(session: &Session) -> Option<(String, bool)> {
     let live = session.moment.live.as_ref()?;
+    if let Some(shared) = &session.shared {
+        return Some(crate::shared::link_text(shared, live));
+    }
     let host = session.path.file_name().unwrap_or_default().to_string_lossy();
     Some(match (&live.status.step, live.silence_s) {
         (Step::Lost { attempt, .. }, _) => (tr!("Connection to {host} lost, trying again ({attempt})", host = host, attempt = attempt), true),
@@ -541,7 +586,9 @@ pub fn closed_debrief(app: &App, ui: &mut Ui) {
     content.label(RichText::new(tr!("Debrief opens when the mission is over")).font(theme::semibold(15.0)).color(dialog::TITLE));
     dialog::hint(&mut content, tr!("It shows everything, the aircraft that no radar sees included. As long as others fly, a controller sees what the radars see."));
     content.add_space(4.0);
-    if dialog::button(&mut content, tr!("Disconnect and Debrief"), ButtonKind::Plain, true).clicked()
+    let is_shared = crate::shared::view(app).is_some();
+    if !is_shared
+        && dialog::button(&mut content, tr!("Disconnect and Debrief"), ButtonKind::Plain, true).clicked()
         && let Some(session) = &app.session
     {
         session.player.leave();

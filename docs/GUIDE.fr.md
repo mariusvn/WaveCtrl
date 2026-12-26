@@ -68,6 +68,50 @@ Tacview peut envoyer une mission pendant qu'elle se joue (sa *télémétrie en t
 
 Tout ceci a été essayé avec DCS et Tacview sur le même ordinateur. Si la liaison échoue, dites-le-nous.
 
+### Contrôler à plusieurs
+
+<!-- together -->
+
+Plusieurs contrôleurs, chacun chez soi, sur le même ciel : mêmes avions, mêmes numéros, une ligne vocale et des messages. Un seul est relié à DCS ; les autres n'ont besoin ni de DCS ni de Tacview.
+
+**Ouvrir une session.** Reliez-vous à la mission (ci-dessus), puis **Session > Travailler à plusieurs…**, votre nom, **Ouvrir la session**. Vous obtenez un code pour les bleus et un pour les rouges : collez-les sur Discord. Le programme ouvre lui-même le port de votre box (UPnP) et vous dit si cela a marché. Sinon, ouvrez à la main le port TCP 10320, ou passez par un réseau privé comme Tailscale.
+
+**Rejoindre.** **Rejoindre une session…** sur la carte d'accueil, collez le code, choisissez vos positions.
+
+**Les positions.** Cliquez-en plusieurs pour les tenir ensemble, chacune sur ses fréquences : la radio écoute et parle sur toutes à la fois (le panneau **Radio** permet d'en couper). Une position que personne ne tient est fermée : personne ne répond pour elle. Un clic sur **Position**, en haut, change à tout moment ce que vous tenez, et les fréquences s'y corrigent pour tout le monde. **Une autre…** en crée une.
+
+**Plusieurs positions à la fois.** Rien n’est « top down » : chacune garde ses fréquences, ses vols et ses zones, et les étiquettes disent laquelle des vôtres a un vol.
+- **Prendre pour …** nomme la position qui prend un vol libre : celle dont le pilote utilise la fréquence, sinon votre tour si le vol est bas et près de son terrain, sinon celle des vôtres qui garde la zone où il vole, sinon la principale. Les trois points le donnent à une autre. Une arrivée sur zone va à celle des vôtres qui garde cette zone.
+- Quand un vol continue vers une autre de vos positions, **Passer à …** vient avant les voisins.
+- Dans **Contrôleurs**, vos positions sont en tête, avec leur nombre de vols. Un clic sur l’une permet de ne parler que sur ses fréquences, d’en faire la principale, ou de la fermer.
+- **En fermer une** demande ce que deviennent ses vols : ils passent à votre position principale, ou restent à celle que vous fermez. Qui l’ouvre ensuite les y retrouve ; c’est ainsi que vous donnez une position à quelqu’un qui arrive. Ses fréquences ne s’entendent plus, et les autres gardent leurs réglages.
+- Un message dit au nom de quelle position il est écrit : celle qui a le vol, ou celle à qui on avait écrit.
+
+| Vous voulez | Faites |
+|---|---|
+| Prendre un vol libre | un ordre suffit, ou F6 |
+| Le passer à un voisin | **Transférer à…** dans le panneau Vol : il accepte, refuse ou le passe à un autre |
+| Le passer à une autre de vos positions | les trois points, puis la position marquée « aussi à vous » : c'est immédiat. L'étiquette dit laquelle l'a |
+| Donner un ordre au vol d'un voisin | le programme vous dit avec qui il est : **Demander**, ou **Le faire quand même** |
+| Montrer un vol sans le donner | les trois points, **Signaler à** |
+| Parler à un contrôleur | maintenir le micro de sa ligne, dans **Contrôleurs** ; **T** répond au dernier qui vous a parlé, sinon parle à tous. Les pilotes n'entendent pas |
+| Écrire | panneau **Messages** (Ctrl+M) ; si un vol est choisi, le message porte sur lui |
+| Montrer un endroit, noter, dessiner | clic droit sur la carte ; **D** dessine une ligne ou une zone |
+| Dire la piste, le vent, la pression | clic sur l'aérodrome dans la barre du haut |
+| Annuler | Ctrl+Z reprend votre dernier geste, jamais celui d'un autre |
+
+**Les zones de tir (NTTR).** Au Nevada, les postes de Nellis, **Blackjack** et les 55 zones sont prêts. Un vol arrive chez Blackjack : **Enregistrer l'arrivée…** (F9), les zones, l'heure de fin, **Autorisé tactique** ; la zone devient active pour tout le monde. **Enregistrer le départ**, puis transférez. Une zone se prête et se redemande depuis sa fiche (clic sur son nom, ou panneau **Zones**). Le programme prévient quand un avion y va sans autorisation ou y reste après l'heure. Ailleurs, dessinez une zone et choisissez **En faire une zone gérée…**.
+
+**Si la liaison se coupe**, le trafic continue par prédiction, en pointillés, puis s'efface ; tout revient tout seul, et votre place vous attend trois minutes, sauf si un collègue la reprend, avec ses vols. Si le serveur relance une mission, tout le monde suit, avec le même code.
+
+**Un serveur permanent**, sans fenêtre, à côté de DCS : ses codes ne changent jamais.
+
+```bash
+wavectrl --serve --connect 127.0.0.1 --name "Mon groupe"
+```
+
+Il écrit ses codes, et les garde dans `server/codes.txt` parmi [vos fichiers](#vos-fichiers). Ajoutez `--router` pour qu'il ouvre le port de la box, `--port` et `--tacview-password` au besoin.
+
 ## Ce que l'écran montre, et ce qu'il ne montre pas
 
 ![La vue Contrôle](progress/control.png)
@@ -166,7 +210,7 @@ Pour dire ce qu'est un écho, faites un clic droit sur son symbole. **Identifier
 - **Plusieurs positions** : une ligne par fréquence, dix au plus, avec son nom (« Tour Incirlik ») et son volume. **Fréquences et son…**, en bas du panneau Radio, les change sans se déconnecter. Les six points à gauche d'une ligne la déplacent, à la souris ou avec les flèches.
 - **Fréquences des aéroports** : si DCS est installé sur cet ordinateur, la liste sous vos lignes propose celles de l'aéroport principal, puis de tous ceux de la carte, du plus proche au plus lointain. Un clic les ajoute.
 - **Micro et écouteurs** : choisissez les appareils et leur volume au même endroit. **Maintenir pour s'entendre** renvoie votre voix sans rien envoyer aux pilotes.
-- **RX** : écouter une fréquence. **TX** : y parler ; Ctrl+clic pour parler sur plusieurs.
+- **RX** : écouter une fréquence. **TX** : ne parler que sur elle ; Ctrl+clic l’ajoute aux autres, ou l’enlève.
 - Pour parler, maintenez la ligne du micro avec la souris. Sous Windows, une touche fait pareil : **Ctrl droite** au départ, quand la fenêtre de WaveCtrl est active. Une case permet de s'en servir aussi depuis DCS.
 - Qui parle est nommé si le serveur l'autorise et s'il est de votre camp ; son avion s'allume sur le radar, si un radar le voit.
 - Le transpondeur des pilotes qui sont sur SRS répond à vos radars : leur code et leur altitude apparaissent. Les avions de l'IA n'en ont pas.
@@ -321,4 +365,4 @@ Dans le premier dossier : `app.ron` (préférences, vues enregistrées, fenêtr
 
 ## Ce qui n'est pas encore fait
 
-Tout ceci demande DCS, et viendra plus tard : se relier à DCS lui-même, demander à DCS ce que ses radars détectent, comparer avec lui au débriefing, contrôler à plusieurs. Les lignes grisées de la carte d'accueil sont là pour ça.
+Tout ceci demande DCS, et viendra plus tard : se relier à DCS lui-même, demander à DCS ce que ses radars détectent, comparer avec lui au débriefing.

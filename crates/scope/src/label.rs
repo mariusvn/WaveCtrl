@@ -456,7 +456,7 @@ impl Condition {
             Condition::NotReachedAfter60s => {
                 time_s - contact.work.cleared_level_since_s > 60.0 && differs_from_level(contact.work.cleared_level, contact) && !is_on_the_way_to_cleared_level(contact)
             }
-            Condition::TransferredWithoutExitLevel => contact.work.transferred_to.is_some() && contact.exit_level().is_none(),
+            Condition::TransferredWithoutExitLevel => contact.work.state != ControlState::Assumed && contact.work.transferred_to.is_some() && contact.exit_level().is_none(),
             Condition::Coasting => contact.track.coasting_s.is_some(),
             Condition::EmergencyCode => emergency(contact).is_some(),
             Condition::Assumed => contact.work.state == ControlState::Assumed,
@@ -1129,7 +1129,13 @@ fn write_value(text: &mut String, kind: FieldKind, format: Format, contact: &Con
         FieldKind::Callsign => write_name(text, contact),
         FieldKind::NextSector => {
             let planned = || plan.as_ref().map(|plan| plan.next_sector.as_str());
-            text.push_str(work.transferred_to.as_deref().or_else(planned).unwrap_or_default());
+            let handover = &work.handover;
+            match &handover.offer {
+                // offered to a neighbour, or by one
+                Some(offer) if work.state == ControlState::Assumed => put(text, format_args!("»{}", offer.to)),
+                Some(_) if work.state == ControlState::Announced => put(text, format_args!("{}»", handover.holder.as_deref().unwrap_or_default())),
+                _ => text.push_str(work.transferred_to.as_deref().or_else(planned).unwrap_or_default()),
+            }
         }
         FieldKind::Level => write_level(text, track.flight_level(), format),
         FieldKind::ClimbArrow => {}

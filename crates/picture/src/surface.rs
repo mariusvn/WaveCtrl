@@ -3,9 +3,10 @@
 use crate::chart::{Airfield, Chart};
 use crate::geometry::{METRES_PER_FOOT, METRES_PER_NM, MPS_PER_KNOT, bearing_deg, distance_m, offset};
 use crate::{Contact, Flat, Subject};
+use serde::{Deserialize, Serialize};
 
 /// One aircraft on the ground, as a surface radar shows it: a shape and where it points. Who it is, only its transponder says.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Target {
     pub position: Flat,
     /// From the north of the flat map.

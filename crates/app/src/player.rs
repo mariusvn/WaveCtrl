@@ -3,12 +3,15 @@
 //!
 //! Of a mission that goes on, the interface is not even given the truth: it stays in the thread until the mission is over (rule 1).
 
-use feed::live::{Client, Status};
-use picture::{Flat, Picture};
+use crate::session::{self, Opened};
+use feed::live::{Client, Problem, Status, Step};
+use picture::{Chart, Flat, Picture};
 use radar::{Hidden, Replay};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use together::{Guest, Link, PilotAboard, Snapshot};
 use world::{Clock, Object, ObjectId, Recording, Side, World};
 
 /// The picture changes once a second, as the clock of the window does; a radar turns in 4 s at best, so nothing is lost.
@@ -34,6 +37,20 @@ enum Request {
     Explain(bool),
     /// Everybody on the radio, each time something changes.
     Aboard(Vec<Aboard>),
+    /// The other side is wanted too: what it is made of is sent back.
+    OtherSide(Box<Chart>, Sender<Result<OtherSide, String>>),
+}
+
+/// What the radars of the other side give of the same mission, for a session that both share. The window that asks for it never shows it.
+pub struct OtherSide {
+    pub opened: Opened,
+    moment: Arc<Mutex<Moment>>,
+}
+
+impl OtherSide {
+    pub fn moment(&self) -> Moment {
+        self.moment.lock().expect("the radar's thread does not panic").clone()
+    }
 }
 
 /// A pilot as the radio knows them.
@@ -69,7 +86,7 @@ pub enum Ending {
 }
 
 /// What the thread last gave.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Moment {
     pub picture: Arc<Picture>,
     /// Debrief only: empty unless `explain` was asked, and always while a mission goes on.
@@ -195,9 +212,109 @@ impl Player {
         let _ = self.requests.send(Request::Aboard(aboard));
     }
 
+    /// The radars of the other side, from now on. The answer comes later: its first picture may be long to make.
+    pub fn other_side(&self, chart: &Chart) -> Receiver<Result<OtherSide, String>> {
+        let (sender, receiver) = channel();
+        let _ = self.requests.send(Request::OtherSide(Box::new(chart.clone()), sender));
+        receiver
+    }
+
+    /// Follows the pictures that the host of a shared session makes, instead of making them. `world`: its terrain and nothing else.
+    pub fn of_guest(world: Arc<World>, side: Side, guest: Arc<Guest>, repaint: impl Fn() + Send + 'static) -> Player {
+        let first = Moment { live: Some(Live::of_guest(&guest, None)), is_playing: true, speed: 1, ..Moment::default() };
+        let moment = Arc::new(Mutex::new(first));
+        let (requests, receiver) = channel();
+        let shown = moment.clone();
+        std::thread::spawn(move || follow_guest(&receiver, &guest, &shown, repaint));
+        Player { requests, moment, world, revealed: Arc::default(), side }
+    }
+
     /// Whether the next moments also hold the aircraft that no radar sees. The truth stays in the thread otherwise.
     pub fn explain(&self, is_wanted: bool) {
         let _ = self.requests.send(Request::Explain(is_wanted));
+    }
+}
+
+impl Live {
+    fn of_guest(guest: &Guest, snapshot: Option<&Snapshot>) -> Live {
+        let step = match guest.link() {
+            Link::Lost { .. } => Step::Lost { problem: Problem::Cut, attempt: 1 },
+            Link::Ended(_) => Step::Lost { problem: Problem::Cut, attempt: 0 },
+            Link::Reaching | Link::Joined => Step::Live,
+        };
+        Live {
+            status: Status { step, host_name: guest.room().1.name.clone() },
+            is_following: true,
+            behind_s: snapshot.map_or(0.0, |snapshot| snapshot.behind_s),
+            silence_s: snapshot.and_then(|snapshot| snapshot.silence_s),
+        }
+    }
+}
+
+/// The pictures come made: one only shows the last one, and tells the host who is on the radio.
+fn follow_guest(requests: &Receiver<Request>, guest: &Guest, shown: &Mutex<Moment>, repaint: impl Fn()) {
+    const LOOK_EVERY: Duration = Duration::from_millis(30);
+    /// A picture comes every second.
+    const CARRIED_AFTER: Duration = Duration::from_secs(3);
+    let mut last_number = 0;
+    let mut last_link = guest.link();
+    // whole seconds that the picture was carried on without the host
+    let mut carried_s = 0;
+    loop {
+        match requests.recv_timeout(LOOK_EVERY) {
+            Ok(Request::Aboard(pilots)) => guest.tell_aboard(pilots.into_iter().map(PilotAboard::from).collect()),
+            // one is always in the present, and nothing is explained while others fly
+            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        let ((number, snapshot), link) = (guest.snapshot(), guest.link());
+        let silence = guest.silence();
+        let late_s = if silence >= CARRIED_AFTER { silence.as_secs() } else { 0 };
+        if number == last_number && link == last_link && late_s == carried_s {
+            continue;
+        }
+        carried_s = late_s;
+        (last_number, last_link) = (number, link);
+        let mut moment = shown.lock().expect("the interface does not panic while reading");
+        if let Some(snapshot) = &snapshot {
+            moment.picture = Arc::new(carried_on(&snapshot.picture, late_s));
+            (moment.speaking, moment.speaking_on_ground) = (snapshot.speaking.clone(), snapshot.speaking_on_ground.clone());
+            moment.duration_s = snapshot.picture.time_s;
+        }
+        moment.live = Some(Live::of_guest(guest, snapshot.as_deref()));
+        moment.number += 1;
+        drop(moment);
+        repaint();
+    }
+}
+
+/// The host is not heard: each aircraft goes on as it flew, dashed, for as long as that means something. Then there is nothing to show.
+fn carried_on(picture: &Picture, late_s: u64) -> Picture {
+    if late_s == 0 {
+        return picture.clone();
+    }
+    let elapsed_s = late_s as f64;
+    let mut carried = Picture { time_s: picture.time_s + elapsed_s, ..picture.clone() };
+    carried.surface.clear();
+    if late_s > crate::shared::LOST_AFTER.as_secs() {
+        carried.tracks.clear();
+    }
+    for track in &mut carried.tracks {
+        track.position = [track.position[0] + track.velocity_mps[0] * elapsed_s, track.position[1] + track.velocity_mps[1] * elapsed_s];
+        track.coasting_s = Some(track.coasting_s.unwrap_or(0.0) + elapsed_s);
+    }
+    carried
+}
+
+impl From<Aboard> for PilotAboard {
+    fn from(pilot: Aboard) -> PilotAboard {
+        PilotAboard { name: pilot.name, unit_id: pilot.unit_id, kind: pilot.kind, squawk: pilot.transponder.map(|transponder| transponder.squawk), is_speaking: pilot.is_speaking }
+    }
+}
+
+impl From<PilotAboard> for Aboard {
+    fn from(pilot: PilotAboard) -> Aboard {
+        Aboard { name: pilot.name, unit_id: pilot.unit_id, kind: pilot.kind, transponder: pilot.squawk.map(|squawk| srs::Transponder { squawk }), is_speaking: pilot.is_speaking }
     }
 }
 
@@ -224,10 +341,14 @@ impl Mission {
     }
 
     /// Takes in what came. Returns why the mission is over, if it is.
-    fn take_in(&mut self, replay: &mut Replay, clock: &mut Clock) -> Option<Ending> {
+    fn take_in(&mut self, replay: &mut Replay, other: Option<&mut Replay>, clock: &mut Clock) -> Option<Ending> {
+        let mut other = other;
         loop {
             match self.client.try_next() {
                 Ok(batch) => {
+                    if let Some(other) = &mut other {
+                        other.grow(batch.piece.clone(), batch.settled_s);
+                    }
                     replay.grow(batch.piece, batch.settled_s);
                     clock.grow(replay.end_s());
                     self.newest_s = batch.newest_s;
@@ -252,6 +373,7 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
     let mut explains = false;
     let mut aboard = Vec::new();
     let mut ending = None;
+    let mut other: Option<(Replay, Side, Arc<Mutex<Moment>>)> = None;
     // the clock when the last picture was made, and the time of that picture
     let (mut last_clock_s, mut last_shown_s) = (clock.time_s(), clock.time_s());
     let mut was_playing = clock.is_playing();
@@ -287,6 +409,7 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
         before = now;
         let mut wants_to_leave = false;
         let mut is_asked = false;
+        let mut other_side = None;
         let mut follow_request = |request| {
             is_asked = true;
             match request {
@@ -297,6 +420,7 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
                 Request::Leave => wants_to_leave = true,
                 Request::Explain(is_wanted) => explains = is_wanted,
                 Request::Aboard(pilots) => aboard = pilots,
+                Request::OtherSide(chart, answer) => other_side = Some((chart, answer)),
             }
         };
         match request {
@@ -308,9 +432,23 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
         while let Ok(request) = requests.try_recv() {
             follow_request(request);
         }
+        if let Some((chart, answer)) = other_side {
+            let side = if given.side == Side::Red { Side::Blue } else { Side::Red };
+            let made = open_other_side(&replay, side, &chart, mission.is_some());
+            let sent = made.map(|(made, opened)| {
+                let moment = Arc::new(Mutex::new(Moment::default()));
+                other = Some((made, side, moment.clone()));
+                OtherSide { opened, moment }
+            });
+            // nobody may want it any more
+            let _ = answer.send(sent);
+        }
         if let Some(followed) = &mut mission {
-            let is_over = followed.take_in(&mut replay, &mut clock);
+            let is_over = followed.take_in(&mut replay, other.as_mut().map(|(other, ..)| other), &mut clock);
             set_transponders(&mut replay, &aboard);
+            if let Some((other, ..)) = &mut other {
+                set_transponders(other, &aboard);
+            }
             // there may be more to compute ahead
             is_prepared = false;
             ending = is_over.or(wants_to_leave.then_some(Ending::Left));
@@ -334,6 +472,12 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
         let picture = replay.picture_at(time_s);
         // the enemy of a mission that goes on is nobody's to see, whoever asks
         let hidden = if explains && mission.is_none() { Arc::new(replay.hidden()) } else { Arc::default() };
+        if let Some((other, side, shown)) = &mut other {
+            let picture = other.picture_at(time_s);
+            let (speaking, speaking_on_ground) = speaking_places(other, *side, &picture, &aboard);
+            let mut moment = shown.lock().expect("whoever reads it does not panic");
+            *moment = Moment { picture, speaking, speaking_on_ground, live: live.clone(), is_playing: clock.is_playing(), speed: clock.speed(), duration_s: clock.duration_s(), number: moment.number + 1, ..Moment::default() };
+        }
         let (speaking, speaking_on_ground) = if mission.is_some() { speaking_places(&replay, given.side, &picture, &aboard) } else { Default::default() };
         {
             let mut moment = given.moment.lock().expect("the interface does not panic while reading");
@@ -353,6 +497,25 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
         }
         repaint();
     }
+}
+
+/// The same mission as it is known now, for the other side. It takes a moment: it is done once.
+fn open_other_side(replay: &Replay, side: Side, chart: &Chart, is_live: bool) -> Result<(Replay, Opened), String> {
+    let files = session::Files {
+        path: PathBuf::new(),
+        key: String::new(),
+        recording: feed::Loaded { recording: replay.world().recording.clone(), ..feed::Loaded::default() },
+        terrain: None,
+        exercise: None,
+    };
+    let mut opened = session::build(files, chart, side)?;
+    // the mountains are the same for both, whatever they come from
+    let world = World { terrain: replay.world().terrain.clone(), ..World::clone(&opened.world) };
+    let settled_s = replay.end_s();
+    let made = if is_live { Replay::of_mission(Arc::new(world), side, settled_s) } else { Replay::new(Arc::new(world), side) };
+    // only what a controller may know goes on
+    opened.world = Arc::new(World { recording: Recording::default(), terrain: World::clone(replay.world()).terrain, stations: Vec::new(), airports: Vec::new() });
+    Ok((made, opened))
 }
 
 /// The aircraft of a pilot. DCS counts its aircraft from 0x01000000, Tacview from 1; the name tells when they do not agree.

@@ -271,17 +271,18 @@ fn channel_row(ui: &mut Ui, radio: &mut dyn Radio, index: usize, time_s: f64, is
     let line = |text: &str, color: Color32, y: f32| draw::put(ui, egui::pos2(text_left, rect.top() + y), Align2::LEFT_CENTER, draw::cut(ui, text, draw::body(), color, text_right - text_left));
     line(&channel.name, theme::TEXT, 12.5);
     line(&activity, if is_voice { draw::VOICE } else { theme::WEAK }, 27.5);
-    let (is_listening, is_speaking) = (channel.is_listening, channel.is_speaking);
+    let is_listening = channel.is_listening;
     match clicked {
         Some(0) => radio.set_listening(index, !is_listening),
         Some(_) => {
-            if !ui.input(|input| input.modifiers.command) {
-                (0..radio.channels().len()).filter(|&other| other != index).for_each(|other| radio.set_transmitting(other, false));
-            }
-            radio.set_transmitting(index, !is_speaking);
-            // nobody speaks on a channel they do not hear
-            if !is_speaking {
-                radio.set_listening(index, true);
+            let before: Vec<bool> = radio.channels().iter().map(|channel| channel.is_speaking).collect();
+            let after = speaking_after(&before, index, ui.input(|input| input.modifiers.command));
+            for (channel, (is_speaking, was_speaking)) in after.into_iter().zip(before).enumerate().filter(|(_, (is, was))| is != was) {
+                radio.set_transmitting(channel, is_speaking);
+                // nobody speaks on a channel they do not hear
+                if is_speaking && !was_speaking {
+                    radio.set_listening(channel, true);
+                }
             }
         }
         None => {}
@@ -289,8 +290,20 @@ fn channel_row(ui: &mut Ui, radio: &mut dyn Radio, index: usize, time_s: f64, is
     is_voice
 }
 
+/// On which channels one speaks once this one is clicked: on it alone, even when one spoke on several, and on none if it was the only one.
+/// `is_added`: it is added to the others, or taken out of them.
+fn speaking_after(before: &[bool], clicked: usize, is_added: bool) -> Vec<bool> {
+    let is_alone = before.iter().filter(|&&is_speaking| is_speaking).count() == 1 && before[clicked];
+    let of = |(index, &was_speaking): (usize, &bool)| match index == clicked {
+        true if is_added => !was_speaking,
+        true => !is_alone,
+        false => is_added && was_speaking,
+    };
+    before.iter().enumerate().map(of).collect()
+}
+
 /// The bars of a voice, those of the mock-up when nothing moves.
-fn draw_wave(ui: &Ui, rect: Rect, is_moving: bool) {
+pub fn draw_wave(ui: &Ui, rect: Rect, is_moving: bool) {
     const HEIGHTS: [f32; 8] = [4.0, 9.0, 14.0, 7.0, 12.0, 15.0, 8.0, 5.0];
     let time_s = ui.input(|input| input.time) as f32;
     for (i, height) in HEIGHTS.into_iter().enumerate() {
@@ -355,6 +368,15 @@ mod tests {
         let mut radio = PractiseRadio::new(&exercise, &Chart { sectors: vec![sector], ..Chart::default() }, 600.0);
         radio.follow(commands);
         radio
+    }
+
+    #[test]
+    fn who_speaks_on_several_channels_chooses_one_with_a_click() {
+        let all = [true, true, true];
+        assert_eq!((speaking_after(&all, 1, false), speaking_after(&all, 1, true)), (vec![false, true, false], vec![true, false, true]));
+        // the only one is turned off, another one takes its place
+        let first = [true, false, false];
+        assert_eq!((speaking_after(&first, 0, false), speaking_after(&first, 2, false), speaking_after(&first, 2, true)), (vec![false; 3], vec![false, false, true], vec![true, false, true]));
     }
 
     #[test]

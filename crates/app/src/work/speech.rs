@@ -1,6 +1,7 @@
 //! Orders in plain words: the command line says what it understood, the status bar and Debrief what was done.
 
 use i18n::tr;
+use picture::handover::PointAnswer;
 use picture::{Approach, BreakSide, Identity, Order};
 
 pub fn identity(identity: Identity) -> &'static str {
@@ -12,6 +13,20 @@ pub fn identity(identity: Identity) -> &'static str {
         Identity::Neutral => tr!("Neutral"),
         Identity::Suspect => tr!("Suspect"),
         Identity::Hostile => tr!("Hostile"),
+    }
+}
+
+/// What an order asks for, without the flight: "FL220", "Heading 090".
+pub fn value(order: &Order) -> String {
+    match order {
+        Order::Level(level) => tr!("FL{level}", level = format!("{level:03}")),
+        Order::ExitLevel(level) => tr!("Handed over at FL{level}", level = format!("{level:03}")),
+        Order::Heading(Some(heading)) => tr!("Heading {heading}", heading = format!("{heading:03}")),
+        Order::Heading(None) => tr!("Own navigation").to_string(),
+        Order::Speed(Some(speed)) => tr!("{speed} knots", speed = speed),
+        Order::Speed(None) => tr!("Free speed").to_string(),
+        Order::Direct(point) => tr!("Direct {point}", point = point),
+        other => describe("", other),
     }
 }
 
@@ -52,5 +67,21 @@ pub fn describe(name: &str, order: &Order) -> String {
         Order::UnmatchPlan => tr!("Take the flight plan back from {name}", name = name),
         Order::Name(new_name) => tr!("Name {name} {new_name}", name = name, new_name = new_name),
         Order::Note(note) => tr!("Note on {name}: {note}", name = name, note = note),
+        Order::Hold { .. } => tr!("Assume {name}", name = name),
+        Order::LetGo => tr!("Release {name}", name = name),
+        Order::Offer { to } => tr!("Offer {name} to {sector}", name = name, sector = to),
+        Order::TakeBackOffer => tr!("Keep {name} after all", name = name),
+        Order::RefuseOffer { .. } => tr!("Refuse {name}", name = name),
+        Order::PointOut { to, .. } => tr!("Point out {name} to {sector}", name = name, sector = to),
+        Order::AnswerPointOut(PointAnswer::Seen) => tr!("{name} is seen", name = name),
+        Order::AnswerPointOut(PointAnswer::Unable) => tr!("Unable for {name}", name = name),
+        Order::ForgetPointOut => tr!("{name} is not pointed out any more", name = name),
+        Order::RequestOf { to, order, .. } => tr!("Ask {sector}: {order}", sector = to, order = describe(name, order)),
+        Order::AcceptRequest => tr!("Accept what is asked for {name}", name = name),
+        Order::RefuseRequest => tr!("Refuse what is asked for {name}", name = name),
+        Order::CheckIn(check_in) if check_in.is_cleared => tr!("Clear {name} tactical in {areas}", name = name, areas = check_in.areas.join(", ")),
+        Order::CheckIn(_) => tr!("Check {name} in", name = name),
+        Order::CheckOut => tr!("Check {name} out", name = name),
+        Order::HeardOnFrequency => tr!("{name} is on the frequency", name = name),
     }
 }

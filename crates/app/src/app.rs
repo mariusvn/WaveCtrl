@@ -6,7 +6,7 @@ use crate::mode::{Mode, Panel};
 use crate::saved_session::{self, Keeper};
 use crate::session::{self, Session};
 use crate::work::{Tool, WorkState};
-use crate::{Args, approach, bars, connect, control, coverage, debrief, labels, practice, preferences, title_bar, views, welcome};
+use crate::{Args, approach, bars, connect, control, coverage, debrief, labels, practice, preferences, shared, title_bar, views, welcome};
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Key, Rect, RichText, Ui};
 use i18n::tr;
@@ -98,6 +98,8 @@ pub struct App {
     pub recent_recordings: Vec<PathBuf>,
     pub welcome: welcome::State,
     pub connect: connect::State,
+    /// The controllers one works with.
+    pub shared: shared::State,
     /// Writes what the user does on a recording, to give it back the next time.
     keeper: Keeper,
     /// Last message of the status bar, and whether it is an error.
@@ -171,6 +173,7 @@ impl App {
             recent_recordings: Vec::new(),
             welcome: Default::default(),
             connect: Default::default(),
+            shared: Default::default(),
             keeper: Keeper::new(saved_session::folder(automated)),
             status: None,
             frame_ms: 0.0,
@@ -199,6 +202,9 @@ impl App {
         }
         if let Some(address) = &args.connect {
             connect::join(&mut app, address);
+        } else if let Some(code) = &args.join {
+            let code = code.parse().unwrap_or_else(|_| refuse(format!("--join: {code} is no code")));
+            shared::join_as(&mut app, &cc.egui_ctx, code, args.name.as_deref().unwrap_or("WaveCtrl"), args.position.clone());
         } else if let Some(path) = &args.recording {
             app.open_file(&cc.egui_ctx, path);
         } else if app.preferences.reopens_last && let Some(last) = app.recent_recordings.first().filter(|last| last.exists() || practice::is_practice(last)).cloned() {
@@ -225,6 +231,7 @@ impl App {
         self.views = views::State::from_setting(&read("saved_views"));
         self.welcome.restore(storage);
         self.connect.restore(storage);
+        self.shared.restore(storage);
         self.control.srs.restore(storage);
         labels::restore(self, storage);
     }
@@ -244,6 +251,11 @@ impl App {
     pub fn own_sector(&self) -> &str {
         let held = self.session.as_ref().map(|session| session.exercise.position.as_str()).filter(|code| !code.is_empty());
         held.or(self.chart.sectors.first().map(|sector| sector.code.as_str())).unwrap_or_default()
+    }
+
+    /// All those that one holds: several, when one works with others.
+    pub fn own_sectors(&self) -> Vec<&str> {
+        shared::view(self).map_or_else(|| vec![self.own_sector()], |shared| shared.mine.iter().map(String::as_str).collect())
     }
 
     pub fn panels(&mut self) -> &mut Panels {
@@ -339,6 +351,11 @@ impl App {
         }
     }
 
+    /// Nothing is open any more, and nothing is asked: what was shared is over.
+    pub fn close_session(&mut self) {
+        self.hold(None);
+    }
+
     /// A mission that was joined, in place of what was open. It is no file: it is not among the recent ones.
     pub fn receive_mission(&mut self, mut session: Session) {
         if let Some(former) = &self.session {
@@ -431,20 +448,33 @@ impl App {
 
     /// Where the selected flight goes next, by its plan.
     fn next_sector_of_selected(&self) -> Option<String> {
-        let plan = self.session.as_ref()?.contact(self.selected.as_ref()?)?.plan.as_ref()?;
-        Some(plan.next_sector.clone()).filter(|sector| !sector.is_empty())
+        let contact = self.session.as_ref()?.contact(self.selected.as_ref()?)?;
+        let plan = contact.plan.as_ref()?;
+        // together, somebody must be there, who may be oneself with another position
+        let is_there = |sector: &String| shared::view(self).is_none_or(|shared| shared.room.holder(sector).is_some() && contact.work.handover.holder.as_ref() != Some(sector));
+        Some(plan.next_sector.clone()).filter(|sector| !sector.is_empty()).filter(is_there)
     }
 
     /// Whether it can run now.
     pub fn is_available(&self, action: Action) -> bool {
         use Action::*;
+        let shared = shared::view(self);
         let selected = || self.session.as_ref().zip(self.selected.as_ref()).and_then(|(session, subject)| session.contact(subject));
         if action.declared_identity().is_some() {
             return selected().is_some();
         }
         let has_scope = matches!(self.mode, Mode::Control | Mode::Coverage | Mode::Debrief);
         match action {
+            // one is always in the present, and nobody closes it by accident
+            CloseRecording | PlayPause | Faster | Slower | JumpBack | JumpForward if shared.is_some() || self.shared.is_joining() => false,
             CloseRecording | PlayPause | Faster | Slower | JumpBack | JumpForward | CommandLine | SaveExercise => self.session.is_some(),
+            WorkTogether => shared.is_none() && !self.shared.is_joining() || self.shared.is_hosting(),
+            JoinSession => !self.shared.is_hosting(),
+            ChoosePosition | LeaveSession | ToolDraw | WriteMessage | TellOfAirfield => shared.is_some(),
+            PointOut => shared.is_some() && selected().is_some(),
+            CheckIn => shared.is_some_and(|shared| !shared.room.areas.is_empty() && shared.own().is_some()) && selected().is_some(),
+            CheckOut => shared.is_some() && selected().is_some_and(|contact| contact.work.handover.check_in.is_some()),
+            OpenRecording | Connect | Practise if self.shared.is_hosting() && action != Connect => false,
             CentreOnPosition => has_scope && self.session.is_some(),
             ShowAirport => has_scope && !self.chart.airfields.is_empty(),
             ZoomIn | ZoomOut | NorthUp | RotateLeft | RotateRight => has_scope,
@@ -485,7 +515,27 @@ impl App {
                 self.welcome.open();
             }
             Practise => self.practise(ctx),
+            Connect if self.shared.is_hosting() => shared::open_dialog(self),
+            Connect if shared::view(self).is_some() => shared::leave_dialog(self),
             Connect => connect::open(self),
+            WorkTogether => shared::open_dialog(self),
+            JoinSession => shared::join_dialog(self),
+            ChoosePosition => shared::positions_dialog(self),
+            LeaveSession => shared::leave_dialog(self),
+            PointOut => crate::work::ask_beside(self, crate::work::MenuKind::PointOut),
+            CheckIn => {
+                if let Some(subject) = self.selected.clone() {
+                    shared::check_in::open(self, &subject);
+                }
+            }
+            CheckOut => self.order(Order::CheckOut),
+            WriteMessage => {
+                self.mode = Mode::Control;
+                self.panels_hidden = false;
+                self.panels().show(Panel::Messages as usize);
+                self.shared.messages.asks_focus = true;
+            }
+            TellOfAirfield => shared::fields::open(self, None),
             ConnectRadio => control::srs_radio::open(self, ctx),
             ShowWelcome => self.welcome.open(),
             SaveExercise => {
@@ -531,6 +581,7 @@ impl App {
             ToolMeasure => self.work.set_tool(Tool::Measure),
             ToolSeparation => self.work.set_tool(Tool::Separation),
             ToolCircle => self.work.set_tool(Tool::Circle),
+            ToolDraw => self.work.set_tool(Tool::Draw),
             ToggleRelief => self.layers.relief = !self.layers.relief,
             ToggleRings => self.layers.rings = !self.layers.rings,
             ToggleSectors => self.layers.sectors = !self.layers.sectors,
@@ -639,6 +690,7 @@ impl App {
             ToolMeasure => self.work.tool == Tool::Measure,
             ToolSeparation => self.work.tool == Tool::Separation,
             ToolCircle => self.work.tool == Tool::Circle,
+            ToolDraw => self.work.tool == Tool::Draw,
             ToggleRelief => self.layers.relief,
             ToggleRings => self.layers.rings,
             ToggleSectors => self.layers.sectors,
@@ -679,14 +731,14 @@ impl App {
                 MenuButton::new(tr!("Radar")).config(MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| bars::layers(self, ui)).0,
                 ui.menu_button(tr!("Traffic"), |ui| {
                     self.undo_lines(ui);
-                    self.menu_groups(ui, &[&[Assume, Transfer, Release]]);
+                    self.menu_groups(ui, &[&[Assume, Transfer, PointOut, Release], &[CheckIn, CheckOut]]);
                     ui.menu_button((ui::bars::menu_icon(None), tr!("Identity")), |ui| self.menu_groups(ui, &[&Action::DECLARE]));
                     ui.separator();
                     self.menu_groups(ui, &[&[AcknowledgeConflict], &[ToggleHistory, ToggleVectors, ReplaceLabels]]);
                 })
                 .response,
                 ui.menu_button(tr!("Tools"), |ui| self.menu_groups(ui, &[&[ToolSelect, ToolMeasure, ToolSeparation, ToolCircle], &[CommandLine], &[Plugins]])).response,
-                ui.menu_button(tr!("Session"), |ui| self.menu_groups(ui, &[&[PlayPause, Slower, Faster], &[JumpBack, JumpForward], &[ForgetOrders]])).response,
+                ui.menu_button(tr!("Session"), |ui| self.menu_groups(ui, &[&[WorkTogether, JoinSession], &[ChoosePosition, WriteMessage, TellOfAirfield, ToolDraw], &[LeaveSession], &[PlayPause, Slower, Faster], &[JumpBack, JumpForward], &[ForgetOrders]])).response,
                 ui.menu_button(tr!("Help"), |ui| self.menu_groups(ui, &[&[ShowWelcome, CommandPalette, Shortcuts], &[About]])).response,
             ];
             ui::bars::open_menus_on_hover(ui, &titles);
@@ -726,7 +778,7 @@ impl App {
 
     fn file_menu(&mut self, ui: &mut Ui) {
         use Action::*;
-        self.menu_groups(ui, &[&[OpenRecording, Connect, ConnectRadio, Practise]]);
+        self.menu_groups(ui, &[&[OpenRecording, Connect, ConnectRadio, Practise], &[WorkTogether, JoinSession]]);
         ui.add_enabled_ui(!self.recent_recordings.is_empty(), |ui| {
             ui.menu_button((ui::bars::menu_icon(None), tr!("Open Recent")), |ui| {
                 for recent in self.recent_recordings.clone() {
@@ -746,7 +798,10 @@ impl App {
             (_, Mode::Coverage) => format!("WaveCtrl — {}", tr!("Radar coverage")),
             (_, Mode::Approach) => format!("WaveCtrl — {}", tr!("Precision approach")),
             (Some(session), Mode::Debrief) => format!("WaveCtrl — {}", tr!("Debrief of {title}", title = session.title)),
-            (Some(session), _) => format!("WaveCtrl — {}", session.title),
+            (Some(session), _) => {
+                let title = session.shared.as_ref().map(|shared| shared.room.name.as_str()).filter(|name| !name.is_empty()).unwrap_or(&session.title);
+                format!("WaveCtrl — {title}")
+            }
             (None, _) => "WaveCtrl".into(),
         }
     }
@@ -785,6 +840,7 @@ impl eframe::App for App {
         title_bar::resize_edges(&ctx);
         self.frame_ms = frame.info().cpu_usage.unwrap_or_default() * 1e3;
         self.receive_recording();
+        shared::follow(self, &ctx);
         if let Some(session) = &mut self.session {
             session.update();
             // the runway in use may have changed
@@ -827,8 +883,9 @@ impl eframe::App for App {
         ui::panels::drop_overlay(self, &ctx);
         welcome::show(self, &ctx, closes_something);
         connect::show(self, &ctx);
+        shared::show(self, &ctx);
         control::srs_radio::show(self, &ctx);
-        if let Some(path) = ctx.input(|input| input.raw.dropped_files.iter().find_map(|file| file.path.clone())) {
+        if let Some(path) = ctx.input(|input| input.raw.dropped_files.iter().find_map(|file| file.path.clone())).filter(|_| shared::view(self).is_none()) {
             self.open_file(&ctx, &path);
         }
         crate::work::search::show(self, &ctx);
@@ -839,7 +896,7 @@ impl eframe::App for App {
         crate::plugins::show(self, &ctx);
         views::save_dialog(self, &ctx);
         // those of the command line are for the recording that is being opened
-        if !self.pending.is_empty() && !(self.is_automated() && self.opening.is_some()) {
+        if !self.pending.is_empty() && !(self.is_automated() && (self.opening.is_some() || self.shared.is_joining())) {
             for action in std::mem::take(&mut self.pending) {
                 if self.is_available(action) {
                     self.run(&ctx, action);
@@ -853,7 +910,7 @@ impl eframe::App for App {
         self.takes_tab = self.had_focus && !is_in_command_line || has_modal || self.welcome.is_open() || self.work.identify.is_some();
         // what no radar sees comes after Debrief asked for it
         let is_explained = self.mode != Mode::Debrief || self.session.as_ref().is_none_or(|session| session.moment.is_explained);
-        let script_done = self.script.as_ref().is_none_or(Script::done) && self.opening.is_none() && !connect::is_joining(self) && is_explained;
+        let script_done = self.script.as_ref().is_none_or(Script::done) && self.opening.is_none() && !connect::is_joining(self) && !self.shared.is_joining() && is_explained;
         if let Some(screenshot) = &mut self.screenshot {
             // a few frames first: icons load, panels and labels settle
             screenshot.end_frame(&ctx, script_done && ctx.cumulative_frame_nr() > 12);
@@ -863,7 +920,7 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::action::read_digits_by_place(&mut raw.events);
         // it plays on the recording of the command line, not while it is being opened
-        let is_opening = self.opening.is_some() || connect::is_joining(self);
+        let is_opening = self.opening.is_some() || connect::is_joining(self) || self.shared.is_joining();
         if let Some(script) = self.script.as_mut().filter(|_| !is_opening) {
             script.feed(raw);
             ctx.request_repaint();
@@ -885,11 +942,13 @@ impl eframe::App for App {
         storage.set_string("saved_views", self.views.to_setting());
         self.welcome.store(storage);
         self.connect.store(storage);
+        self.shared.store(storage);
         self.control.srs.store(storage);
         labels::store(self, storage);
     }
 
     fn on_exit(&mut self) {
+        self.shared.stop();
         if let Some(session) = &self.session {
             self.keeper.keep(session);
         }

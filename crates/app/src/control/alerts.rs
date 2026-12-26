@@ -26,6 +26,8 @@ enum Key {
     Occupied { track: u32, airfield: String, runway: String },
     Emergency { track: u32, code: u16 },
     SameCode(u16),
+    /// Its area, and whether it only stays too long there.
+    InArea { track: u32, area: String, is_late: bool },
     /// Its plugin, and how the plugin calls it.
     OfPlugin(String, String),
 }
@@ -53,7 +55,7 @@ struct Alert {
 
 impl Alert {
     fn is_waiting(&self) -> bool {
-        self.is_on && !self.is_acknowledged && matches!(self.seen.key, Key::Occupied { .. } | Key::Emergency { .. } | Key::OfPlugin(..))
+        self.is_on && !self.is_acknowledged && matches!(self.seen.key, Key::Occupied { .. } | Key::Emergency { .. } | Key::OfPlugin(..) | Key::InArea { is_late: false, .. })
     }
 }
 
@@ -70,10 +72,10 @@ fn emergency_text(code: u16) -> Option<&'static str> {
 /// What a box says of an alert that waits to be acknowledged; the conflicts have one of their own.
 fn waiting_title(seen: &Seen) -> Option<String> {
     match &seen.key {
-        Key::OfPlugin(..) => Some(seen.said[0].clone()),
+        Key::OfPlugin(..) | Key::InArea { is_late: false, .. } => Some(seen.said[0].clone()),
         Key::Emergency { code, .. } => emergency_text(*code).map(str::to_string),
         Key::Occupied { runway, .. } => Some(tr!("Runway {runway} occupied", runway = runway)),
-        Key::Conflict(_) | Key::SameCode(_) => None,
+        Key::Conflict(_) | Key::SameCode(_) | Key::InArea { .. } => None,
     }
 }
 
@@ -233,6 +235,15 @@ impl Alerts {
         }
         let mut found = find(&session.contacts, &session.conflicts, &session.occupied);
         found.extend(of_plugins.seen(&session.contacts));
+        found.extend(crate::shared::areas::warnings(session).into_iter().map(|warning| {
+            let contact = &session.contacts[warning.contact];
+            Seen {
+                key: Key::InArea { track: contact.track.number, area: warning.area, is_late: warning.is_late },
+                aircraft: vec![(contact.subject(), contact.name())],
+                closest_nm: 0.0,
+                said: [warning.text, warning.keeper],
+            }
+        }));
         self.history.follow(session.time_s(), found);
         for alert in &mut self.history.alerts {
             if let Key::Conflict(between) = &alert.seen.key {
@@ -308,12 +319,12 @@ fn cells(alert: &Alert, clock: impl Fn(f64) -> String) -> Vec<Cell> {
         Key::Conflict(_) => tr!("Conflict, {distance} NM", distance = i18n::format_decimal(alert.seen.closest_nm, 1)),
         Key::Emergency { code, .. } => emergency_text(*code).unwrap_or_default().to_string(),
         Key::SameCode(code) => tr!("Code {code} used twice", code = format!("{code:04}")),
-        Key::OfPlugin(..) => alert.seen.said[0].clone(),
+        Key::OfPlugin(..) | Key::InArea { .. } => alert.seen.said[0].clone(),
     };
     let names: Vec<&str> = alert.seen.aircraft.iter().map(|(_, name)| name.as_str()).collect();
     let color = match (alert.is_on, &alert.seen.key) {
         (false, _) => theme::WEAK,
-        (true, Key::SameCode(_)) => theme::WARN,
+        (true, Key::SameCode(_) | Key::InArea { is_late: true, .. }) => theme::WARN,
         (true, _) if alert.is_acknowledged => theme::WARN,
         (true, _) => theme::ERROR,
     };
@@ -372,6 +383,9 @@ pub fn emergency_box(ctx: &egui::Context, scope: Rect, corner: Pos2, alerts: &Al
         // who says it: it is not the program
         let text = if alert.seen.said[1].is_empty() { plugin.clone() } else { format!("{} ({plugin})", alert.seen.said[1]) };
         return Some(message_box(ctx, scope, corner, theme, &Message { id: "emergency-alert", title: &title, aircraft: &alert.seen.aircraft, text: &text }));
+    }
+    if let Key::InArea { .. } = &alert.seen.key {
+        return Some(message_box(ctx, scope, corner, theme, &Message { id: "emergency-alert", title: &title, aircraft: &alert.seen.aircraft, text: &alert.seen.said[1] }));
     }
     if let Key::Occupied { airfield, .. } = &alert.seen.key {
         let text = tr!("About to land at {airfield}: send it around", airfield = airfield);

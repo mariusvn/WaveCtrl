@@ -66,6 +66,50 @@ Tacview can send a mission while it is flown (its *real-time telemetry*). Choose
 
 It was tried with DCS and Tacview on the same computer. If the link fails, please tell us.
 
+### Work with other controllers
+
+<!-- together -->
+
+Several controllers, each at home, on the same sky: the same aircraft, the same numbers, a voice line and messages. Only one of you is linked to DCS; the others need neither DCS nor Tacview.
+
+**Open a session.** Join the mission (above), then **Session > Work Together…**, your name, **Open the Session**. You get one code for blue and one for red: paste them on Discord. The program opens the port of your router itself (UPnP) and says whether it worked. If not, open TCP port 10320 by hand, or use a private network such as Tailscale.
+
+**Join one.** **Join a Session…** on the welcome card, paste the code, choose your positions.
+
+**Positions.** Click several to hold them together, each on its own frequencies: the radio listens and speaks on all of them (the **Radio** panel silences some). A position that nobody holds is closed: nobody answers for it. A click on **Position**, at the top, changes what you hold at any time, and frequencies are corrected there for everybody. **Another One…** makes a new one.
+
+**Several positions at once.** Nothing is "top down": each keeps its own frequencies, flights and areas, and the labels say which of yours has a flight.
+- **Assume for …** names the position that takes a free flight: the one whose frequency the pilot is on, else your tower if the flight is low and close to its field, else whoever of you keeps the area where it flies, else your main one. The three dots give it to another one. A check-in goes to whoever of you keeps the area.
+- When a flight goes on to another position of yours, **Move to …** comes before the neighbours.
+- In **Controllers** your positions come first, with their number of flights. A click on one lets you speak on its frequencies alone, make it the main one, or close it.
+- **Closing one** asks what becomes of its flights: they move to your main position, or stay with the one you close. Whoever opens it next finds them there; that is how you give a position to somebody who arrives. Its frequencies are not heard any more, and the others keep their switches.
+- A message says as which position it is written: the one that has the flight, or the one that was written to.
+
+| You want to | Do |
+|---|---|
+| Take a free flight | an order is enough, or F6 |
+| Give it to a neighbour | **Transfer to…** in the Flight panel: they accept, refuse or pass it on |
+| Give it to another position of yours | the three dots, then the position marked "yours too": it is done at once. The label says which one has it |
+| Give an order to a neighbour's flight | the program says whose it is: **Ask**, or **Do It Anyway** |
+| Show a flight without giving it | the three dots, **Point out to** |
+| Speak to a controller | hold the microphone of their row, in **Controllers**; **T** answers whoever last spoke to you, else speaks to everybody. Pilots do not hear it |
+| Write | the **Messages** panel (Ctrl+M); with a flight selected, the message is about it |
+| Show a place, write a note, draw | right click on the map; **D** draws a line or a zone |
+| Tell the runway, the wind, the pressure | click the airfield in the bar at the top |
+| Undo | Ctrl+Z takes back your own last gesture, never somebody else's |
+
+**Ranges (NTTR).** In Nevada the posts of Nellis, **Blackjack** and the 55 areas are ready. A flight comes to Blackjack: **Check In…** (F9), its areas, until when, **Cleared Tactical**; the area is hot for everybody. **Check Out**, then transfer it. An area is lent and asked for from its card (click its name, or the **Areas** panel). The program warns when an aircraft goes there without a clearance, or stays after its time. Elsewhere, draw a zone and choose **Make This Zone an Area…**.
+
+**If the link is cut**, the traffic goes on by prediction, dashed, then goes away; everything comes back by itself, and your place waits three minutes, unless a colleague takes it over, with its flights. If the server begins another mission, everybody follows, with the same code.
+
+**A permanent server**, without a window, beside DCS: its codes never change.
+
+```bash
+wavectrl --serve --connect 127.0.0.1 --name "My group"
+```
+
+It writes its codes, and keeps them in `server/codes.txt` among [your files](#files-on-your-computer). Add `--router` to have it open the port of the router, and `--port` or `--tacview-password` if you need them.
+
 ## What the scope shows, and what it does not
 
 ![The Control view](progress/control.png)
@@ -162,7 +206,7 @@ To say who an echo is, right-click its symbol. **Identify…** also gives it a n
 - **Several positions**: one line for each frequency, ten at most, with its name ("Incirlik Tower") and its volume. **Frequencies and Sound…**, at the bottom of the Radio panel, changes them without disconnecting. The six dots on the left of a line move it, with the mouse or the arrows.
 - **Frequencies of airfields**: if DCS is installed on this computer, the list under your lines proposes those of the main airfield, then of all those of the map, the nearest first. A click adds them.
 - **Microphone and loudspeakers**: choose the devices and their volume in the same place. **Hold to Hear Yourself** plays your voice back and sends nothing to the pilots.
-- **RX**: listen to a frequency. **TX**: speak on it; Ctrl+click to speak on several.
+- **RX**: listen to a frequency. **TX**: speak on it alone; Ctrl+click adds it to the others, or takes it out.
 - To speak, hold the line of the microphone with the mouse. On Windows a key does the same: **right Ctrl** at first, while WaveCtrl's window is active. A box lets it work from DCS too.
 - Who speaks is named if the server allows it and they are on your side; their aircraft lights up on the scope, if a radar sees it.
 - The transponders of the pilots who are on SRS answer your radars: their code and altitude appear. Aircraft of the AI have none.
@@ -319,4 +363,4 @@ In the first folder: `app.ron` (preferences, saved views, window), `profiles.ron
 
 ## Not built yet
 
-These need DCS, and come later: joining DCS itself, detection asked of DCS itself, the comparison with DCS in Debrief, several controllers together. The entries of the welcome card that are greyed out are for them.
+These need DCS, and come later: joining DCS itself, detection asked of DCS itself, the comparison with DCS in Debrief.

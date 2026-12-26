@@ -47,6 +47,8 @@ impl Mode {
             (Mode::Control, Radars) => in_column(200.0),
             (Mode::Control, Controllers) => in_column(240.0),
             (Mode::Control, Sectors) => in_column(260.0),
+            (Mode::Control, Messages) => in_column(180.0),
+            (Mode::Control, Areas) => in_column(230.0),
             // a screen is as high as it is wide, or so
             (Mode::Control | Mode::Approach, Plugin1 | Plugin2 | Plugin3 | Plugin4) => in_column(360.0),
             (Mode::Coverage, Detection) => in_column(130.0),
@@ -126,18 +128,21 @@ pub enum Panel {
     Plugin2,
     Plugin3,
     Plugin4,
+    // Control, with other controllers
+    Messages,
+    Areas,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 26] = [
+    pub const ALL: [Panel; 28] = [
         Panel::Flight, Panel::SayNow, Panel::Sequence, Panel::Radio, Panel::Coordination, Panel::Radars, Panel::Controllers, Panel::Detection, Panel::CoverageRadars, Panel::ChosenPoint,
         Panel::RadarDetails, Panel::Answers, Panel::LineOfSight, Panel::ApproachSettings, Panel::BrokenOff, Panel::Spacing, Panel::Unseen, Panel::Why, Panel::Check, Panel::Done, Panel::Timeline, Panel::Sectors,
-        Panel::Plugin1, Panel::Plugin2, Panel::Plugin3, Panel::Plugin4,
+        Panel::Plugin1, Panel::Plugin2, Panel::Plugin3, Panel::Plugin4, Panel::Messages, Panel::Areas,
     ];
 
     /// Which of those that plugins fill it is.
     pub fn plugin_slot(self) -> Option<usize> {
-        (self as usize).checked_sub(Panel::Plugin1 as usize)
+        (self as usize).checked_sub(Panel::Plugin1 as usize).filter(|&slot| slot <= Panel::Plugin4 as usize - Panel::Plugin1 as usize)
     }
 
     pub fn title(self) -> &'static str {
@@ -164,6 +169,8 @@ impl Panel {
             Panel::Timeline => tr!("Recording"),
             Panel::Sectors => tr!("Sectors"),
             Panel::Plugin1 | Panel::Plugin2 | Panel::Plugin3 | Panel::Plugin4 => tr!("Plugin"),
+            Panel::Messages => tr!("Messages"),
+            Panel::Areas => tr!("Areas"),
         }
     }
 }

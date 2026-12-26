@@ -27,7 +27,9 @@ mod plugins;
 mod preferences;
 mod saved_session;
 mod scope_area;
+mod serve;
 mod session;
+mod shared;
 mod theatres;
 mod title_bar;
 mod views;
@@ -66,9 +68,17 @@ pub struct Args {
     dcs: Option<PathBuf>,
     /// Plugins being written: on from the start, read again when their files change.
     plugins: Vec<PathBuf>,
+    /// The code of a session to join.
+    join: Option<String>,
+    /// As the others read it.
+    name: Option<String>,
+    /// Codes of the positions to hold there, for checks: "BJ" or "NT,NG".
+    position: Vec<String>,
+    /// Without any window: a server that shares a mission.
+    serve: Option<serve::Orders>,
 }
 
-const USAGE: &str = "usage: wavectrl [recording.acmi] [--connect host[:port]] [--procedures file.ron] [--map file.geojson]... [--dcs folder] [--plugin file.wasm]... [--at seconds] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action]";
+const USAGE: &str = "usage: wavectrl [recording.acmi] [--connect host[:port]] [--procedures file.ron] [--map file.geojson]... [--dcs folder] [--plugin file.wasm]... [--at seconds] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action]\n       wavectrl --join CODE [--name name] [--position BJ,CR]\n       wavectrl --serve [--connect host[:port]] [--red] [--name name] [--port 10320] [--tacview-password word] [--router]";
 
 fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args::default();
@@ -79,6 +89,14 @@ fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             "--screenshot" => args.screenshot = Some(value()?.into()),
             "--script" => args.script = Some(value()?),
             "--connect" => args.connect = Some(value()?),
+            "--join" => args.join = Some(value()?),
+            "--name" => args.name = Some(value()?),
+            "--position" => args.position = value()?.split(',').map(str::to_uppercase).collect(),
+            "--serve" => _ = args.serve.get_or_insert_default(),
+            "--port" => args.serve.get_or_insert_default().port = value()?.parse().map_err(|_| "--port 10320")?,
+            "--tacview-password" => args.serve.get_or_insert_default().password = value()?,
+            "--red" => args.serve.get_or_insert_default().is_red = true,
+            "--router" => args.serve.get_or_insert_default().asks_router = true,
             "--procedures" => args.procedures = Some(value()?.into()),
             "--plugin" => args.plugins.push(value()?.into()),
             "--dcs" => args.dcs = Some(value()?.into()),
@@ -145,6 +163,9 @@ fn main() -> std::process::ExitCode {
         eprintln!("wavectrl: {e}\n{USAGE}");
         std::process::exit(2);
     });
+    if args.serve.is_some() {
+        return serve::run(args);
+    }
     let automated = args.screenshot.is_some() || args.script.is_some();
     let settings: HashMap<String, String> = if automated { Default::default() } else { startup::saved_settings() };
     let saved_language = settings.get("language").and_then(|code| i18n::Language::from_code(code));
@@ -190,7 +211,11 @@ mod tests {
         let parse = |line: &str| parse_args(line.split_whitespace().map(str::to_string));
         let args = parse("a.acmi --at 300 --size 1600x960 --lang fr --exec ShowDebrief,HidePanels --map one.geojson --map two.geojson").unwrap();
         assert_eq!((args.at_s, args.size, args.language, args.exec.len(), args.maps.len()), (Some(300.0), Some([1600.0, 960.0]), Some(i18n::Language::French), 2, 2));
-        for wrong in ["--size 1600", "--lang xx", "--screenshot", "a.acmi b.acmi", "--word", "--at -1", "--at NaN"] {
+        let guest = parse("--join WC-1 --name iris --position ke,na").unwrap();
+        assert_eq!((guest.join.as_deref(), guest.name.as_deref(), guest.position), (Some("WC-1"), Some("iris"), vec!["KE".to_string(), "NA".into()]));
+        let server = parse("--serve --connect 10.0.0.2 --port 4000 --router").unwrap().serve.unwrap();
+        assert!(server.port == 4000 && server.asks_router && !server.is_red);
+        for wrong in ["--port x", "--join", "--size 1600", "--lang xx", "--screenshot", "a.acmi b.acmi", "--word", "--at -1", "--at NaN"] {
             assert!(parse(wrong).is_err(), "{wrong}");
         }
     }

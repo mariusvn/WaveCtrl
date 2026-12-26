@@ -113,6 +113,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     crate::work::command_line(app, ui);
     // before the scope, whose labels avoid them; they are in layers above it, so they are drawn over it and take the mouse first
     floating::show(app, ui.ctx(), ui.available_rect_before_wrap());
+    crate::shared::notices(app, ui.ctx(), ui.available_rect_before_wrap());
     let (response, click) = crate::scope_area::show(app, ui, None, |app, canvas| {
         crate::approach::draw_pattern(app, canvas);
         crate::plugins::on_scope::draw(app, canvas);

@@ -3,7 +3,7 @@
 
 use crate::chart::{Chart, Point};
 use crate::geometry::{METRES_PER_NM, distance_m, offset};
-use crate::{BreakSide, Flat};
+use crate::{Area, BreakSide, Flat, Position};
 use serde::Deserialize;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -18,6 +18,10 @@ pub struct Procedures {
     pub routes: Vec<Vec<String>>,
     pub circuits: Vec<Circuit>,
     pub channels: Vec<Channel>,
+    /// Those who work together, instead of the program's own list; empty: that one.
+    pub positions: Vec<Position>,
+    /// Same, for the areas that they hold.
+    pub areas: Vec<Area>,
 }
 
 /// A place that radials are counted from.
@@ -146,6 +150,15 @@ mod tests {
         circuits: [(airfield: "KHOM", altitude_ft: 3500.0, initial_nm: 4.0, break_towards_deg: 270.0)],
         channels: [(number: 4, name: "Home Tower", frequencies: ["327.000", "132.550"])],
     )"#;
+
+    /// What `docs/FORMATS.md` shows is what people copy.
+    #[test]
+    fn the_example_of_the_page_can_be_read() {
+        let page = include_str!("../../../docs/FORMATS.md").replace('\r', "");
+        let example = page.split("## Local procedures").nth(1).unwrap().split("```").nth(1).unwrap();
+        let read = Procedures::read(example.trim_start_matches("text")).unwrap();
+        assert_eq!((read.positions.len(), read.positions[0].frequencies().count(), read.areas[0].holder.as_str()), (2, 2, "RC"));
+    }
 
     fn chart(origin_longitude: f64) -> Chart {
         let runway = |name: &str, true_heading_deg| Runway { name: name.into(), true_heading_deg, length_ft: 10_000.0, glide_path_deg: 3.0, decision_altitude_ft: 200.0 };

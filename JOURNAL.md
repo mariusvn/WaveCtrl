@@ -30,6 +30,32 @@ Images dans `docs/progress/`, recherche sur les radars militaires dans `docs/MIL
 
 **Pas vérifié :** le programme sur un vrai Windows ou un vrai Mac (il y compile, voir « Platforms »), une vraie carte graphique, un vrai fichier DCS, un vrai serveur Tacview. Pas de CI, comme demandé.
 
+## Pour Marius : contrôler à plusieurs
+Tout est là : hôte, code, positions, transferts, zones du NTTR, messages, dessins, ligne vocale. Pour l'essayer **seul**, trois terminaux :
+
+```bash
+cargo run --release -p wavectrl -- samples/nellis.acmi --at 300 --serve
+```
+
+Il écrit un code « Blue WC-… ». Dans les deux autres, avec ce code :
+
+```bash
+cargo run --release -p wavectrl -- --join WC-… --name marius --position BJ,CR
+```
+
+```bash
+cargo run --release -p wavectrl -- --join WC-… --name iris --position KE
+```
+
+Chez iris : clique VIPER21, puis **Transfer to Blackjack**. Chez marius : **Accept**, puis **Check In…**. Avec DCS : relie-toi à la mission, puis **Session > Travailler à plusieurs…**. Le mode d'emploi est dans `docs/GUIDE.fr.md`, « Contrôler à plusieurs ».
+
+**Testé sous Windows et approuvé par Marius le 26 décembre 2026.** Dans mon environnement, box, micro et SRS étaient simulés, et cela marchait.
+
+**À trancher :**
+1. Nellis Tower, Ground, Clearance et Approach n'ont pas de fréquence dans le manuel public. Celle de la tour vient de DCS s'il est installé ; les autres se tapent une fois, ou se mettent dans le fichier de ton groupe (`docs/FORMATS.md`, `positions`). Tu me les donnes ?
+2. En tenant plusieurs positions, on parle sur toutes les fréquences à la fois, comme à la FAA ; un clic sur **TX** ne garde que celle-là, Ctrl+clic en ajoute ou en enlève une. Préférerais-tu n'avoir que la principale au départ ?
+3. Un voisin peut donner un ordre à ton vol par « Le faire quand même » (tout le monde le voit). Trop permissif ?
+
 ## Questions for the owner
 Each has a choice made meanwhile.
 
@@ -77,6 +103,40 @@ Each has a choice made meanwhile.
 27. Should the airfields of one's own side have an approach radar from the start? DCS says nothing of it. Today none has.
 28. Normandy shows today's airfields. Do you want those of 1944?
 29. Is a program 21 MB larger acceptable? The theatres could be downloaded instead.
+
+## Several controllers on one map (J1 to J8)
+Done: `crates/together` (room, rules, host, guests, code, router), `crates/app/src/shared*`, `--serve`, `--join`, the posts and the 55 areas of the NTTR.
+
+**How it was checked**
+- Rule 1: a host with the sample and one guest on each side; all that each receives is searched for the names, types and radars of the other side, and for the helicopter
+  that no radar sees. Codes are found on both sides, rightly: a transponder answers whoever asks.
+- Twelve random controllers over slow links that are cut end with the same room. A slow guest gets the newest picture. A host that stopped badly is found again with the same codes.
+- Live, with `fake_tacview`: the server begins another mission, on the same map and on another one; blue and red guests follow.
+- Several positions in the same hands (the owner: their group does so all the time, and never "top down"). What still fell back on the main position does not any more:
+  who takes a free flight, a check-in, the next position, the author of a message, the areas asked for, the field and its runway. One of them can be closed with its
+  flights left to it, for whoever opens it next. Tried in the window, and with the invented SRS server: closing Creech silences its two frequencies and leaves the switches of Blackjack.
+  It showed that a click on a lit **TX** among several turned all of them off, so that one spoke to nobody: it now keeps that one alone. The protocol is version 2.
+- Four hours of eleven robots that write, speak and give orders without a pause: no panic, all eleven there to the end, 28 threads throughout.
+  The host goes from 173 to 191 MB and from 2 to 3 % of a core, with 12 600 orders given: orders are never forgotten, which probably explains it (not measured).
+  Whoever joins at the end is in within two seconds. An earlier hour had shown that a cut link kept its position from everybody for three minutes:
+  anybody may take it over now.
+- The three themes of the scope: the states of the areas faded on Eurocontrol's grey; they are now written on a dark plate, and a test holds their contrast.
+- Against an invented router (UPnP): port opened, refused, address shared by several homes, router that only opens for ever.
+- With virtual sound devices, two windows and a key that is really held: the voice of one comes out of the other, 205 ms later, and nothing of its beginning is lost.
+- Against an invented SRS server: Blackjack and Creech Tower held together tune their four frequencies by themselves, and one word goes out on all four.
+- It compiles for Windows (`x86_64-pc-windows-gnu`). Wine does not start in this container; the owner tried it on Windows and approved it.
+- By eye, in French and in English, at 1600 × 960 and 1280 × 720, with invented controllers (`cargo run -p together --example robot`).
+- A review by an agent who had not written it found eleven faults, all corrected. The worst: the second side stayed frozen after a mission restart.
+
+**Chosen**
+- TCP for everything, voice included, as the plan says: one port to open. A cut of one second is heard as a cut of one second.
+- The owner, late in the work: their group holds several positions with several frequencies, and does not work top down. Covering was removed; a flight belongs to one
+  of the positions one holds, moves between them at once, and goes to the one on whose frequency its pilot was heard.
+- Shared sessions have no playback and, as in any live mission, Debrief stays closed.
+- `igd-next` (MIT) speaks to the router; `postcard` (MIT or Apache 2.0) writes the frames.
+- A request holds no other request: read from the network, a million of them in each other would have exhausted the stack.
+
+**Missing in Casing**: nothing.
 
 ## Platforms
 | System | What was checked |

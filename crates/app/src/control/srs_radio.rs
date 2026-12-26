@@ -305,6 +305,77 @@ impl State {
         }
     }
 
+    /// The flight that speaks on this frequency, in MHz.
+    pub fn speaking_on(&self, frequency: &str) -> Option<&picture::Subject> {
+        let (link, tuning) = (self.link.as_ref()?, Tuning::parse(frequency)?);
+        link.tuned.iter().zip(&link.voices).find(|(tuned, _)| **tuned == tuning)?.1.as_ref()?.subject.as_ref()
+    }
+
+    /// A pilot is heard now, on a channel that is listened to.
+    pub fn is_somebody_heard(&self) -> bool {
+        self.link.as_ref().is_some_and(|link| link.channels.iter().zip(&link.voices).any(|(channel, voice)| channel.is_listening && voice.is_some()))
+    }
+
+    /// Adds a frequency, or finds it: one listens to it from now on. Nothing happens while the radio is not connected.
+    pub fn listen_to(&mut self, frequency: &str, name: &str) {
+        let Some(tuning) = Tuning::parse(frequency) else { return };
+        if self.link.is_none() {
+            return;
+        }
+        if !self.settings.positions.iter().any(|position| position.tuning() == Some(tuning)) {
+            // the last one makes room: SRS has no more radios
+            self.settings.positions.truncate(MOST_POSITIONS - 1);
+            self.settings.positions.insert(0, Position::new(frequency, name));
+        }
+        let settings = self.settings.clone();
+        if let Some(link) = &mut self.link {
+            link.take(&settings);
+            if let Some(index) = link.tuned.iter().position(|tuned| *tuned == tuning) {
+                link.set_listening(index, true);
+            }
+        }
+    }
+
+    /// Same for all of these, frequency and name, the main one first: one speaks on them together. `former`: those that were asked for
+    /// before; the ones that stay keep their switches, and those of a position that one left are not heard any more.
+    pub fn work_on(&mut self, frequencies: &[(String, String)], former: &[String]) {
+        let tunings = |names: &mut dyn Iterator<Item = &String>| -> Vec<Tuning> { names.filter_map(|frequency| Tuning::parse(frequency)).collect() };
+        let (wanted, former) = (tunings(&mut frequencies.iter().map(|(frequency, _)| frequency)), tunings(&mut former.iter()));
+        let is_new = |frequency: &str| Tuning::parse(frequency).is_some_and(|tuning| !former.contains(&tuning));
+        for (frequency, name) in frequencies.iter().rev().filter(|(frequency, _)| is_new(frequency)) {
+            self.listen_to(frequency, name);
+        }
+        let Some(link) = &mut self.link else { return };
+        let was_speaking = link.channels.iter().any(|channel| channel.is_speaking);
+        for index in 0..link.tuned.len() {
+            let tuning = link.tuned[index];
+            if let Some((is_listening, is_speaking)) = switches_after(wanted.contains(&tuning), former.contains(&tuning), former.is_empty()) {
+                if !is_listening {
+                    link.set_listening(index, false);
+                }
+                link.set_transmitting(index, is_speaking);
+            }
+        }
+        // one only spoke on the position that one left: nobody would hear a word any more
+        if was_speaking && !link.channels.iter().any(|channel| channel.is_speaking) {
+            let all: Vec<String> = frequencies.iter().map(|(frequency, _)| frequency.clone()).collect();
+            self.speak_on(&all);
+        }
+    }
+
+    /// Speaks on these frequencies alone, of those that are tuned; all are still heard.
+    pub fn speak_on(&mut self, frequencies: &[String]) {
+        let Some(link) = &mut self.link else { return };
+        let wanted: Vec<Tuning> = frequencies.iter().filter_map(|frequency| Tuning::parse(frequency)).collect();
+        for index in 0..link.tuned.len() {
+            let is_speaking = wanted.contains(&link.tuned[index]);
+            if is_speaking {
+                link.set_listening(index, true);
+            }
+            link.set_transmitting(index, is_speaking);
+        }
+    }
+
     /// Its radars have not been told who is on the radio.
     pub fn session_opened(&mut self) {
         if let Some(link) = &mut self.link {
@@ -432,6 +503,17 @@ impl Link {
     }
 }
 
+/// Whether a frequency is heard and spoken on, once one's positions changed; none: it stays as the user left it.
+fn switches_after(is_wanted: bool, was_wanted: bool, is_first: bool) -> Option<(bool, bool)> {
+    match (is_wanted, was_wanted) {
+        (true, false) => Some((true, true)),
+        (true, true) => None,
+        (false, true) => Some((false, false)),
+        // the first position one takes: what was tuned before is still heard, but one speaks to its pilots
+        (false, false) => is_first.then_some((true, false)),
+    }
+}
+
 fn aboard_of(pilot: Pilot) -> Aboard {
     Aboard { name: pilot.name, unit_id: pilot.unit_id, kind: pilot.unit, transponder: pilot.transponder, is_speaking: pilot.is_speaking }
 }
@@ -489,7 +571,7 @@ pub fn open(app: &mut App, ctx: &egui::Context) {
     (state.is_open, state.is_new, state.failure) = (true, true, None);
     if state.settings.address.is_empty() {
         // usually the same computer
-        let host = app.session.as_ref().filter(|session| session.is_live()).and_then(|session| session.path.file_name());
+        let host = app.session.as_ref().filter(|session| session.is_live() && session.shared.is_none()).and_then(|session| session.path.file_name());
         state.settings.address = host.map(|host| host.to_string_lossy().into_owned()).unwrap_or_else(|| "127.0.0.1".into());
     }
     (state.chosen_tower, state.dragged) = (0, None);
@@ -781,6 +863,13 @@ mod tests {
         assert_eq!(then.iter().map(|channel| (channel.name.as_str(), channel.is_listening, channel.is_speaking)).collect::<Vec<_>>(), [("AM", true, false), ("AM", false, true)]);
         let many: Vec<String> = (1..40).map(|mhz| mhz.to_string()).collect();
         assert_eq!(settings(&many.iter().map(String::as_str).collect::<Vec<_>>()).tuned().len(), MOST_POSITIONS);
+    }
+
+    #[test]
+    fn one_more_position_leaves_the_switches_of_the_others() {
+        // taken, kept, left, and a frequency that is of no position
+        assert_eq!([switches_after(true, false, false), switches_after(true, true, false), switches_after(false, true, false), switches_after(false, false, false)], [Some((true, true)), None, Some((false, false)), None]);
+        assert_eq!(switches_after(false, false, true), Some((true, false)));
     }
 
     #[test]
