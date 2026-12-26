@@ -42,6 +42,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("knots", "nœuds"),
     ("The ground, still", "Le sol, immobile"),
     ("{name}, coming closer", "{name} se rapproche"),
+    ("{name}, lost in the noise", "{name}, perdu dans le bruit"),
     ("{name}, going away", "{name} s'éloigne"),
     ("{name} passes", "{name} passe"),
     ("{name} does not pass", "{name} ne passe pas"),

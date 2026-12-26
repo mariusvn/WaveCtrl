@@ -15,6 +15,8 @@ use ui::theme;
 const FLOOR_DB: f32 = -6.0;
 /// The greatest echo of the ground takes this many.
 const HIGHEST_DB: f32 = 58.0;
+/// From there on, the echo of the ground is one.
+const GROUND_DB: f32 = 15.0;
 const TEXT_LEFT: f32 = 74.0;
 const TEXT_RIGHT: f32 = 84.0;
 
@@ -114,9 +116,13 @@ pub fn show(app: &mut App, ui: &mut Ui, body: Rect) {
         let label = if is_unit { "NM".to_string() } else { i18n::format_decimal(distance_nm, 1) };
         charts::text(ui, pos2(plot.left() - 9.0, relief.baseline(cell)), Align2::RIGHT_CENTER, &label, 11.0, theme::WEAK);
     }
-    charts::text(ui, pos2(plot.center().x - 0.13 * plot.width(), body.top() + 18.0), Align2::RIGHT_CENTER, tr!("The ground, still"), 12.0, theme::MENU_TEXT);
+    // behind a ridge there may be none
+    let has_ground = (0..speeds.cells).any(|cell| speeds.strength_db[cell * speeds.speeds + speeds.speeds / 2] > GROUND_DB);
+    if has_ground {
+        charts::text(ui, pos2(plot.center().x - 0.13 * plot.width(), body.top() + 18.0), Align2::RIGHT_CENTER, tr!("The ground, still"), 12.0, theme::MENU_TEXT);
+    }
     let name = target_name(app).unwrap_or_default();
-    let says = if study.closing_mps >= 0.0 { tr!("{name}, coming closer", name = name) } else { tr!("{name}, going away", name = name) };
+    let says = if study.pulse_db < 0.0 { tr!("{name}, lost in the noise", name = name) } else if study.closing_mps >= 0.0 { tr!("{name}, coming closer", name = name) } else { tr!("{name}, going away", name = name) };
     // on the side of the ground where there is nothing
     let (align, shift) = if shown >= 0.5 { (Align2::LEFT_BOTTOM, 10.0) } else { (Align2::RIGHT_BOTTOM, -10.0) };
     let width = ui.painter().layout_no_wrap(says.clone(), egui::FontId::proportional(12.0), caution).size().x;
