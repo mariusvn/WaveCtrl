@@ -119,7 +119,7 @@
         lowest_elevation_deg: -2.0, highest_elevation_deg: 70.0, // assumed
         reference: (echo_m2: 1.0, range_nm: 65.0, chance: 0.5), // quoted: more than 120 km, its echo assumed
         instrumented_range_nm: 135.0, ceiling_ft: 100000.0, // radartutorial; assumed
-        measures_altitude: true, measures_speed: true, // radartutorial; assumed
+        measures_altitude: true, measures_speed: false, // radartutorial; assumed: two rates leave several speeds possible
         error_range_m: 40.0, error_bearing_deg: 0.15, error_altitude_ft: 400.0, // assumed
         transponder: Some((range_nm: 135.0, has_mode_4: true, is_monopulse: true)), // quoted from the maker for its presence; assumed
     ),
@@ -382,7 +382,7 @@
         scan: Turning, turn_s: 3.0, // radartutorial
         frequency_mhz: 10000.0, polarisation: Horizontal, average_power_w: 400.0, // quoted; assumed; radartutorial
         cell_m: 300.0, // assumed
-        intervals: [(pulses: 48, rate_hz: 9000.0), (pulses: 56, rate_hz: 10500.0)], // samples of a wave without pulses, assumed; ambiguous
+        intervals: [(pulses: 30, rate_hz: 8700.0), (pulses: 35, rate_hz: 10000.0), (pulses: 40, rate_hz: 11700.0)], // samples of a wave without pulses, assumed; ambiguous
         chain: Filters, best_improvement_db: 80.0, noise_db: 9.0, // radartutorial; assumed; assumed
         gain_db: 36.0, beam_width_deg: 1.5, beam_height_deg: 4.0, beams_in_turn: 1, // derived; assumed; derived, for losses that make sense
         tilt_deg: 1.5, elevation: Fan, // assumed
@@ -407,7 +407,7 @@
         lowest_elevation_deg: -2.0, highest_elevation_deg: 82.0, // assumed
         reference: (echo_m2: 1.0, range_nm: 54.0, chance: 0.5), // radartutorial: 100 km for the MPQ-65; its echo assumed
         instrumented_range_nm: 92.0, ceiling_ft: 80000.0, // radartutorial; assumed
-        measures_altitude: true, measures_speed: true, // radartutorial; assumed
+        measures_altitude: true, measures_speed: false, // radartutorial; assumed: two rates leave several speeds possible
         error_range_m: 60.0, error_bearing_deg: 0.1, error_altitude_ft: 500.0, // assumed
         transponder: Some((range_nm: 92.0, has_mode_4: true, is_monopulse: true)), // radartutorial for its presence; assumed
     ),
@@ -535,7 +535,7 @@
         lowest_elevation_deg: -2.0, highest_elevation_deg: 85.0, // assumed; ITU M.1465: 90
         reference: (echo_m2: 1.0, range_nm: 170.0, chance: 0.5), // assumed, as before: a search; quoted: 165 km on 0.0025 m2 once it follows it
         instrumented_range_nm: 173.0, ceiling_ft: 100000.0, // radartutorial; assumed
-        measures_altitude: true, measures_speed: true, // radartutorial; assumed
+        measures_altitude: true, measures_speed: false, // radartutorial; assumed: two rates leave several speeds possible
         error_range_m: 60.0, error_bearing_deg: 0.1, error_altitude_ft: 500.0, // assumed
         transponder: Some((range_nm: 170.0, has_mode_4: true, is_monopulse: true)), // assumed
     ),
@@ -553,7 +553,7 @@
         lowest_elevation_deg: -2.0, highest_elevation_deg: 85.0, // assumed
         reference: (echo_m2: 1.0, range_nm: 120.0, chance: 0.5), // assumed
         instrumented_range_nm: 150.0, ceiling_ft: 100000.0, // radartutorial; assumed
-        measures_altitude: true, measures_speed: true, // radartutorial; assumed
+        measures_altitude: true, measures_speed: false, // radartutorial; assumed: two rates leave several speeds possible
         error_range_m: 60.0, error_bearing_deg: 0.15, error_altitude_ft: 700.0, // assumed
         transponder: Some((range_nm: 150.0, has_mode_4: true, is_monopulse: true)), // assumed
     ),

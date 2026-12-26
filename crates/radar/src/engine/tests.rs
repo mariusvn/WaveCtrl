@@ -225,6 +225,27 @@ fn two_aircraft_side_by_side_are_one_echo_and_apart_two() {
 }
 
 #[test]
+fn a_radar_said_to_measure_speeds_tells_them() {
+    for radar in wave::Radar::all().iter().filter(|radar| radar.measures_speed) {
+        let (mut plots, mut told, mut farthest_mps) = (0, 0, 0f64);
+        for index in 0..12 {
+            let speed_kt = 250.0 + 20.0 * f64::from(index);
+            let range_nm = (radar.instrumented_range_nm / 3.0).min(40.0) + 0.3 * f64::from(index);
+            let sky = Sky::new(&radar.kinds[0], &[Flight { range_nm, speed_kt, altitude_m: 4000.0, ..Flight::default() }]);
+            for plot in (0..10).flat_map(|turn| sky.plots(turn)) {
+                plots += 1;
+                if let Some(away) = plot.away {
+                    told += 1;
+                    farthest_mps = farthest_mps.max((away.away_mps + speed_kt * MPS_PER_KNOT).abs());
+                }
+            }
+        }
+        // one in four is enough to begin a track well; the elevation takes a little of the speed
+        assert!(4 * told > plots && plots > 40 && farthest_mps < 15.0, "{}: {told} of {plots}, {farthest_mps:.0} m/s from the truth", radar.shown_as);
+    }
+}
+
+#[test]
 fn whoever_gave_the_echo_that_goes_with_an_answer_was_detected() {
     let pair = [Flight { squawks: vec![(0.0, Some(4201))], ..Flight::default() }, Flight { altitude_m: 3010.0, ..Flight::default() }];
     let sky = Sky::new("Approach", &pair);
