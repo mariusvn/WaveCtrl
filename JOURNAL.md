@@ -35,7 +35,7 @@ Each has a choice made meanwhile.
 
 **Radar**
 1. *Su-27 `Red 27`*: the mock-up of Debrief says no radar sees it at 300 s. With plausible values EWR Zugdidi does (58 NM, 114 kt towards it), so it is shown. Nothing was forced. Turning its heading from 12° to 24° in `tools/make_samples.py` would hide it: do you want that?
-2. Do you have real or DCS figures for the slowest speeds and the echo sizes? They are in `crates/radar/data/*.ron`, each marked *assumed*.
+2. Do you have real or DCS figures for the slowest speeds and the echo sizes? They are in `crates/wave/data/radars.ron`, each with its source or marked *assumed*, and in the shapes of `crates/wave/data/bodies.bin`.
 3. Tracks move once a second, by prediction between two sweeps. A real display jumps at each turn of the antenna. Both exist now (**Preferences > Scope > Tracks move**); smooth is the default. Is it the right one?
 4. Distances are over the ground: a 2D radar's slant range is not modelled, because two radars would then disagree about one silent, high aircraft. Is it acceptable?
 5. Should airfields have a precision radar that measures height itself? Approach uses mode C, which comes by 100 ft.

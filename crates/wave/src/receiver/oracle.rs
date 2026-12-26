@@ -28,6 +28,9 @@ const REACH_BEAMS: f64 = 1.25;
 /// The best of several overlapping sums sees a little more than the best placed one alone. Measured.
 const LIFT_OF_SUMS_DB: f64 = 0.4;
 
+/// Part of a turn of the wave from one pulse to the next, at a speed that suits the filters: far from the ground, whichever way it goes.
+const USUAL_PHASE: f64 = 0.37;
+
 const TABLE_FROM_DB: f64 = -40.0;
 const TABLE_STEPS: usize = 201;
 const TABLE_STEP_DB: f64 = 0.5;
@@ -147,6 +150,10 @@ fn steady(dwell: &Dwell, processing: &Processing, gains: &Gains, strength_db: f6
     sum / (PLACES_IN_PATTERN * OFFSETS_CELLS.len()) as f64
 }
 
+fn best_db(gains: &Gains) -> f64 {
+    gains.iter().fold(NOTHING_DB, |best, gains| best.max(gains[0]))
+}
+
 /// Decibels lost in the beam, both ways, at that many beams from its middle.
 fn beam_db(away_beams: f64) -> f64 {
     -2.0 * BEAM_FALL * away_beams * away_beams * (10.0 / std::f64::consts::LN_10)
@@ -186,13 +193,36 @@ fn in_sums(dwell: &Dwell, canceller: &Canceller, gains: &Gains, at_beams: f64, s
 
 impl Receiver {
     /// Chance to be seen in one turn for an echo that fluctuates from turn to turn: `strength` is the mean one, of one pulse over the noise
-    /// with the beam right on it. Without a speed, one that suits the filters.
+    /// with the beam right on it. Without a speed, one that suits the filters: this is fast.
     pub fn chance_to_see(&self, strength: f64, ground: GroundLevel, radial_speed_mps: Option<f64>) -> f64 {
-        if radial_speed_mps.is_none() && ground.land + ground.sea <= 0.0 {
-            return read(&self.oracle.clear, to_db(strength));
+        if radial_speed_mps.is_none() {
+            return self.chance_in_clear(to_db(strength) - self.ground_loss_db(ground));
         }
         let gains = self.gains(ground, radial_speed_mps);
         self.oracle.fluctuating(&self.dwell, &self.processing, &gains, to_db(strength))
+    }
+
+    /// The same over quiet ground, by the strength in decibels: a table is read, which is what a map of the coverage needs.
+    pub fn chance_in_clear(&self, strength_db: f64) -> f64 {
+        read(&self.oracle.clear, strength_db)
+    }
+
+    /// One of the speeds that suit the filters.
+    pub fn usual_speed_mps(&self) -> f64 {
+        0.5 * USUAL_PHASE * self.dwell.pattern[0].true_rate_hz * self.wavelength_m
+    }
+
+    /// What a ground costs to an echo at a speed that suits the filters.
+    pub fn ground_loss_db(&self, ground: GroundLevel) -> f64 {
+        if ground.land + ground.sea <= 0.0 {
+            return 0.0;
+        }
+        best_db(&self.gains(GroundLevel::default(), None)) - best_db(&self.gains(ground, None))
+    }
+
+    /// Strength of a pulse once filtered, times what is left of the noise and of the ground, in decibels.
+    pub fn filtered_db(&self, strength: f64, ground: GroundLevel, radial_speed_mps: Option<f64>) -> f64 {
+        to_db(strength) + best_db(&self.gains(ground, radial_speed_mps))
     }
 
     /// The same for the strength of this very turn.
@@ -202,8 +232,7 @@ impl Receiver {
 
     /// What the filters lose at a speed and over a ground, against a usual speed over quiet ground: to say "in the blind speed".
     pub fn filter_loss_db(&self, ground: GroundLevel, radial_speed_mps: f64) -> f64 {
-        let best = |gains: &Gains| gains.iter().fold(NOTHING_DB, |best, gains| best.max(gains[0]));
-        best(&self.oracle.usual) - best(&self.gains(ground, Some(radial_speed_mps)))
+        best_db(&self.oracle.usual) - best_db(&self.gains(ground, Some(radial_speed_mps)))
     }
 
     fn gains(&self, ground: GroundLevel, radial_speed_mps: Option<f64>) -> Gains {
@@ -212,7 +241,7 @@ impl Receiver {
             Some(speed_mps) => gains_at(&self.dwell, &self.processing, -2.0 * speed_mps / self.wavelength_m, ground),
             None => {
                 let in_ground =
-                    |rate: usize| gains_at(&self.dwell, &self.processing, 0.37 * self.dwell.pattern[rate].true_rate_hz, ground)[rate];
+                    |rate: usize| gains_at(&self.dwell, &self.processing, USUAL_PHASE * self.dwell.pattern[rate].true_rate_hz, ground)[rate];
                 (0..self.dwell.pattern.len()).map(in_ground).collect()
             }
         }

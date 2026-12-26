@@ -2,8 +2,9 @@
 
 use super::{is_working, radars};
 use crate::app::App;
+use crate::charts::{band, round_step};
 use crate::widgets;
-use egui::{Align2, Color32, FontId, Mesh, Pos2, Sense, Shape, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, FontId, Pos2, Sense, Stroke, Ui, Vec2};
 use i18n::tr;
 use picture::geometry::{self, METRES_PER_FOOT, METRES_PER_NM};
 use ui::theme;
@@ -15,35 +16,8 @@ const GRID: Color32 = Color32::from_rgb(0x2a, 0x2e, 0x34);
 /// The drawing goes a little beyond the point.
 const BEYOND: f64 = 1.12;
 
-/// The area between two lines that have the same x.
-fn band(upper: &[Pos2], lower: &[Pos2], color: Color32) -> Shape {
-    let mut mesh = Mesh::default();
-    for (above, below) in upper.iter().zip(lower) {
-        let first = mesh.vertices.len() as u32;
-        mesh.colored_vertex(*above, color);
-        mesh.colored_vertex(*below, color);
-        if first >= 2 {
-            mesh.add_triangle(first - 2, first - 1, first);
-            mesh.add_triangle(first - 1, first, first + 1);
-        }
-    }
-    Shape::mesh(mesh)
-}
-
-/// The first of 1, 2, 5, 10… times `unit` that gives at most `most` steps.
-fn round_step(whole: f64, unit: f64, most: f64) -> f64 {
-    let mut step = unit;
-    for factor in [2.0, 2.5, 2.0].into_iter().cycle() {
-        if whole / step <= most {
-            break;
-        }
-        step *= factor;
-    }
-    step
-}
-
 pub fn show(app: &App, ui: &mut Ui) {
-    let (Some(session), Some(point)) = (&app.session, app.coverage.point) else { return ui::panels::message(ui, tr!("Click the map to choose a point")) };
+    let (Some(session), Some(point)) = (&app.session, app.coverage.point) else { return crate::charts::message(ui, ui.available_rect_before_wrap(), tr!("Click the map to choose a point")) };
     let Some(radar) = radars(app).get(app.coverage.chosen_radar) else { return };
     if !is_working(radar) {
         return ui::panels::message(ui, tr!("This radar is lost"));
@@ -96,15 +70,5 @@ pub fn show(app: &App, ui: &mut Ui) {
     for i in 0..=(whole_nm / distance_step_nm) as u32 {
         let distance_nm = i as f64 * distance_step_nm;
         painter.text(egui::pos2(x_of(distance_nm * METRES_PER_NM), bottom + 14.0), Align2::CENTER_CENTER, distance_nm.to_string(), small.clone(), theme::WEAK);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::round_step;
-
-    #[test]
-    fn steps_are_round() {
-        assert_eq!([4.0, 40.0, 90.0, 250.0].map(|whole| round_step(whole, 1.0, 9.0)), [1.0, 5.0, 10.0, 50.0]);
     }
 }

@@ -273,7 +273,7 @@ fn the_ground_alone_makes_no_plot_around_an_aircraft_that_sends_nothing_back() {
                 let look = Look { turn, ..stage.look(0, antenna, flyer, &state, NOON_S) };
                 let (range_m, bearing_deg) = (distance_m(antenna.position, state.position), bearing_deg(antenna.position, state.position));
                 let silent = Echoing { look: 0, range_m, bearing_deg, strength: 1e-12, phase_turns: 0.0, away_mps: 0.0, is_turning: false, amplitude: [0.0; 2] };
-                found += play(&[look], machine, &[silent], &mut workspace).len();
+                found += play(&[look], machine, &[silent], &mut workspace, &mut Probe::default()).len();
             }
         }
         assert_eq!(found, 0, "{radar}");

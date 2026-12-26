@@ -43,12 +43,14 @@ static SPARE_INSTANCES: Mutex<Vec<Vec<Instance>>> = Mutex::new(Vec::new());
 #[derive(Default)]
 pub struct Canvas {
     pub instances: Vec<Instance>,
+    /// How many of the first ones are ground: what radars receive or see is drawn after them (`polar`).
+    pub ground_count: usize,
 }
 
 impl Canvas {
     /// Empty, in the memory of a canvas already drawn when there is one: no allocation per frame.
     pub fn new() -> Canvas {
-        Canvas { instances: SPARE_INSTANCES.lock().ok().and_then(|mut spares| spares.pop()).unwrap_or_default() }
+        Canvas { instances: SPARE_INSTANCES.lock().ok().and_then(|mut spares| spares.pop()).unwrap_or_default(), ground_count: 0 }
     }
 
     /// Called by the renderer once egui drops the frame.
@@ -62,6 +64,7 @@ impl Canvas {
     }
 
     pub fn clear(&mut self) {
+        self.ground_count = 0;
         self.instances.clear();
     }
 

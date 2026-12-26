@@ -68,6 +68,8 @@ pub struct Theme {
     pub speaking: Color32,
     /// Debrief only: what no radar saw.
     pub unseen: Color32,
+    /// What a radar receives, under the traffic.
+    pub video: Color32,
 
     /// Points; the mock-ups have 12.5.
     pub label_size: f32,
@@ -113,6 +115,7 @@ impl Theme {
             filled_label_text: hex(0x0b1115),
             speaking: hex(0x6fb4ff),
             unseen: hex(0xb48ae0),
+            video: hex(0x8fb4c4),
             label_size: 12.5,
         }
     }
@@ -149,6 +152,8 @@ impl Theme {
             filled_label_text: hex(0x20272b),
             speaking: hex(0xbfe0ff),
             unseen: hex(0xe3c9ff),
+            // darker than the ground: every label is lighter
+            video: hex(0x141c22),
             label_size: 12.5,
         }
     }
@@ -185,6 +190,7 @@ impl Theme {
             filled_label_text: hex(0x000000),
             speaking: hex(0x6fd0ff),
             unseen: hex(0xc79bff),
+            video: hex(0x3f9a5c),
             label_size: 12.5,
         }
     }

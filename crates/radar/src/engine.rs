@@ -15,7 +15,7 @@ use wave::chance;
 use wave::ground::{FalsePlot, SECTORS, near_gain};
 use wave::path::{Grid, Path, Walk, Wave};
 use wave::radar::{Chain, Polarisation};
-use wave::receiver::{self, GroundLevel, Receiver, Return, Workspace};
+use wave::receiver::{self, Evidence, GroundLevel, Receiver, Return, Workspace};
 use wave::{from_db, to_db};
 use world::{Flat, Terrain};
 
@@ -198,7 +198,7 @@ impl Met {
 
 /// The map of the ground that a radar keeps gives each turn an eighth of its weight (docs/radar/clutter_and_transponders.md): what stays in
 /// one place for so many turns becomes ground.
-const TURNS_TO_BE_GROUND: f64 = 12.0;
+pub(crate) const TURNS_TO_BE_GROUND: f64 = 12.0;
 
 fn has_stood(look: &Look, slant_m: f64) -> bool {
     let Look { model, state, .. } = *look;
@@ -247,6 +247,22 @@ struct Echoing {
     amplitude: [f32; 2],
 }
 
+/// What turns on it, if that matters.
+type Turning<'a> = Option<Box<dyn Fn(f64) -> [f32; 2] + Sync + 'a>>;
+
+impl Echoing {
+    fn as_return<'a>(&self, turning: &'a Turning) -> Return<'a> {
+        Return {
+            range_m: self.range_m,
+            bearing_deg: self.bearing_deg,
+            amplitude: self.strength.sqrt(),
+            phase_turns: self.phase_turns,
+            radial_speed_mps: self.away_mps,
+            modulation: turning.as_deref(),
+        }
+    }
+}
+
 /// PLAN.md, section 4.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OurModel;
@@ -272,36 +288,12 @@ impl Detector for OurModel {
     }
 
     fn observe(&self, looks: &[Look], findings: &mut Findings) {
-        let Some(first) = looks.first() else { return };
-        let machine = machine(first.model.radar);
-        WORK.with_borrow_mut(|work| {
-            work.asked.clear();
-            // which look each question belongs to
-            let mut askers = Vec::with_capacity(looks.len());
-            let mut echoing = Vec::with_capacity(looks.len());
-            for (index, look) in looks.iter().enumerate() {
-                let met = Met::new(look, machine, walk_in(&mut work.walk, look));
-                if let Some(asked) = asked(look, machine, work.walk.as_mut().expect("just made"), &met) {
-                    work.asked.push(asked);
-                    askers.push(index);
-                }
-                echoing.extend(echo(look, index, machine, &met));
-            }
-            answer::answers(first.model.radar, Some(reflection(first)), &work.asked, &mut work.answers);
-            let mut seen = play(looks, machine, &echoing, &mut work.workspace);
-            for (answer, (asked, &index)) in work.answers.iter().zip(work.asked.iter().zip(&askers)) {
-                if answer.is_heard {
-                    findings.detected.push(index);
-                    join(&looks[index], asked, answer, &mut seen, &mut findings.plots);
-                }
-            }
-            for Seen { look, plot } in seen {
-                findings.detected.push(look);
-                findings.plots.push(plot);
-            }
-            findings.detected.sort_unstable();
-            findings.detected.dedup();
-        });
+        for Seen { look, plot } in seen_by_all(looks, None).0 {
+            findings.detected.push(look);
+            findings.plots.push(plot);
+        }
+        findings.detected.sort_unstable();
+        findings.detected.dedup();
     }
 
     fn false_plots(&self, sweep: &Sweep, plots: &mut Vec<Plot>) {
@@ -356,6 +348,82 @@ impl Detector for OurModel {
         let place = [0, 1].map(|axis| radar.antenna.position[axis] + outwards[axis] * slant_range_m);
         radar.stand.false_plots_per_m2(place)
     }
+}
+
+/// The plots of aircraft that are neighbours, the answers first; and what the receiver has at the place of the one that is followed, if its
+/// pulses were played.
+fn seen_by_all(looks: &[Look], followed: Option<usize>) -> (Vec<Seen>, Option<Heard>) {
+    let Some(first) = looks.first() else { return Default::default() };
+    let machine = machine(first.model.radar);
+    WORK.with_borrow_mut(|work| {
+        work.asked.clear();
+        // which look each question belongs to
+        let mut askers = Vec::with_capacity(looks.len());
+        let mut echoing = Vec::with_capacity(looks.len());
+        for (index, look) in looks.iter().enumerate() {
+            let met = Met::new(look, machine, walk_in(&mut work.walk, look));
+            if let Some(asked) = asked(look, machine, work.walk.as_mut().expect("just made"), &met) {
+                work.asked.push(asked);
+                askers.push(index);
+            }
+            echoing.extend(echo(look, index, machine, &met));
+        }
+        answer::answers(first.model.radar, Some(reflection(first)), &work.asked, &mut work.answers);
+        let mut probe = Probe { look: followed, heard: None };
+        let mut seen = play(looks, machine, &echoing, &mut work.workspace, &mut probe);
+        let mut all = Vec::with_capacity(seen.len() + work.answers.len());
+        for (answer, (asked, &look)) in work.answers.iter().zip(work.asked.iter().zip(&askers)) {
+            if answer.is_heard {
+                all.push(Seen { look, plot: join(&looks[look], asked, answer, &mut seen) });
+            }
+        }
+        all.append(&mut seen);
+        (all, probe.heard)
+    })
+}
+
+/// One passage over an aircraft, for whoever studies it.
+pub(crate) struct Passing {
+    pub met: Met,
+    /// None when its pulses were not worth playing.
+    pub heard: Option<Heard>,
+    /// What was reported of it, or of the echo in which it melts with its neighbours.
+    pub plot: Option<Plot>,
+}
+
+/// What the receiver has at the place of an echo.
+pub(crate) struct Heard {
+    pub evidence: Evidence,
+    /// A plot was made there.
+    pub is_seen: bool,
+}
+
+/// The very passage that `OurModel` observes: `looks` are those of the aircraft `own` and of its neighbours.
+pub(crate) fn pass(looks: &[Look], own: usize) -> Passing {
+    let look = &looks[own];
+    let machine = machine(look.model.radar);
+    let met = WORK.with_borrow_mut(|work| Met::new(look, machine, walk_in(&mut work.walk, look)));
+    let (seen, heard) = seen_by_all(looks, Some(own));
+    let is_there = |plot: &Plot| {
+        let (sine, cosine) = met.bearing_deg.to_radians().sin_cos();
+        let aside_m = ((plot.outwards[0] * cosine - plot.outwards[1] * sine) * met.slant_m).abs();
+        let is_beside = aside_m < look.model.radar.beam_width_deg.to_radians() * met.slant_m;
+        plot.has_echo && is_beside && (plot.slant_range_m - met.slant_m).abs() < FARTHEST_CELLS * look.model.radar.cell_m
+    };
+    let is_own = |seen: &&Seen| seen.look == own;
+    let is_melted = heard.as_ref().is_some_and(|heard| heard.is_seen);
+    let plot = seen.iter().find(is_own).or_else(|| seen.iter().find(|seen| is_melted && is_there(&seen.plot))).map(|seen| seen.plot.clone());
+    Passing { met, heard, plot }
+}
+
+/// What comes back from aircraft, as the receiver wants it: all those of a turn, for a picture of it.
+pub(crate) fn with_returns<T>(looks: &[Look], use_them: impl FnOnce(&[Return]) -> T) -> T {
+    let Some(first) = looks.first() else { return use_them(&[]) };
+    let machine = machine(first.model.radar);
+    let echo_of = |work: &mut Work, (index, look): (usize, &Look)| echo(look, index, machine, &Met::new(look, machine, walk_in(&mut work.walk, look)));
+    let echoing: Vec<Echoing> = WORK.with_borrow_mut(|work| looks.iter().enumerate().filter_map(|each| echo_of(work, each)).collect());
+    let turning: Vec<Turning> = echoing.iter().map(|echoing| turning(&looks[echoing.look], machine, echoing)).collect();
+    use_them(&echoing.iter().zip(&turning).map(|(echoing, turning)| echoing.as_return(turning)).collect::<Vec<Return>>())
 }
 
 fn reflection(look: &Look) -> Reflection {
@@ -435,6 +503,13 @@ fn is_worth_turning(look: &Look, met: &Met) -> bool {
     look.aircraft.is_rotorcraft() && met.away_mps.abs() < SLOW_MPS && met.body.has_moving_parts() && !radar.intervals.iter().any(is_guarded)
 }
 
+/// Of one look among others: what the receiver has there.
+#[derive(Default)]
+struct Probe {
+    look: Option<usize>,
+    heard: Option<Heard>,
+}
+
 /// A plot, and the look of the aircraft it is of.
 struct Seen {
     look: usize,
@@ -442,7 +517,7 @@ struct Seen {
 }
 
 /// Plays the pulses over each group of echoes that the receiver mixes, and gives what it reports.
-fn play(looks: &[Look], machine: &Machine, echoing: &[Echoing], workspace: &mut Workspace) -> Vec<Seen> {
+fn play(looks: &[Look], machine: &Machine, echoing: &[Echoing], workspace: &mut Workspace, probe: &mut Probe) -> Vec<Seen> {
     let mut seen = Vec::new();
     let mut is_done = vec![false; echoing.len()];
     for start in 0..echoing.len() {
@@ -463,29 +538,19 @@ fn play(looks: &[Look], machine: &Machine, echoing: &[Echoing], workspace: &mut 
             next += 1;
         }
         group.sort_unstable();
-        play_group(looks, machine, echoing, &group, workspace, &mut seen);
+        play_group(looks, machine, echoing, &group, workspace, &mut seen, probe);
     }
     seen
 }
 
-fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[usize], workspace: &mut Workspace, seen: &mut Vec<Seen>) {
+fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[usize], workspace: &mut Workspace, seen: &mut Vec<Seen>, probe: &mut Probe) {
     let first = &looks[echoing[group[0]].look];
     let (model, radar) = (first.model, first.model.radar);
-    let turning: Vec<Option<Box<dyn Fn(f64) -> [f32; 2] + Sync>>> = group.iter().map(|&index| turning(&looks[echoing[index].look], machine, &echoing[index])).collect();
+    let turning: Vec<Turning> = group.iter().map(|&index| turning(&looks[echoing[index].look], machine, &echoing[index])).collect();
     let returns: Vec<Return> = group
         .iter()
         .zip(&turning)
-        .map(|(&index, turning)| {
-            let echoing = &echoing[index];
-            Return {
-                range_m: echoing.range_m,
-                bearing_deg: echoing.bearing_deg,
-                amplitude: echoing.strength.sqrt(),
-                phase_turns: echoing.phase_turns,
-                radial_speed_mps: echoing.away_mps,
-                modulation: turning.as_deref(),
-            }
-        })
+        .map(|(&index, turning)| echoing[index].as_return(turning))
         .collect();
     let places: Vec<(f64, f64)> = returns.iter().map(|one| (one.range_m, one.bearing_deg)).collect();
     let middle = looks[echoing[group[0]].look].state.position;
@@ -506,6 +571,8 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
     let look = receiver::Look { radar: first.stand.key, patch, returns: &returns, ground: has_ground.then_some(&ground) };
     machine.receiver.look(&look, workspace);
     let detections = workspace.detections().to_vec();
+    let own = group.iter().map(|&index| &echoing[index]).find(|echoing| Some(echoing.look) == probe.look);
+    let evidence = own.and_then(|own| machine.receiver.evidence(&look, workspace, own.range_m, own.bearing_deg));
     // The false plots are drawn apart, over all the ground alike: those that a look finds would tell where a hidden aircraft flies. The same
     // pulses without any aircraft show them
     let is_doubtful = |detection: &receiver::Detection| is_ground_there.load(Ordering::Relaxed) || detection.over_threshold_db < FAR_OVER_DB;
@@ -515,7 +582,16 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
     } else {
         &[]
     };
-    for detection in detections.iter().filter(|detection| !is_without_aircraft(detection, without, radar)) {
+    let detections = || detections.iter().filter(|detection| !is_without_aircraft(detection, without, radar));
+    if let (Some(own), Some(evidence)) = (own, evidence) {
+        let is_seen = detections().any(|detection| {
+            let aside_deg = (own.bearing_deg - detection.bearing_deg + 180.0).rem_euclid(360.0) - 180.0;
+            let is_near = (own.range_m - detection.range_m).abs() < 1.5 * radar.cell_m + 3.0 * detection.range_error_m;
+            is_near && aside_deg.abs() < 0.75 * radar.beam_width_deg + 3.0 * detection.bearing_error_deg
+        });
+        probe.heard = Some(Heard { evidence, is_seen });
+    }
+    for detection in detections() {
         let apart = |&index: &usize| {
             let aside_deg = (echoing[index].bearing_deg - detection.bearing_deg + 180.0).rem_euclid(360.0) - 180.0;
             ((echoing[index].range_m - detection.range_m).abs() / radar.cell_m, aside_deg.abs() / radar.beam_width_deg)
@@ -574,7 +650,7 @@ fn is_without_aircraft(detection: &receiver::Detection, without: &[receiver::Det
 }
 
 /// What rotors add to the echo of the aircraft itself, pulse by pulse.
-fn turning<'a>(look: &'a Look, machine: &'a Machine, echoing: &'a Echoing) -> Option<Box<dyn Fn(f64) -> [f32; 2] + Sync + 'a>> {
+fn turning<'a>(look: &'a Look, machine: &'a Machine, echoing: &'a Echoing) -> Turning<'a> {
     if !echoing.is_turning {
         return None;
     }
@@ -596,7 +672,7 @@ fn turning<'a>(look: &'a Look, machine: &'a Machine, echoing: &'a Echoing) -> Op
 }
 
 /// An answer goes with the echo of the same place, or makes a plot by itself.
-fn join(look: &Look, asked: &Asked, answer: &answer::Answer, seen: &mut Vec<Seen>, plots: &mut Vec<Plot>) {
+fn join(look: &Look, asked: &Asked, answer: &answer::Answer, seen: &mut Vec<Seen>) -> Plot {
     let radar = look.model.radar;
     let (range_m, bearing_deg) = ((asked.slant_range_m + answer.range_error_m).max(NEAREST_M), asked.bearing_deg + answer.bearing_error_deg);
     let (sine, cosine) = bearing_deg.to_radians().sin_cos();
@@ -616,7 +692,7 @@ fn join(look: &Look, asked: &Asked, answer: &answer::Answer, seen: &mut Vec<Seen
     };
     let nearest = (0..seen.len()).filter_map(|index| Some((index, near_m(&seen[index].plot)?))).min_by(|a, b| a.1.total_cmp(&b.1));
     let echo = nearest.map(|(index, _)| seen.remove(index).plot);
-    plots.push(Plot {
+    Plot {
         time_s: look.time_s,
         radar: look.radar,
         antenna: look.antenna,
@@ -630,7 +706,7 @@ fn join(look: &Look, asked: &Asked, answer: &answer::Answer, seen: &mut Vec<Seen
         has_echo: echo.is_some(),
         chance: 0.99,
         false_per_m2: 0.0,
-    });
+    }
 }
 
 /// Of a plot made by an answer: the clock of the station and the delay of the transponder, and its monopulse (Thales RSM 970 S).

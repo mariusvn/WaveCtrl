@@ -53,41 +53,21 @@ impl Stand {
     /// where it was first. `pulse_level_db`: see `wave::ground::Site`.
     pub fn shared(radar: &'static wave::Radar, place: Antenna, moves: bool, terrain: &Terrain, wind: Wind, pulse_level_db: f64) -> Arc<Stand> {
         static SHARED: Mutex<Vec<Weak<Stand>>> = Mutex::new(Vec::new());
-        let stand = Stand::new(radar, place, moves, terrain, wind, pulse_level_db);
+        let (antenna, key) = ((!moves && !radar.is_airborne).then_some(place), key_of(radar, place));
         // nothing under the lock can leave the table half made
         let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
         shared.retain(|known| known.strong_count() > 0);
-        if let Some(known) = shared.iter().filter_map(Weak::upgrade).find(|known| known.is_same(&stand)) {
+        let is_same = |known: &Arc<Stand>| {
+            std::ptr::eq(known.radar, radar)
+                && (known.antenna, known.key, known.wind, known.pulse_level_db) == (antenna, key, wind, pulse_level_db)
+                && known.terrain.is_same(terrain)
+        };
+        if let Some(known) = shared.iter().filter_map(Weak::upgrade).find(is_same) {
             return known;
         }
-        let stand = Arc::new(stand);
+        let stand = Arc::new(Stand { radar, antenna, key, terrain: terrain.clone(), wind, pulse_level_db, reflectivity: Reflectivity::new(radar, wind), ground: OnceLock::new() });
         shared.push(Arc::downgrade(&stand));
         stand
-    }
-
-    fn new(radar: &'static wave::Radar, place: Antenna, moves: bool, terrain: &Terrain, wind: Wind, pulse_level_db: f64) -> Stand {
-        let name = radar.shown_as.bytes().fold(0, |state, byte| chance::mix(state ^ u64::from(byte)));
-        // to the metre: the same place written otherwise is the same
-        let [east, north] = place.position.map(|metres| metres.round() as i64 as u64);
-        Stand {
-            radar,
-            antenna: (!moves && !radar.is_airborne).then_some(place),
-            key: chance::key(&[name, radar.frequency_mhz.to_bits(), east, north]),
-            terrain: terrain.clone(),
-            wind,
-            pulse_level_db,
-            reflectivity: Reflectivity::new(radar, wind),
-            ground: OnceLock::new(),
-        }
-    }
-
-    fn is_same(&self, other: &Stand) -> bool {
-        std::ptr::eq(self.radar, other.radar)
-            && self.antenna == other.antenna
-            && self.key == other.key
-            && self.wind == other.wind
-            && self.pulse_level_db == other.pulse_level_db
-            && self.terrain.is_same(&other.terrain)
     }
 
     /// The map of what it sees around, made on first need by all the threads there are. None for a radar that moves, and over a ground that
@@ -147,6 +127,13 @@ impl Stand {
     }
 }
 
+fn key_of(radar: &wave::Radar, place: Antenna) -> u64 {
+    let name = radar.shown_as.bytes().fold(0, |state, byte| chance::mix(state ^ u64::from(byte)));
+    // to the metre: the same place written otherwise is the same
+    let [east, north] = place.position.map(|metres| metres.round() as i64 as u64);
+    chance::key(&[name, radar.frequency_mhz.to_bits(), east, north])
+}
+
 /// Makes the grounds of all of them together, which takes less time than one after the other: at the opening of a recording.
 pub fn prepare(stands: &[Arc<Stand>]) {
     let threads = std::thread::available_parallelism().map_or(1, NonZero::get);
@@ -156,7 +143,7 @@ pub fn prepare(stands: &[Arc<Stand>]) {
 }
 
 /// Results in their order, whatever thread made them.
-fn in_parallel<T: Send>(count: usize, threads: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
+pub(crate) fn in_parallel<T: Send>(count: usize, threads: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
     if threads < 2 || count < 2 {
         return (0..count).map(make).collect();
     }

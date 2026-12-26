@@ -16,7 +16,7 @@ pub type Flat = [f64; 2];
 #[derive(Clone, Debug, PartialEq)]
 pub struct Station {
     pub name: String,
-    /// Key of the table of radars (`crates/radar/data/radars.ron`): "55G6 EWR", "E-3A", "Approach"…
+    /// Key of the table of radars (`crates/wave/data/radars.ron`): "55G6 EWR", "E-3A", "Approach"…
     pub kind: String,
     pub mount: Mount,
     pub side: Side,

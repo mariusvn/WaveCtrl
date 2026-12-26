@@ -1,12 +1,13 @@
-//! The window: bars, menus, the five views, and what joins them.
+//! The window: bars, menus, the views, and what joins them.
 
 use crate::action::Action;
 use crate::control::floating::FloatingWindow;
 use crate::mode::{Mode, Panel};
+use crate::player::Wishes;
 use crate::saved_session::{self, Keeper};
 use crate::session::{self, Session};
 use crate::work::{Tool, WorkState};
-use crate::{Args, approach, bars, connect, control, coverage, debrief, labels, practice, preferences, title_bar, views, welcome};
+use crate::{Args, approach, bars, connect, control, coverage, debrief, inspector, labels, practice, preferences, title_bar, views, welcome};
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Key, Rect, RichText, Ui};
 use i18n::tr;
@@ -15,7 +16,7 @@ use picture::{Chart, ControlState, Identity, Order, Procedures, Subject};
 use scope::label::LabelProfile;
 use scope::map::{Layers, MapShapes};
 use scope::traffic::Traffic;
-use scope::{Theme, View};
+use scope::{PolarLayer, Theme, View};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -50,6 +51,8 @@ pub struct App {
     /// `view` is placed on the position at the first frame, once the size of the scope is known.
     pub is_view_placed: bool,
     pub traffic: Traffic,
+    /// What radars receive or see, on the ground of the next scope that is drawn, which takes them.
+    pub polar_layers: Vec<PolarLayer>,
     /// Of the picture that was last drawn.
     pub drawn_time_s: f64,
     pub theme: Theme,
@@ -64,7 +67,7 @@ pub struct App {
 
     pub mode: Mode,
     /// One arrangement for each mode.
-    pub arrangements: [Panels; 5],
+    pub arrangements: [Panels; Mode::ALL.len()],
     pub panels_hidden: bool,
     pub work: WorkState,
     pub control: control::State,
@@ -72,6 +75,7 @@ pub struct App {
     pub coverage: coverage::State,
     pub approach: approach::State,
     pub debrief: debrief::State,
+    pub inspector: inspector::State,
 
     pub keymap: Keymap<Action>,
     /// Escape already closes something in this frame, or leaves a field: the scope must not take it as well.
@@ -135,6 +139,7 @@ impl App {
             view: View::default(),
             is_view_placed: false,
             traffic: Traffic::default(),
+            polar_layers: Vec::new(),
             drawn_time_s: 0.0,
             theme: Theme::night(),
             profile: LabelProfile::night(),
@@ -152,6 +157,7 @@ impl App {
             coverage: Default::default(),
             approach: Default::default(),
             debrief: Default::default(),
+            inspector: Default::default(),
             // a check must not depend on the user's own keys
             keymap: if automated { Keymap::with_changes(None, "") } else { Keymap::load() },
             is_escape_taken: false,
@@ -406,11 +412,34 @@ impl App {
         control::sectors::load(self);
     }
 
+    /// Asks the radars for what this view shows, and for nothing else.
+    fn wish(&mut self) {
+        let wishes = match self.mode {
+            Mode::Inspector => self.inspector.wishes(),
+            Mode::Control => Wishes { watched: crate::raw_video::watched(self), ..Wishes::default() },
+            // the truth: asked for once the mission is over
+            Mode::Debrief => Wishes { explained: debrief::explained(self), ..Wishes::default() },
+            _ => Wishes::default(),
+        };
+        if let Some(session) = &mut self.session {
+            session.wish(wishes);
+        }
+    }
+
+    /// Nothing that is on show is still being worked out: for the pictures of a check.
+    fn are_pictures_ready(&self) -> bool {
+        self.session.as_ref().is_none_or(Session::is_answered) && !(self.mode == Mode::Inspector && self.inspector.is_late()) && !(self.mode == Mode::Coverage && self.coverage.is_late())
+    }
+
     // ---------------- actions ----------------
 
     /// The view of the scope that is shown, or of the one that Control will show.
     pub fn view_on_show(&self) -> &View {
-        if self.mode == Mode::Coverage { self.coverage.view() } else { &self.view }
+        match self.mode {
+            Mode::Coverage => self.coverage.view(),
+            Mode::Inspector => self.inspector.view(),
+            _ => &self.view,
+        }
     }
 
     /// And whether it is placed.
@@ -446,6 +475,7 @@ impl App {
         match action {
             CloseRecording | PlayPause | Faster | Slower | JumpBack | JumpForward | CommandLine | SaveExercise => self.session.is_some(),
             CentreOnPosition => has_scope && self.session.is_some(),
+            InspectRadar => self.session.as_ref().is_some_and(|session| !session.picture().radars.is_empty()),
             ShowAirport => has_scope && !self.chart.airfields.is_empty(),
             ZoomIn | ZoomOut | NorthUp | RotateLeft | RotateRight => has_scope,
             HidePanels => self.mode != Mode::Labels,
@@ -522,11 +552,23 @@ impl App {
             ToggleSectorInbound => self.control.floating.toggle(FloatingWindow::SectorInbound),
             ToggleFinal => self.control.floating.toggle(FloatingWindow::Final),
             ToggleAlerts => self.control.floating.toggle(FloatingWindow::Alerts),
+            ToggleRawVideo => {
+                // its window is over the scope of Control
+                if self.mode != Mode::Control {
+                    self.mode = Mode::Control;
+                    if self.control.floating.is_open(FloatingWindow::RawVideo) {
+                        return;
+                    }
+                }
+                self.control.floating.toggle(FloatingWindow::RawVideo);
+            }
             ShowControl => self.mode = Mode::Control,
             ShowLabels => self.mode = Mode::Labels,
             ShowCoverage => self.mode = Mode::Coverage,
             ShowApproach => self.mode = Mode::Approach,
             ShowDebrief => self.mode = Mode::Debrief,
+            InspectRadar if self.mode == Mode::Inspector => inspector::close(self),
+            InspectRadar => inspector::open(self, None, None),
             ToolSelect => self.work.set_tool(Tool::Select),
             ToolMeasure => self.work.set_tool(Tool::Measure),
             ToolSeparation => self.work.set_tool(Tool::Separation),
@@ -635,6 +677,7 @@ impl App {
             ShowCoverage => self.mode == Mode::Coverage,
             ShowApproach => self.mode == Mode::Approach,
             ShowDebrief => self.mode == Mode::Debrief,
+            InspectRadar => self.mode == Mode::Inspector,
             ToolSelect => self.work.tool == Tool::Select,
             ToolMeasure => self.work.tool == Tool::Measure,
             ToolSeparation => self.work.tool == Tool::Separation,
@@ -651,6 +694,7 @@ impl App {
             ToggleSectorInbound => self.control.floating.is_open(FloatingWindow::SectorInbound),
             ToggleFinal => self.control.floating.is_open(FloatingWindow::Final),
             ToggleAlerts => self.control.floating.is_open(FloatingWindow::Alerts),
+            ToggleRawVideo => self.control.floating.is_open(FloatingWindow::RawVideo),
             _ => false,
         }
     }
@@ -668,7 +712,7 @@ impl App {
                     ui.separator();
                     ui.menu_button((ui::bars::menu_icon(None), tr!("Saved Views")), |ui| views::menu(self, ui));
                     ui.separator();
-                    self.menu_groups(ui, &[&[ToggleSectorInbound, ToggleFinal, ToggleAlerts], &[LargerInterface, SmallerInterface, UsualInterfaceSize]]);
+                    self.menu_groups(ui, &[&[ToggleSectorInbound, ToggleFinal, ToggleAlerts, ToggleRawVideo], &[LargerInterface, SmallerInterface, UsualInterfaceSize]]);
                     ui.separator();
                     // Labels has columns of its own
                     ui.add_enabled_ui(self.mode != Mode::Labels, |ui| ui.menu_button((ui::bars::menu_icon(None), tr!("Panels")), |ui| self.panels_menu(ui)));
@@ -676,7 +720,7 @@ impl App {
                 })
                 .response,
                 // it stays open while one tries
-                MenuButton::new(tr!("Radar")).config(MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| bars::layers(self, ui)).0,
+                MenuButton::new(tr!("Radar")).config(MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| self.radar_menu(ui)).0,
                 ui.menu_button(tr!("Traffic"), |ui| {
                     self.undo_lines(ui);
                     self.menu_groups(ui, &[&[Assume, Transfer, Release]]);
@@ -694,6 +738,17 @@ impl App {
             crate::missing::notice(self, ui).unwrap_or(menus_right)
         })
         .inner
+    }
+
+    fn radar_menu(&mut self, ui: &mut Ui) {
+        bars::layers(self, ui);
+        ui.separator();
+        let asked = self.pending.len();
+        self.menu_groups(ui, &[&[Action::ToggleRawVideo, Action::InspectRadar]]);
+        // the layers keep it open while one tries
+        if self.pending.len() > asked {
+            ui.close();
+        }
     }
 
     /// Those of the view that is shown: one that was closed comes back from here.
@@ -745,6 +800,7 @@ impl App {
             (_, Mode::Labels) => format!("WaveCtrl — {}", tr!("{name} profile", name = self.profile.name)),
             (_, Mode::Coverage) => format!("WaveCtrl — {}", tr!("Radar coverage")),
             (_, Mode::Approach) => format!("WaveCtrl — {}", tr!("Precision approach")),
+            (_, Mode::Inspector) => format!("WaveCtrl — {}", tr!("Radar inspector")),
             (Some(session), Mode::Debrief) => format!("WaveCtrl — {}", tr!("Debrief of {title}", title = session.title)),
             (Some(session), _) => format!("WaveCtrl — {}", session.title),
             (None, _) => "WaveCtrl".into(),
@@ -791,7 +847,8 @@ impl eframe::App for App {
             if !Arc::ptr_eq(&self.chart, &session.chart) {
                 self.chart = session.chart.clone();
             }
-            session.explain(self.mode == Mode::Debrief);
+            // the inspector lists what no radar sees, to say why
+            session.explain(matches!(self.mode, Mode::Debrief | Mode::Inspector));
             self.keeper.follow(session);
         }
         crate::work::follow_names(self);
@@ -823,7 +880,9 @@ impl eframe::App for App {
             Mode::Approach => approach::show(self, ui),
             Mode::Debrief if self.session.as_ref().is_some_and(Session::is_live) => connect::closed_debrief(self, ui),
             Mode::Debrief => debrief::show(self, ui),
+            Mode::Inspector => inspector::show(self, ui),
         });
+        self.wish();
         ui::panels::drop_overlay(self, &ctx);
         welcome::show(self, &ctx, closes_something);
         connect::show(self, &ctx);
@@ -852,8 +911,8 @@ impl eframe::App for App {
         let is_in_command_line = std::mem::take(&mut self.work.command.has_focus);
         self.takes_tab = self.had_focus && !is_in_command_line || has_modal || self.welcome.is_open() || self.work.identify.is_some();
         // what no radar sees comes after Debrief asked for it
-        let is_explained = self.mode != Mode::Debrief || self.session.as_ref().is_none_or(|session| session.moment.is_explained);
-        let script_done = self.script.as_ref().is_none_or(Script::done) && self.opening.is_none() && !connect::is_joining(self) && is_explained;
+        let is_explained = !matches!(self.mode, Mode::Debrief | Mode::Inspector) || self.session.as_ref().is_none_or(|session| session.moment.is_explained);
+        let script_done = self.script.as_ref().is_none_or(Script::done) && self.opening.is_none() && !connect::is_joining(self) && is_explained && self.are_pictures_ready();
         if let Some(screenshot) = &mut self.screenshot {
             // a few frames first: icons load, panels and labels settle
             screenshot.end_frame(&ctx, script_done && ctx.cumulative_frame_nr() > 12);
