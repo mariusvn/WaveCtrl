@@ -12,7 +12,7 @@ Easy: from the invitation to the first aircraft in under a minute, without readi
 | Mod in DCS | **None needed.** One small optional file for DCS's chat, last | TRACS and sneaker share one Tacview link between many controllers without one |
 | Truth | One **host** reads Tacview, runs the radars once for each side, sends each side its own picture | Rule 1, and one number for each track: today two windows may call the same aircraft P4041 and P4038 |
 | Who hosts | **Any window** (one click), or `wavectrl-server`, the same without a window, beside DCS or on any computer | The first is easy, the second is always on and is the one for a server where both sides are played |
-| Joining | **A code** to paste, `WC1-…`, some 50 characters: where the host is, its key, and a secret for one side. Address and password also work | The owner's idea; nothing to explain on Discord |
+| Joining | **A short code** to paste or read aloud, `WC-7K3F-9QXM-…`, 24 characters: where the host is, and which side. Address and password also work | The owner's idea; nothing to explain on Discord |
 | Port of the router | **Opened by the program itself, with UPnP**, and closed at the end | The owner's idea: nobody has to look into their router |
 | Network | QUIC (`quinn`): one UDP port, encrypted, survives a change of network, carries voice beside the rest | K7; a lost packet of voice never delays an order |
 | What holds a flight | **The position, never the person** | Relief, a drop, or two positions held by one person are then the same simple thing |
@@ -118,11 +118,14 @@ flowchart LR
 **Hosting from home.** *Open* asks the router by UPnP (`igd-next`, MIT) for a UDP port and for the public address, so no outside service is needed. The port is lent for an
 hour and renewed: a crash leaves nothing open. The dialog says what happened, in words: "Port 5200 is open", or why not.
 
-**The code** is base64url of: version, public address and port, address on the local network, print of the host's key, secret. Base64 hides nothing, so:
-- whoever has the code can read the host's address and come in: it is shared with the group, never in public, and the dialog says so;
-- the key's print makes sure that one speaks to that host and nobody in between; the secret opens **one side only**, so blue and red have different codes;
-- *New code* makes the former ones useless, without removing who is already there. It is also needed when the public address changes;
-- the local address is there for two people in the same house, since many routers do not lead back inside. The window tries both and keeps the first that answers.
+**The code** is 15 bytes: version, public address and port, address on the local network, a small number drawn for each side at each session, check. They are
+scrambled with a fixed key and written in 24 letters and digits, without those that look alike (0 and O, 1 and I). No heavier safety, as decided by the owner: controllers in DCS
+are friends.
+- Nobody reads an address in it at a glance. It is not a secret: the program is open, so whoever wants to can undo it.
+- Blue and red have different codes, so that nobody lands on the other side by mistake or out of curiosity (rule 1).
+- The check tells a mistyped code at once, before any connection. A code holds for one session.
+- The local address is there for two people in the same house, since many routers do not lead back inside. The window tries both and keeps the first that answers.
+- With IPv6 alone the code is longer: about 40 characters.
 
 | When UPnP cannot do it | What the dialog offers |
 |---|---|
