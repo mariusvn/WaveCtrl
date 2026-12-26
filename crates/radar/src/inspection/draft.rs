@@ -577,9 +577,9 @@ struct Smear {
 }
 
 impl Smear {
-    fn of(terrain: &Terrain, around: &Surroundings, passage: &Passage) -> Option<Smear> {
+    fn of(terrain: &Terrain, around: &Surroundings, number: usize, passage: &Passage) -> Option<Smear> {
         let spot = spot_at(terrain, &around.rig, around.from, passage.position).filter(|spot| spot.distance_m < around.range_m)?;
-        let strength_db = around.rig.echo_db(&spot, passage.altitude_m, passage.echo_m2);
+        let strength_db = around.rig.echo_db(&spot, passage.altitude_m, passage.echo_m2) + to_db(change(number, passage));
         Some(Smear {
             bearing: passage.bearing_deg / 360.0 * BEARINGS as f64 - 0.5,
             cell: spot.distance_m / around.cell_m() - 0.5,
@@ -602,7 +602,13 @@ fn received(seed: u64, ground_echo: f32, raw: f64, filtered: f64) -> [f32; 2] {
     let draws = exponentials();
     let part = |shift: u32| draws[(seed >> shift) as usize & (draws.len() - 1)];
     let left = ground_echo * FILTER_LEFT as f32;
-    [(ground_echo + raw as f32) * part(0) + part(12), (left + filtered as f32) * part(24) + part(36)]
+    [ground_echo * part(0) + raw as f32 + part(12), left * part(24) + filtered as f32 + part(36)]
+}
+
+/// An echo changes from turn to turn, as the aircraft shows another side: its mean is 1.
+fn change(number: usize, passage: &Passage) -> f64 {
+    let draws = exponentials();
+    f64::from(draws[seed_of(number, passage.turn, bearing_index(passage.bearing_deg), (passage.distance_m / 150.0) as usize) as usize & (draws.len() - 1)])
 }
 
 fn seed_of(number: usize, turn: i64, bearing: usize, cell: usize) -> u64 {
@@ -611,7 +617,7 @@ fn seed_of(number: usize, turn: i64, bearing: usize, cell: usize) -> u64 {
 
 /// What the radar received in one turn. `number`: that of its `Site`.
 pub fn turn_of_video(terrain: &Terrain, around: &Surroundings, number: usize, turn: i64, passages: &[Passage]) -> TurnOfVideo {
-    let smears: Vec<Smear> = passages.iter().filter_map(|passage| Smear::of(terrain, around, passage)).collect();
+    let smears: Vec<Smear> = passages.iter().filter_map(|passage| Smear::of(terrain, around, number, passage)).collect();
     let mut both = vec![[0u8; 2]; CELLS * BEARINGS];
     in_parallel(&mut both, |bearing, row| {
         let mut echoes = [[0.0; 2]; CELLS];
@@ -650,7 +656,7 @@ pub fn video(around: &Surroundings, radar: usize, turn_s: f64, north_s: f64, now
 pub fn beam(terrain: &Terrain, around: &Surroundings, number: usize, radar: usize, turn: i64, time_s: f64, bearing_deg: f64, passages: &[Passage]) -> Beam {
     let bearing = bearing_index(bearing_deg);
     let mut echoes = vec![[0.0; 2]; CELLS];
-    for smear in passages.iter().filter_map(|passage| Smear::of(terrain, around, passage)) {
+    for smear in passages.iter().filter_map(|passage| Smear::of(terrain, around, number, passage)) {
         for (cell, strengths) in echoes.iter_mut().enumerate() {
             let part = smear.part(bearing as f64, cell as f64);
             strengths[0] += smear.raw * part;
@@ -687,9 +693,7 @@ pub fn passes(terrain: &Terrain, radar: &RadarStatus, number: usize, passages: &
         let rig = Rig::new(&radar, terrain);
         let Some(spot) = spot_at(terrain, &rig, radar.position, passage.position) else { return Pass { time_s: passage.time_s, strength_db: -30.0, needed_db: NEEDED_DB as f32, is_seen: false } };
         let strength = from_db(rig.echo_db(&spot, passage.altitude_m, passage.echo_m2) + rig.filter_db(passage.closing_mps));
-        let draws = exponentials();
-        let changes = draws[seed_of(number, passage.turn, bearing_index(passage.bearing_deg), (passage.distance_m / 150.0) as usize) as usize & (draws.len() - 1)];
-        let strength_db = to_db(strength * f64::from(changes) + 1.0) as f32;
+        let strength_db = to_db(strength * change(number, passage) + 1.0) as f32;
         let needed_db = (NEEDED_DB + to_db(1.0 + spot.left_by_the_filters())) as f32;
         let is_in_volume = rig.is_in_volume(spot.distance_m, passage.altitude_m);
         Pass { time_s: passage.time_s, strength_db, needed_db, is_seen: is_in_volume && strength_db >= needed_db }
