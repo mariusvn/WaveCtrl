@@ -3,7 +3,7 @@
 
 use crate::detection::{Answer, Detector, Findings, Look, Neighbourhood, Sweep};
 use crate::model::{RadarModel, Reason};
-use crate::plot::{Height, Plot, RadialSpeed, Reply};
+use crate::plot::{Height, NEAREST_M, Plot, RadialSpeed, Reply};
 use crate::sight::{Ridge, drop_m, lowest_visible};
 use picture::geometry::{METRES_PER_FOOT, MPS_PER_KNOT, bearing_deg, distance_m};
 use std::cell::RefCell;
@@ -531,7 +531,7 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
                 time_s: look.time_s,
                 radar: look.radar,
                 antenna: look.antenna,
-                slant_range_m: detection.range_m,
+                slant_range_m: detection.range_m.max(NEAREST_M),
                 outwards: [sine, cosine],
                 error_along_m: detection.range_error_m,
                 error_across_m: detection.bearing_error_deg.to_radians() * detection.range_m,
@@ -574,6 +574,7 @@ fn join(look: &Look, asked: &Asked, answer: &answer::Answer, seen: &mut Vec<Seen
     // what the wave does in half a microsecond of the transponder
     let delay_m = asked.delay_us * 1e-6 * wave::LIGHT_MPS / 2.0;
     let (range_m, bearing_deg) = (asked.slant_range_m + delay_m + answer.range_error_m, asked.bearing_deg + answer.bearing_error_deg);
+    let range_m = range_m.max(NEAREST_M);
     let (sine, cosine) = bearing_deg.to_radians().sin_cos();
     let reply = match answer.code {
         Reading::Valid(code) => Reply::Valid { code: Some(code), is_friend: answer.is_friend },
