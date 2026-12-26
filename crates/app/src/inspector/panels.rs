@@ -8,6 +8,7 @@ use crate::control::draw;
 use crate::control::radars::kind_text;
 use crate::mode::Panel;
 use crate::widgets::{self, Cell, Column, GOOD};
+use egui::scroll_area::ScrollBarVisibility;
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use i18n::tr;
 use picture::geometry::{METRES_PER_NM, MPS_PER_KNOT, bearing_deg, distance_m};
@@ -146,6 +147,17 @@ enum Seen {
     ByNone,
 }
 
+impl Seen {
+    /// Under "Seen".
+    fn text(self) -> &'static str {
+        match self {
+            Seen::Here => tr!("Yes"),
+            Seen::ByAnother => tr!("by another"),
+            Seen::ByNone => tr!("by none"),
+        }
+    }
+}
+
 struct InRange {
     aim: Aim,
     name: String,
@@ -180,9 +192,9 @@ fn aircraft(app: &mut App, ui: &mut Ui) {
     }
     let row = |one: &InRange| {
         let (name, seen) = match one.seen {
-            Seen::Here => (Cell::new(&one.name), Cell::new(tr!("Yes"))),
-            Seen::ByAnother => (Cell::new(&one.name), Cell::weak(tr!("by another"))),
-            Seen::ByNone => (Cell::colored(&one.name, app.theme.unseen), Cell::weak(tr!("by none"))),
+            Seen::Here => (Cell::new(&one.name), Cell::new(one.seen.text())),
+            Seen::ByAnother => (Cell::new(&one.name), Cell::weak(one.seen.text())),
+            Seen::ByNone => (Cell::colored(&one.name, app.theme.unseen), Cell::weak(one.seen.text())),
         };
         vec![name, Cell::new(charts::miles(one.distance_m)), Cell::new(bearing_text(app, one.bearing_deg)), seen]
     };
@@ -203,11 +215,21 @@ fn choose_aircraft(app: &mut App, ui: &Ui, rect: Rect) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("{}: {chosen}", tr!("Aircraft"))));
     let mut clicked = None;
     const WIDTH: f32 = 210.0;
+    const ROWS_SHOWN: usize = 14;
     draw::popup(&response).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-        egui::ScrollArea::vertical().max_height(14.0 * widgets::ROW_HEIGHT).show(ui, |ui| {
+        let all = in_range(app);
+        let first_unseen = all.iter().position(|one| one.seen == Seen::ByNone);
+        let is_longer = all.len() + usize::from(first_unseen.is_some()) > ROWS_SHOWN;
+        // a bar that waits for the mouse would not say that the list goes on
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        let bar = if is_longer { ScrollBarVisibility::AlwaysVisible } else { ScrollBarVisibility::AlwaysHidden };
+        egui::ScrollArea::vertical().max_height(ROWS_SHOWN as f32 * widgets::ROW_HEIGHT).scroll_bar_visibility(bar).show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for InRange { aim, name, distance_m, seen, .. } in in_range(app) {
-                let note = if seen == Seen::Here { charts::miles(distance_m) } else { tr!("not seen").to_string() };
+            for (index, InRange { aim, name, distance_m, seen, .. }) in all.into_iter().enumerate() {
+                if first_unseen == Some(index) {
+                    draw::menu_title(ui, WIDTH, tr!("Seen by no radar"));
+                }
+                let note = if seen == Seen::Here { charts::miles(distance_m) } else { seen.text().to_string() };
                 if draw::menu_row(ui, WIDTH, &name, &note, app.inspector.aim.as_ref() == Some(&aim)) {
                     clicked = Some(aim);
                 }
