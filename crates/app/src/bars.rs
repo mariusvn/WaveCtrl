@@ -70,14 +70,15 @@ pub fn information(app: &mut App, ui: &mut Ui) {
     // Debrief has its own, larger one
     let has_playback = app.session.is_some() && !(app.mode == Mode::Debrief && !app.panels_hidden && app.arrangements[Mode::Debrief as usize].state(Panel::Timeline as usize).open);
     const PLAYBACK_MARGIN: f32 = 14.0;
-    let playback_width = if has_playback { playback::LEAST_WIDTH + 2.0 * PLAYBACK_MARGIN } else { 0.0 };
 
     let time = app.session.as_ref().map_or_else(|| "--:--:--".to_string(), |session| session.clock(session.time_s()));
     let clock = draw::figures(ui, &time, theme::semibold(21.0), draw::BRIGHT);
     let clock_width = (clock.size().x + 32.0).ceil();
     draw::put(ui, egui::pos2(bar.left() + 16.0, bar.center().y - 0.5), Align2::LEFT_CENTER, clock);
     ui.painter().vline(bar.left() + clock_width - 0.5, bar.top()..=bar.bottom() - 1.0, Stroke::new(1.0_f32, theme::BORDER));
-    let mut cells = Cells { bar, left: bar.left() + clock_width, right_limit: tabs_left - 14.0 - playback_width };
+    let left = bar.left() + clock_width;
+    let playback_width = if has_playback { playback_width(tabs_left - 14.0 - left - 2.0 * PLAYBACK_MARGIN) + 2.0 * PLAYBACK_MARGIN } else { 0.0 };
+    let mut cells = Cells { bar, left, right_limit: tabs_left - 14.0 - playback_width };
 
     // a recording of elsewhere has none
     if let Some(sector) = app.chart.sector(app.own_sector()) {
@@ -99,6 +100,13 @@ pub fn information(app: &mut App, ui: &mut Ui) {
     if has_playback {
         playback::show(app, ui, Rect::from_x_y_ranges(cells.left + PLAYBACK_MARGIN..=tabs_left - PLAYBACK_MARGIN, bar.y_range()));
     }
+}
+
+/// What is kept for playing, out of the room that it shares with the cells: the line to jump along comes before the last of them, not
+/// before the position and the weather of one airfield.
+fn playback_width(room: f32) -> f32 {
+    const FIRST_CELLS: f32 = 300.0;
+    if room >= FIRST_CELLS + playback::LEAST_WIDTH_WITH_LINE { playback::LEAST_WIDTH_WITH_LINE } else { playback::LEAST_WIDTH }
 }
 
 /// The most urgent alert, on red, left of the tabs. A click goes to it in Control. Returns what is left of the bar.
