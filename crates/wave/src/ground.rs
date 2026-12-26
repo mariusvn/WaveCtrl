@@ -516,7 +516,7 @@ impl Ground {
         }
         let texture = match self.texture.get(azimuth * self.plan.cells + cell) {
             Some(&byte) => texture_of(byte),
-            None => texture_of(texture_byte(texture_at(self.plan.key_of(azimuth), cell, self.spread[place]))),
+            None => self.texture_by_chance(azimuth, cell),
         };
         Level { land: of_byte(land) * texture, sea: of_byte(sea) * texture }
     }
@@ -541,38 +541,42 @@ impl Ground {
         let azimuth = (bearing_deg.rem_euclid(360.0) / self.plan.azimuth_deg()) as usize % self.plan.azimuths;
         land.fill(0.0);
         sea.fill(0.0);
-        let count = land.len().min(sea.len()) as i64;
-        let textures = self.texture.get(azimuth * self.plan.cells..(azimuth + 1) * self.plan.cells);
-        let last = (first_cell + count).min(self.plan.cells as i64);
+        let Plan { cells, cells_a_step, .. } = self.plan;
+        let last = (first_cell + land.len().min(sea.len()) as i64).min(cells as i64);
         let mut cell = first_cell.max(0);
+        if cell >= last {
+            return;
+        }
+        let (steps, table) = (self.plan.steps(), textures_by_byte());
+        let first_step = cell as usize / cells_a_step;
+        let of_steps = azimuth * steps + first_step..(azimuth + 1) * steps;
+        let textures = self.texture.get(azimuth * cells..(azimuth + 1) * cells);
+        let mut end = ((first_step + 1) * cells_a_step) as i64;
         // the cells of one step share their mean, and nothing is worked out where there is none
-        while cell < last {
-            let step = cell as usize / self.plan.cells_a_step;
-            let end = last.min(((step + 1) * self.plan.cells_a_step) as i64);
-            let place = azimuth * self.plan.steps() + step;
-            let lanes = (cell - first_cell) as usize..(end - first_cell) as usize;
-            match textures {
-                Some(textures) => {
-                    let table = textures_by_byte();
-                    let textures = &textures[cell as usize..end as usize];
-                    for (levels, byte) in [(&mut *land, self.land[place]), (&mut *sea, self.sea[place])] {
-                        if byte > 0 {
-                            let mean = of_byte(byte);
-                            for (level, &texture) in levels[lanes.clone()].iter_mut().zip(textures) {
-                                *level = (mean * table[usize::from(texture)] * self.whole_beam) as f32;
-                            }
-                        }
-                    }
-                }
-                None => {
-                    for (cell, lane) in (cell as usize..end as usize).zip(lanes) {
-                        let level = self.patch(azimuth, cell);
-                        (land[lane], sea[lane]) = ((level.land * self.whole_beam) as f32, (level.sea * self.whole_beam) as f32);
-                    }
+        for (&of_land, &of_sea) in self.land[of_steps.clone()].iter().zip(&self.sea[of_steps]) {
+            end = end.min(last);
+            if of_land > 0 || of_sea > 0 {
+                let (mean_land, mean_sea) = (of_byte(of_land), of_byte(of_sea));
+                let first = (cell - first_cell) as usize;
+                let lanes = first..first + (end - cell) as usize;
+                for ((land, sea), cell) in land[lanes.clone()].iter_mut().zip(&mut sea[lanes]).zip(cell as usize..) {
+                    let texture = match textures {
+                        Some(textures) => table[usize::from(textures[cell])],
+                        None => self.texture_by_chance(azimuth, cell),
+                    };
+                    (*land, *sea) = ((mean_land * texture * self.whole_beam) as f32, (mean_sea * texture * self.whole_beam) as f32);
                 }
             }
-            cell = end;
+            if end == last {
+                break;
+            }
+            (cell, end) = (end, end + cells_a_step as i64);
         }
+    }
+
+    fn texture_by_chance(&self, azimuth: usize, cell: usize) -> f64 {
+        let spread = self.spread[azimuth * self.plan.steps() + cell / self.plan.cells_a_step];
+        texture_of(texture_byte(texture_at(self.plan.key_of(azimuth), cell, spread)))
     }
 
     /// The same as `level`, by the place on the map.
