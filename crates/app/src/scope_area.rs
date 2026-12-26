@@ -24,7 +24,7 @@ pub enum Click {
 }
 
 /// Draws the scope over what is left of `ui` and handles the mouse. `under` adds shapes between the map and the traffic,
-/// `over` above everything. `contacts`: none, those of the session.
+/// `over` above everything; `App::polar_layers` go between the relief and the map. `contacts`: none, those of the session.
 pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: impl FnOnce(&App, &mut Canvas), over: impl FnOnce(&App, &mut Canvas)) -> (egui::Response, Option<Click>) {
     let rect = ui.available_rect_before_wrap();
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -103,7 +103,9 @@ pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: imp
     over(app, &mut canvas);
     crate::shared::on_map::draw_over(app, &mut canvas, response.hover_pos());
     let relief = app.session.as_ref().and_then(|session| session.relief.as_ref()).filter(|_| app.layers.relief);
-    scope::render::paint(ui.painter(), &app.view, relief, &app.theme, canvas);
+    let polars = std::mem::take(&mut app.polar_layers);
+    let relief = relief.cloned();
+    scope::render::paint_with(ui.painter(), &app.view, relief.as_ref(), polars, &app.theme, canvas);
     if app.session.is_none() && !app.is_opening() && !app.welcome.is_open() {
         nothing_open(ui, rect);
     }

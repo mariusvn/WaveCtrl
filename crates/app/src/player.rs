@@ -3,9 +3,15 @@
 //!
 //! Of a mission that goes on, the interface is not even given the truth: it stays in the thread until the mission is over (rule 1).
 
+mod inspected;
+
+pub use inspected::{LIVE_DELAY_S, VideoPicture, Wishes};
+
 use crate::session::{self, Opened};
 use feed::live::{Client, Problem, Status, Step};
+use inspected::{Giver, Inspected};
 use picture::{Chart, Flat, Picture};
+use radar::inspection::{Aim, Attempts, Beam, EchoStudy};
 use radar::{Hidden, Replay};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
@@ -20,6 +26,8 @@ const PICTURE_STEP_S: f64 = 1.0;
 const FASTEST_REFRESH: Duration = Duration::from_millis(33);
 /// Longest calculation ahead before orders are read again.
 const SLICE: Duration = Duration::from_millis(15);
+/// How often one is told how far a long calculation is.
+const PROGRESS_STEP: Duration = Duration::from_millis(200);
 /// How often one looks at what came of a mission.
 const LIVE_POLL: Duration = Duration::from_millis(100);
 /// A host that says nothing for longer than this is worth a word: its simulator may be paused.
@@ -39,6 +47,12 @@ enum Request {
     Aboard(Vec<Aboard>),
     /// The other side is wanted too: what it is made of is sent back.
     OtherSide(Box<Chart>, Sender<Result<OtherSide, String>>),
+    /// Which radar's video is wanted, by its index in the picture.
+    Watch(Option<usize>),
+    /// What is looked at with which radar.
+    Inspect(Option<(usize, Aim)>),
+    /// Of which hidden aircraft one wants to know what each radar lacked: its type and its place.
+    Attempts(Option<(String, Flat)>),
 }
 
 /// What the radars of the other side give of the same mission, for a session that both share. The window that asks for it never shows it.
@@ -105,6 +119,18 @@ pub struct Moment {
     pub speaking: Vec<(u32, u32)>,
     /// Same, for those whom the surface radar shows on the ground: where they are.
     pub speaking_on_ground: Vec<Flat>,
+    /// What was asked for of the radars. The answers come when they are ready: until then, those of before stay.
+    pub wishes: Wishes,
+    /// Raw video: of the turn under way, then of the next one.
+    pub video: Vec<Arc<VideoPicture>>,
+    /// The bearing that is inspected.
+    pub beam: Option<Arc<Beam>>,
+    /// The aircraft that is inspected. The truth: always none while a mission goes on.
+    pub study: Option<Arc<EchoStudy>>,
+    /// What each radar lacked to see the aircraft of `Wishes::explained`. The truth: always empty while a mission goes on.
+    pub attempts: Arc<Vec<Attempts>>,
+    /// The picture asked for is still a long way to compute, and this part of it is done: until then, that of before stays.
+    pub computed_part: Option<f64>,
     /// Changes with each new moment.
     pub number: u64,
 }
@@ -129,14 +155,14 @@ pub struct Mission {
 
 impl Player {
     /// Starts paused at `start_s`; the first picture is ready when this returns. `repaint` is called from the thread at each new one.
-    pub fn new(world: Arc<World>, side: Side, start_s: f64, repaint: impl Fn() + Send + 'static) -> Player {
+    pub fn new(world: Arc<World>, side: Side, start_s: f64, repaint: impl Fn() + Send + Sync + 'static) -> Player {
         let mut clock = Clock::new(world.recording.duration_s);
         clock.jump(start_s);
         Player::start(world.clone(), Replay::new(world, side), clock, None, side, repaint)
     }
 
     /// Follows a mission from now on; `world` holds what its first batch said, and must not be shared any more.
-    pub fn of_mission(world: Arc<World>, side: Side, mission: Mission, repaint: impl Fn() + Send + 'static) -> Player {
+    pub fn of_mission(world: Arc<World>, side: Side, mission: Mission, repaint: impl Fn() + Send + Sync + 'static) -> Player {
         let known = &world.recording;
         let recording = Recording { title: known.title.clone(), start_unix_s: known.start_unix_s, ..Recording::default() };
         let shown_world = Arc::new(World { recording, terrain: world.terrain.clone(), stations: Vec::new(), airports: Vec::new() });
@@ -145,7 +171,7 @@ impl Player {
         Player::start(shown_world, replay, clock, Some(mission), side, repaint)
     }
 
-    fn start(shown_world: Arc<World>, mut replay: Replay, clock: Clock, mission: Option<Mission>, side: Side, repaint: impl Fn() + Send + 'static) -> Player {
+    fn start(shown_world: Arc<World>, mut replay: Replay, clock: Clock, mission: Option<Mission>, side: Side, repaint: impl Fn() + Send + Sync + 'static) -> Player {
         let live = mission.as_ref().map(|mission| mission.live(&clock, clock.time_s()));
         let first = Moment {
             picture: replay.picture_at(clock.time_s()),
@@ -158,13 +184,21 @@ impl Player {
             ending: None,
             speaking: Vec::new(),
             speaking_on_ground: Vec::new(),
+            wishes: Wishes::default(),
+            video: Vec::new(),
+            beam: None,
+            study: None,
+            attempts: Arc::default(),
+            computed_part: None,
             number: 1,
         };
         let moment = Arc::new(Mutex::new(first));
         let revealed = Arc::new(Mutex::new(None));
         let (requests, receiver) = channel();
+        let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
         let given = Given { moment: moment.clone(), revealed: revealed.clone(), side };
-        std::thread::spawn(move || run(&receiver, replay, clock, mission, &given, repaint));
+        let inspected = Inspected::new(shown_world.clone(), side, Giver { moment: moment.clone(), repaint: repaint.clone() });
+        std::thread::spawn(move || run(&receiver, replay, clock, mission, &given, inspected, repaint));
         Player { requests, moment, world: shown_world, revealed, side }
     }
 
@@ -232,6 +266,21 @@ impl Player {
     /// Whether the next moments also hold the aircraft that no radar sees. The truth stays in the thread otherwise.
     pub fn explain(&self, is_wanted: bool) {
         let _ = self.requests.send(Request::Explain(is_wanted));
+    }
+
+    /// The raw video of a radar, by its index in the picture, or of none.
+    pub fn watch(&self, radar: Option<usize>) {
+        let _ = self.requests.send(Request::Watch(radar));
+    }
+
+    /// What a radar receives along a bearing or from an aircraft, or nothing.
+    pub fn inspect(&self, inspected: Option<(usize, Aim)>) {
+        let _ = self.requests.send(Request::Inspect(inspected));
+    }
+
+    /// What each radar lacked to see one of `Moment::hidden`, by its type and its place.
+    pub fn ask_attempts(&self, explained: Option<(String, Flat)>) {
+        let _ = self.requests.send(Request::Attempts(explained));
     }
 }
 
@@ -367,7 +416,7 @@ struct Given {
     side: Side,
 }
 
-fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut mission: Option<Mission>, given: &Given, repaint: impl Fn()) {
+fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut mission: Option<Mission>, given: &Given, mut inspected: Inspected, repaint: Arc<dyn Fn() + Send + Sync>) {
     let mut before = Instant::now();
     let mut is_prepared = false;
     let mut explains = false;
@@ -377,10 +426,14 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
     // the clock when the last picture was made, and the time of that picture
     let (mut last_clock_s, mut last_shown_s) = (clock.time_s(), clock.time_s());
     let mut was_playing = clock.is_playing();
+    // a moment far from all that was computed is reached little by little, and other orders are heard meanwhile
+    let mut awaited_s: Option<f64> = None;
     // what was last said of the link, to say it again only when it changes
     let mut last_link = mission.as_ref().map(|mission| link_of(&mission.live(&clock, last_shown_s), &clock));
     loop {
-        let wait = if clock.is_playing() {
+        let wait = if awaited_s.is_some() {
+            PROGRESS_STEP
+        } else if clock.is_playing() {
             let to_next_s = (last_clock_s.floor() + PICTURE_STEP_S - clock.time_s()).max(0.0) / clock.speed() as f64;
             Duration::from_secs_f64(to_next_s).max(FASTEST_REFRESH)
         } else {
@@ -398,6 +451,9 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
                     Err(TryRecvError::Disconnected) => break Err(RecvTimeoutError::Disconnected),
                     Err(TryRecvError::Empty) => {}
                 }
+                if awaited_s.is_some_and(|time_s| replay.is_near(time_s)) {
+                    break Err(RecvTimeoutError::Timeout);
+                }
                 if is_prepared || Instant::now() >= deadline {
                     break requests.recv_timeout(deadline.saturating_duration_since(Instant::now()));
                 }
@@ -405,13 +461,18 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
             }
         };
         let now = Instant::now();
-        clock.advance(now - before);
+        // time does not go by before the picture it waits for
+        if awaited_s.is_none() {
+            clock.advance(now - before);
+        }
         before = now;
         let mut wants_to_leave = false;
         let mut is_asked = false;
         let mut other_side = None;
+        let mut wishes = inspected.wishes.clone();
         let mut follow_request = |request| {
-            is_asked = true;
+            // the others are answered once they are worked out
+            is_asked |= !matches!(request, Request::Watch(_) | Request::Inspect(_) | Request::Attempts(_));
             match request {
                 Request::Play(is_playing) => set_playing(&mut clock, is_playing),
                 Request::Speed(speed) => clock.set_speed(speed),
@@ -421,6 +482,9 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
                 Request::Explain(is_wanted) => explains = is_wanted,
                 Request::Aboard(pilots) => aboard = pilots,
                 Request::OtherSide(chart, answer) => other_side = Some((chart, answer)),
+                Request::Watch(radar) => wishes.watched = radar,
+                Request::Inspect(aim) => wishes.inspected = aim,
+                Request::Attempts(aircraft) => wishes.explained = aircraft,
             }
         };
         match request {
@@ -464,12 +528,37 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
         let time_s = time_to_show(clock.time_s(), clock.is_playing(), last_clock_s, last_shown_s);
         let live = mission.as_ref().map(|mission| mission.live(&clock, time_s));
         let link = live.as_ref().map(|live| link_of(live, &clock));
-        if !is_asked && time_s == last_shown_s && clock.is_playing() == was_playing && link == last_link {
+        if wishes != inspected.wishes {
+            inspected.wishes = wishes.clone();
+            // the pictures of before are freed once the interface can read again
+            let (picture, _forgotten) = {
+                let mut moment = given.moment.lock().expect("the interface does not panic while reading");
+                let forgotten = forget_unwanted(&mut moment, wishes);
+                moment.number += 1;
+                (moment.picture.clone(), forgotten)
+            };
+            repaint();
+            inspected.follow(&replay, &picture, mission.is_some());
+        }
+        if awaited_s.is_none() && !is_asked && time_s == last_shown_s && clock.is_playing() == was_playing && link == last_link {
             continue;
         }
+        if !replay.is_near(time_s) {
+            awaited_s = Some(time_s);
+            let mut moment = given.moment.lock().expect("the interface does not panic while reading");
+            moment.computed_part = Some((replay.prepared_s() / time_s).clamp(0.0, 1.0));
+            (moment.is_playing, moment.speed) = (clock.is_playing(), clock.speed());
+            moment.number += 1;
+            drop(moment);
+            repaint();
+            continue;
+        }
+        awaited_s = None;
         (last_link, was_playing) = (link, clock.is_playing());
         (last_clock_s, last_shown_s) = (clock.time_s(), time_s);
         let picture = replay.picture_at(time_s);
+        // what follows it is made ahead
+        is_prepared = false;
         // the enemy of a mission that goes on is nobody's to see, whoever asks
         let hidden = if explains && mission.is_none() { Arc::new(replay.hidden()) } else { Arc::default() };
         if let Some((other, side, shown)) = &mut other {
@@ -479,10 +568,12 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
             *moment = Moment { picture, speaking, speaking_on_ground, live: live.clone(), is_playing: clock.is_playing(), speed: clock.speed(), duration_s: clock.duration_s(), number: moment.number + 1, ..Moment::default() };
         }
         let (speaking, speaking_on_ground) = if mission.is_some() { speaking_places(&replay, given.side, &picture, &aboard) } else { Default::default() };
-        {
+        let before = {
             let mut moment = given.moment.lock().expect("the interface does not panic while reading");
-            *moment = Moment {
-                picture,
+            // the truth of a mission that goes on was never given, and nothing of it is kept
+            let is_live = live.is_some();
+            let next = Moment {
+                picture: picture.clone(),
                 hidden,
                 is_explained: explains,
                 is_playing: clock.is_playing(),
@@ -492,9 +583,19 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
                 ending,
                 speaking,
                 speaking_on_ground,
+                wishes: std::mem::take(&mut moment.wishes),
+                video: std::mem::take(&mut moment.video),
+                beam: moment.beam.take(),
+                study: moment.study.take().filter(|_| !is_live),
+                attempts: if is_live { Arc::default() } else { moment.attempts.clone() },
+                computed_part: None,
                 number: moment.number + 1,
             };
-        }
+            std::mem::replace(&mut *moment, next)
+        };
+        // freed once the interface can read again
+        drop(before);
+        inspected.follow(&replay, &picture, mission.is_some());
         repaint();
     }
 }
@@ -516,6 +617,25 @@ fn open_other_side(replay: &Replay, side: Side, chart: &Chart, is_live: bool) ->
     // only what a controller may know goes on
     opened.world = Arc::new(World { recording: Recording::default(), terrain: World::clone(replay.world()).terrain, stations: Vec::new(), airports: Vec::new() });
     Ok((made, opened))
+}
+
+/// What was worked out for another radar or another aircraft is not shown for this one. Returns the pictures that go, heavy to free.
+fn forget_unwanted(moment: &mut Moment, wishes: Wishes) -> Vec<Arc<VideoPicture>> {
+    let forgotten = if wishes.watched != moment.wishes.watched { std::mem::take(&mut moment.video) } else { Vec::new() };
+    let radar_of = |wishes: &Wishes| wishes.inspected.as_ref().map(|(radar, _)| *radar);
+    if radar_of(&wishes) != radar_of(&moment.wishes) {
+        (moment.beam, moment.study) = (None, None);
+    }
+    // along another bearing, no aircraft; another aircraft takes the place of the one before
+    if !matches!(&wishes.inspected, Some((_, Aim::Track(_) | Aim::Unseen { .. }))) {
+        moment.study = None;
+    }
+    let kind_of = |wishes: &Wishes| wishes.explained.as_ref().map(|(kind, _)| kind.clone());
+    if kind_of(&wishes) != kind_of(&moment.wishes) {
+        moment.attempts = Arc::default();
+    }
+    moment.wishes = wishes;
+    forgotten
 }
 
 /// The aircraft of a pilot. DCS counts its aircraft from 0x01000000, Tacview from 1; the name tells when they do not agree.
@@ -630,6 +750,21 @@ pub mod tests {
         player.explain(true);
         let moment = moment_when(&player, "the question is heard", |moment| moment.is_explained);
         assert!(moment.hidden.is_empty() && player.world.recording.objects.is_empty());
+        // nor is the truth about an aircraft that a radar has: only what comes back from there, mixed with the noise
+        let radar = moment.picture.radars.iter().position(|radar| radar.state == picture::RadarState::Working).unwrap();
+        let track = moment.picture.tracks.iter().find(|track| track.seen_by.contains(&radar)).unwrap();
+        player.watch(Some(radar));
+        player.inspect(Some((radar, Aim::Track(track.number))));
+        player.ask_attempts(Some(("MiG-29S".into(), track.position)));
+        let moment = moment_when(&player, "the radar is inspected", |moment| moment.beam.is_some() && moment.video.len() == 2);
+        assert!(moment.study.is_none() && moment.attempts.is_empty());
+        let bearing = picture::geometry::bearing_deg(moment.picture.radars[radar].position, track.position);
+        assert!((moment.beam.unwrap().bearing_deg - bearing).abs() < 5.0);
+        // what no radar has is not known to be anywhere
+        player.inspect(Some((radar, Aim::Unseen { kind: "MiG-29S".into(), position: track.position })));
+        host.play_until(62.0);
+        let moment = moment_when(&player, "it goes on", |moment| moment.picture.time_s >= 59.0 && moment.beam.is_some());
+        assert!(moment.study.is_none() && moment.attempts.is_empty());
 
         // a pilot of our side comes on the radio, with another code than that of the recording, and speaks: Enfield 1-1 is 101 in it
         let pilot = |unit_id: u32, kind: &str, squawk: u16| Aboard { name: String::new(), unit_id, kind: kind.into(), transponder: Some(srs::Transponder { squawk: Some(squawk) }), is_speaking: true };
@@ -656,6 +791,16 @@ pub mod tests {
         let moment = moment_when(&player, "the mission is over", |moment| moment.live.is_none());
         assert_eq!((moment.ending, moment.duration_s, moment.is_playing), (Some(Ending::Left), 80.0, false));
         assert!(!moment.hidden.is_empty());
+        // and what was asked in vain is answered
+        let track = moment.picture.tracks.iter().find(|track| track.seen_by.contains(&radar)).unwrap();
+        player.inspect(Some((radar, Aim::Track(track.number))));
+        let hidden = &moment.hidden[0];
+        player.ask_attempts(Some((hidden.kind.clone(), hidden.position)));
+        moment_when(&player, "each radar says what it lacked", |moment| !moment.attempts.is_empty());
+        let answered = moment_when(&player, "the truth is told", |moment| moment.study.is_some());
+        let study = answered.study.unwrap();
+        assert!(study.track == Some(track.number) && !study.kind.is_empty() && !study.passes.is_empty());
+        assert_eq!(answered.attempts.len(), moment.picture.radars.len());
         player.reveal();
         assert_eq!(player.world.recording.objects.len(), 23);
         let mut replay = Replay::new(player.world.clone(), Side::Blue);

@@ -9,7 +9,7 @@ use crate::control::floating::FloatingWindow;
 use crate::control::playback;
 use crate::mode::{Mode, Panel};
 use crate::preferences;
-use egui::{Align2, Color32, Galley, ImageSource, Rect, Response, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, Galley, ImageSource, Rect, Response, Sense, Stroke, Ui, Vec2, pos2};
 use i18n::tr;
 use picture::{Chart, geometry};
 use scope::map::{BRIGHTNESS_PERCENT, Brightness};
@@ -72,14 +72,15 @@ pub fn information(app: &mut App, ui: &mut Ui) {
     // Debrief has its own, larger one
     let has_playback = app.session.as_ref().is_some_and(|session| session.shared.is_none()) && !(app.mode == Mode::Debrief && !app.panels_hidden && app.arrangements[Mode::Debrief as usize].state(Panel::Timeline as usize).open);
     const PLAYBACK_MARGIN: f32 = 14.0;
-    let playback_width = if has_playback { playback::LEAST_WIDTH + 2.0 * PLAYBACK_MARGIN } else { 0.0 };
 
     let time = app.session.as_ref().map_or_else(|| "--:--:--".to_string(), |session| session.clock(session.time_s()));
     let clock = draw::figures(ui, &time, theme::semibold(21.0), draw::BRIGHT);
     let clock_width = (clock.size().x + 32.0).ceil();
     draw::put(ui, egui::pos2(bar.left() + 16.0, bar.center().y - 0.5), Align2::LEFT_CENTER, clock);
     ui.painter().vline(bar.left() + clock_width - 0.5, bar.top()..=bar.bottom() - 1.0, Stroke::new(1.0_f32, theme::BORDER));
-    let mut cells = Cells { bar, left: bar.left() + clock_width, right_limit: tabs_left - 14.0 - playback_width };
+    let left = bar.left() + clock_width;
+    let playback_width = if has_playback { playback_width(tabs_left - 14.0 - left - 2.0 * PLAYBACK_MARGIN) + 2.0 * PLAYBACK_MARGIN } else { 0.0 };
+    let mut cells = Cells { bar, left, right_limit: tabs_left - 14.0 - playback_width };
 
     // a recording of elsewhere has none
     if let Some(sector) = app.chart.sector(app.own_sector()) {
@@ -118,6 +119,13 @@ pub fn information(app: &mut App, ui: &mut Ui) {
     if has_playback {
         playback::show(app, ui, Rect::from_x_y_ranges(cells.left + PLAYBACK_MARGIN..=tabs_left - PLAYBACK_MARGIN, bar.y_range()));
     }
+}
+
+/// What is kept for playing, out of the room that it shares with the cells: the line to jump along comes before the last of them, not
+/// before the position and the weather of one airfield.
+fn playback_width(room: f32) -> f32 {
+    const FIRST_CELLS: f32 = 300.0;
+    if room >= FIRST_CELLS + playback::LEAST_WIDTH_WITH_LINE { playback::LEAST_WIDTH_WITH_LINE } else { playback::LEAST_WIDTH }
 }
 
 /// The most urgent alert, on red, left of the tabs. A click goes to it in Control. Returns what is left of the bar.
@@ -257,15 +265,23 @@ fn weather(app: &mut App, ui: &mut Ui, cells: &mut Cells) {
     }
 }
 
-/// The five views; returns where they begin.
+/// The five views, and the way out of the inspector; returns where they begin.
 fn tabs(app: &mut App, ui: &mut Ui, bar: Rect) -> f32 {
-    let segments = Mode::ALL.map(|mode| draw::Segment { text: mode.label(), is_on: mode == app.mode, fill_on: theme::SEL_BG, tooltip: "" });
+    let segments = Mode::TABS.map(|mode| draw::Segment { text: mode.label(), is_on: mode == app.mode, fill_on: theme::SEL_BG, tooltip: "" });
     let (rect, clicked) = draw::segments(ui, egui::pos2(bar.right() - 14.0, bar.center().y - 0.5), ui.id().with("tabs"), &segments);
     if let Some(chosen) = clicked {
-        app.mode = Mode::ALL[chosen];
+        app.mode = Mode::TABS[chosen];
         ui.ctx().request_repaint();
     }
-    rect.left()
+    if app.mode != Mode::Inspector {
+        return rect.left();
+    }
+    let (close, is_clicked) = draw::button_before(ui, pos2(rect.left() - 8.0, rect.center().y), ui.id().with("close-inspector"), tr!("Close the inspector"));
+    if is_clicked.on_hover_text(tr!("Back to the last view (Esc)")).clicked() {
+        crate::inspector::close(app);
+        ui.ctx().request_repaint();
+    }
+    close.left()
 }
 
 // ---------------- status bar ----------------
@@ -337,7 +353,7 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     ui.painter().hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0_f32, Color32::from_rgb(0x24, 0x27, 0x2b)));
     let mut cells = StatusCells { bar, left: bar.left() };
     // under the mouse; the centre of the scope when it is elsewhere
-    let has_scope = matches!(app.mode, Mode::Control | Mode::Coverage | Mode::Debrief);
+    let has_scope = matches!(app.mode, Mode::Control | Mode::Coverage | Mode::Debrief | Mode::Inspector);
     let view = *app.view_on_show();
     let pointer = ui.ctx().pointer_hover_pos().filter(|&pointer| has_scope && view.rect.contains(pointer));
     let place = pointer.map_or(view.centre, |pointer| view.to_flat(pointer));
@@ -378,7 +394,9 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     let message_right = terrain_notice(app, ui, cells.left + 10.0, bar.right() - 10.0, bar.center().y);
     let message_right = shows_truth(app, ui, cells.left + 10.0, message_right, bar.center().y);
     let damaged_lines = app.session.as_ref().map_or(0, |session| session.damaged_lines);
-    let (message, color) = match &app.status {
+    let computed_part = app.session.as_ref().and_then(|session| session.moment.computed_part);
+    let computing = computed_part.map(|part| (tr!("The radars are played until there: {percent} %", percent = (part * 100.0) as u32), false));
+    let (message, color) = match computing.as_ref().or(app.status.as_ref()) {
         Some((message, true)) => (message.clone(), theme::ERROR),
         Some((message, false)) => (message.clone(), theme::STATUS_TEXT),
         None if damaged_lines > 0 => (tr!("{count} damaged lines were skipped", count = damaged_lines), theme::WARN),
@@ -429,13 +447,17 @@ fn terrain_notice(app: &App, ui: &mut Ui, left: f32, right: f32, middle: f32) ->
     rect.left() - 20.0
 }
 
-/// Debrief is the only view that shows what no radar gave: it is said as long as it does. As `terrain_notice`.
+/// Debrief and the inspector are the only ones that show what no radar gave: it is said as long as they do. As `terrain_notice`.
 fn shows_truth(app: &App, ui: &mut Ui, left: f32, right: f32, middle: f32) -> f32 {
     // closed as long as the mission is live
-    if app.session.as_ref().is_none_or(|session| session.is_live()) || app.mode != Mode::Debrief || !crate::debrief::shows_unseen(app) || right - left < 40.0 {
+    if app.session.as_ref().is_none_or(|session| session.is_live()) || right - left < 40.0 {
         return right;
     }
-    let text = tr!("Debrief: what no radar saw is shown");
+    let text = match app.mode {
+        Mode::Debrief if crate::debrief::shows_unseen(app) => tr!("Debrief: what no radar saw is shown"),
+        Mode::Inspector => tr!("Recording: the inspector shows what the simulator knows"),
+        _ => return right,
+    };
     let rect = draw::put(ui, egui::pos2(right, middle), Align2::RIGHT_CENTER, draw::cut(ui, text, draw::small(), theme::WARN, right - left));
     let response = ui.interact(rect, ui.id().with("shows-truth"), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
@@ -491,7 +513,7 @@ fn layers_menu(app: &mut App, ui: &mut Ui) {
     layers(app, ui);
     if app.mode == Mode::Control {
         draw::menu_title(ui, LAYERS_WIDTH, tr!("Windows"));
-        for (window, name) in [(FloatingWindow::SectorInbound, tr!("Sector inbound")), (FloatingWindow::Final, tr!("Final from the side")), (FloatingWindow::Alerts, tr!("Alerts"))] {
+        for (window, name) in [(FloatingWindow::SectorInbound, tr!("Sector inbound")), (FloatingWindow::Final, tr!("Final from the side")), (FloatingWindow::Alerts, tr!("Alerts")), (FloatingWindow::RawVideo, tr!("Raw video"))] {
             if check_row(ui, LAYERS_WIDTH, name, app.control.floating.is_open(window)) {
                 app.control.floating.toggle(window);
             }
@@ -576,5 +598,10 @@ mod tests {
     fn coordinates_are_in_degrees_and_minutes() {
         assert_eq!(coordinates_text([42.0 + 31.4 / 60.0, 41.0 + 44.9 / 60.0]), "N42 31.4 E041 44.9");
         assert_eq!(coordinates_text([-(1.0 + 59.97 / 60.0), -0.5]), "S02 00.0 W000 30.0");
+    }
+
+    #[test]
+    fn the_line_of_the_time_gives_way_only_to_the_first_cells() {
+        assert_eq!([700.0, 400.0].map(playback_width), [playback::LEAST_WIDTH_WITH_LINE, playback::LEAST_WIDTH]);
     }
 }
