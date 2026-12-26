@@ -78,6 +78,15 @@ const MOST_SEEDS_OF_A_RADAR: usize = 200;
 
 /// Aircraft nearer to one another than this fly together, and are looked at together.
 const FORMATION_M: f64 = 5000.0;
+/// So near to a silent track, an echo may be its own, badly placed: it takes that many plots to be somebody else.
+const CROWD_M: f64 = 8000.0;
+const PLOTS_IN_A_CROWD: u32 = 4;
+/// A silent track whose plots are on average that many squared standard deviations from where it was expected goes from one aircraft to
+/// another, if there are some so near. The last plot has this weight, and one plot counts for no more than this.
+const MIXED_M: f64 = 15_000.0;
+const MOST_STRAIN: f32 = 8.0;
+const LAST_STRAIN_WEIGHT: f32 = 0.3;
+const MOST_STRAIN_OF_A_PLOT: f64 = 30.0;
 const MOST_WAIT_S: f64 = 0.2;
 /// Difference of cost under which another plot, or another seed, might as well have been the right one.
 const DISPUTE_COST: f64 = 12.0;
@@ -122,6 +131,8 @@ struct Live {
     chance: f32,
     /// See `MOST_FAITH`.
     faith: f32,
+    /// See `MOST_STRAIN`.
+    strain: f32,
     former_numbers: Vec<u32>,
     first_plot_s: f64,
     last_plot_s: f64,
@@ -470,13 +481,14 @@ impl Tracker {
     }
 
     fn start(&mut self, plot: &Plot, model: &RadarModel) {
+        let (middle, has_code) = (Whereabouts::of(plot).middle, plot.code().is_some());
         match plot.reply {
-            Reply::Valid { code, .. } => {
+            Reply::Valid { code, .. } if has_code || !self.is_beside_a_silent_track(middle, plot.time_s) => {
                 self.free_code(code, plot.time_s, None);
                 self.add(Live::new(plot, model));
             }
             // what cannot be read says that somebody is there, but not enough to begin with
-            _ if plot.has_echo => {
+            _ if plot.has_echo || plot.is_friend() => {
                 let score = NEW_PER_M2.ln() - log_of_false(plot);
                 self.seeds.push(Seed { live: Live::new(plot, model), score, first_score: score, plot_count: 1, is_disputed: false });
             }
@@ -495,6 +507,11 @@ impl Tracker {
         while index < self.seeds.len() {
             let seed = &self.seeds[index];
             let has_answered = seed.live.code.is_some() || seed.live.friend_heard_s.is_some();
+            let is_known = seed.live.code.is_some() || seed.plot_count >= PLOTS_IN_A_CROWD;
+            if !is_known && self.is_beside_a_silent_track(seed.live.movement.last_position(), time_s) {
+                index += 1;
+                continue;
+            }
             let is_clear = !seed.is_disputed || seed.plot_count >= PLOTS_IN_DISPUTE;
             if has_answered || is_clear && !seed.stands_like_ground(models) && seed.score_at(time_s, models) >= SURE_SCORE {
                 let seed = self.seeds.remove(index);
@@ -526,9 +543,14 @@ impl Tracker {
     }
 
     pub fn drop_lost(&mut self, time_s: f64, models: &[&RadarModel]) {
-        // one that goes nobody knows where is of no use once it is missed
-        let is_nowhere = |track: &Live| track.code.is_none() && !track.is_velocity_known && track.is_coasting(time_s, models);
-        self.tracks.retain(|track| time_s - track.last_plot_s <= TRACK_LIFE_S && !is_nowhere(track));
+        let is_ghost = |track: &Live| {
+            // one that goes nobody knows where is of no use once it is missed
+            let is_nowhere = !track.is_velocity_known && track.is_coasting(time_s, models);
+            track.code.is_none() && (is_nowhere || track.strain > MOST_STRAIN && self.is_among_silent_ones(track, time_s, models))
+        };
+        let is_kept: Vec<bool> = self.tracks.iter().map(|track| time_s - track.last_plot_s <= TRACK_LIFE_S && !is_ghost(track)).collect();
+        let mut is_kept = is_kept.into_iter();
+        self.tracks.retain(|_| is_kept.next() != Some(false));
         for track in &mut self.tracks {
             if track.is_code_doubtful && time_s - track.code_heard_s > CODE_LIFE_S {
                 (track.code, track.friend_heard_s, track.is_code_doubtful) = (None, None, false);
@@ -539,6 +561,25 @@ impl Tracker {
         if self.seeds.len() > MOST_SEEDS_OF_A_RADAR {
             self.drop_worst_seeds(models.len());
         }
+    }
+
+    /// Whether its plots may be those of others: alone, it can only be one that turns hard. Beside a flight with a code it stays, whatever
+    /// it is: without it, its echoes would pass for those of the flight.
+    fn is_among_silent_ones(&self, track: &Live, time_s: f64, models: &[&RadarModel]) -> bool {
+        let place = track.movement.position_at(time_s);
+        let is_near = |other: &&Live| other.number != track.number && distance_m(place, other.movement.position_at(time_s)) < MIXED_M;
+        let mut has_silent_one = self.seeds.iter().any(|seed| is_near(&&seed.live) && seed.score_at(time_s, models) >= SURE_SCORE);
+        for other in self.tracks.iter().filter(is_near) {
+            if other.code.is_some() {
+                return false;
+            }
+            has_silent_one = true;
+        }
+        has_silent_one
+    }
+
+    fn is_beside_a_silent_track(&self, place: Flat, time_s: f64) -> bool {
+        self.tracks.iter().any(|track| track.code.is_none() && distance_m(track.movement.position_at(time_s), place) < CROWD_M)
     }
 
     fn drop_worst_seeds(&mut self, radar_count: usize) {
@@ -671,6 +712,7 @@ impl Live {
             load_g: 0.0,
             chance: plot.chance,
             faith: MOST_FAITH as f32,
+            strain: 0.0,
             former_numbers: Vec::new(),
             first_plot_s: plot.time_s,
             last_plot_s: plot.time_s,
@@ -844,7 +886,9 @@ impl Live {
     /// Goes where the plot is, if an aircraft can; whatever its way when the plot is surely its own.
     fn follow(&mut self, plot: &Plot, is_sure: bool) -> bool {
         let (before_mps, elapsed_s) = (self.movement.velocity_mps(), plot.time_s - self.movement.time_s);
+        let strain = self.movement.fit(plot).filter(|_| self.is_velocity_known).map(|fit| fit.strain.min(MOST_STRAIN_OF_A_PLOT) as f32);
         if self.movement.update(plot) {
+            self.strain += LAST_STRAIN_WEIGHT * (strain.unwrap_or(self.strain) - self.strain);
             // radars that look at nearly the same moment tell nothing of a turn
             if self.is_velocity_known && elapsed_s > 1.0 {
                 self.load_g = (distance_m(before_mps, self.movement.velocity_mps()) / elapsed_s / 9.81) as f32;
@@ -855,6 +899,7 @@ impl Live {
             return false;
         }
         self.movement.restart(plot);
+        self.strain = 0.0;
         self.is_velocity_known = false;
         true
     }
