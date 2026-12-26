@@ -559,7 +559,7 @@ impl Tracker {
         }
         self.seeds.retain(|seed| !seed.is_hopeless(time_s, models));
         if self.seeds.len() > MOST_SEEDS_OF_A_RADAR {
-            self.drop_worst_seeds(models.len());
+            self.drop_worst_seeds(time_s, models);
         }
     }
 
@@ -582,15 +582,20 @@ impl Tracker {
         self.tracks.iter().any(|track| track.code.is_none() && distance_m(track.movement.position_at(time_s), place) < CROWD_M)
     }
 
-    fn drop_worst_seeds(&mut self, radar_count: usize) {
-        for radar in 0..radar_count as u32 {
-            let is_of_radar = |seed: &Seed| seed.live.refreshes[0].radar == radar;
-            let mut scores: Vec<f64> = self.seeds.iter().filter(|seed| is_of_radar(seed)).map(|seed| seed.score).collect();
-            if scores.len() > MOST_SEEDS_OF_A_RADAR {
-                scores.sort_by(|a, b| b.total_cmp(a));
-                let least = scores[MOST_SEEDS_OF_A_RADAR];
-                self.seeds.retain(|seed| !is_of_radar(seed) || seed.score > least);
+    /// Those that missed their last turns lost some of their score, and go before those just seen. Over quiet ground all begin with the
+    /// same score: the first ones found stay then.
+    fn drop_worst_seeds(&mut self, time_s: f64, models: &[&RadarModel]) {
+        for radar in 0..models.len() as u32 {
+            let of_radar = self.seeds.iter().enumerate().filter(|(_, seed)| seed.live.refreshes[0].radar == radar);
+            if of_radar.clone().count() <= MOST_SEEDS_OF_A_RADAR {
+                continue;
             }
+            let mut ranked: Vec<(f64, usize)> = of_radar.map(|(index, seed)| (seed.score_at(time_s, models), index)).collect();
+            ranked.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            let mut worst: Vec<usize> = ranked[MOST_SEEDS_OF_A_RADAR..].iter().map(|(_, index)| *index).collect();
+            worst.sort_unstable();
+            // the last ones first: the others keep their place, and all of them their order
+            worst.into_iter().rev().for_each(|index| drop(self.seeds.remove(index)));
         }
     }
 
@@ -1253,6 +1258,26 @@ mod tests {
         assert_eq!(numbers_and_codes(&tracker), [(4001, None), (4002, Some(4201))]);
         tracker.drop_lost(30.0, &models);
         assert!(tracker.seeds.is_empty());
+    }
+
+    #[test]
+    fn a_crowded_sky_keeps_the_first_seeds_and_those_just_seen() {
+        let models = [radar_model("Approach").unwrap()];
+        let mut tracker = Tracker::new();
+        // far from one another, over quiet ground: all are worth the same
+        let place = |rank: usize| [-60_000.0 + 5000.0 * (rank % 25) as f64, 5000.0 + 5000.0 * (rank / 25) as f64];
+        let many: Vec<Plot> = (0..250).map(|rank| plot(rank as f64 * 0.001, 0, place(rank), None)).collect();
+        tracker.receive(&many, &models);
+        tracker.drop_lost(1.0, &models);
+        assert_eq!(tracker.seeds.len(), MOST_SEEDS_OF_A_RADAR);
+        assert_eq!(tracker.seeds.last().unwrap().live.first_plot_s, 199.0 * 0.001, "the first ones found");
+        // others come far from there, once these were missed twice
+        let far = |rank: usize| [place(rank)[0], place(rank)[1] - 70_000.0];
+        let late: Vec<Plot> = (0..50).map(|rank| plot(12.0 + rank as f64 * 0.001, 0, far(rank), None)).collect();
+        tracker.receive(&late, &models);
+        tracker.drop_lost(12.5, &models);
+        assert_eq!(tracker.seeds.len(), MOST_SEEDS_OF_A_RADAR);
+        assert_eq!(tracker.seeds.iter().filter(|seed| seed.live.first_plot_s >= 12.0).count(), 50);
     }
 
     #[test]

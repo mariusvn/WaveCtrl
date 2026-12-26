@@ -385,6 +385,17 @@ fn tracks_of_silent_ones(count: usize, from_s: u32, duration_s: u32, place: &dyn
 }
 
 #[test]
+fn a_radar_follows_more_silent_aircraft_than_it_has_seeds() {
+    const NM_M: f64 = 1852.0;
+    let from = |rank: u64| offset([0.0, 0.0], rank as f64 * 137.5, (15.0 + (rank % 60) as f64) * NM_M);
+    let going = |rank: u64| move |time_s: f64| [from(rank)[0] + 150.0 * time_s, from(rank)[1] + 100.0 * time_s];
+    let flights = (0..300).map(|rank| aircraft(rank + 1, None, 110.0, 7000.0, going(rank))).collect();
+    let mut replay = replay(vec![station("FPS-117", [0.0, 0.0])], flights, 110.0, OurModel);
+    let count = replay.picture_at(100.0).tracks.len();
+    assert!((275..=300).contains(&count), "{count} tracks for 300 aircraft");
+}
+
+#[test]
 fn a_silent_formation_that_turns_back_together_makes_no_ghosts() {
     const SPEED_MPS: f64 = 220.0;
     const TURN_S: f64 = 240.0;
