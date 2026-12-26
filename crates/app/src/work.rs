@@ -226,8 +226,10 @@ pub fn follow(app: &mut App, ui: &mut Ui, response: &egui::Response, click: Opti
                 ui.ctx().request_repaint();
             }
             None => {
-                if let (Click::Map { is_secondary: true }, Some(at)) = (&click, response.interact_pointer_pos()) {
-                    crate::shared::on_map::open_menu(app, at);
+                match (&click, response.interact_pointer_pos()) {
+                    (Click::Map { is_secondary: true }, Some(at)) => crate::shared::on_map::open_menu(app, at),
+                    (Click::Map { is_secondary: false }, Some(at)) if app.work.tool == Tool::Select && crate::shared::on_map::open_area_at(app, at) => return,
+                    _ => {}
                 }
                 take_click(app, click);
             }

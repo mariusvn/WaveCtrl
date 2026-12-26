@@ -87,7 +87,7 @@ mod tests {
         let creech = chart.place_of([-115.673, 36.587]);
         assert!(!areas.iter().any(|area| area.name == "R-61A" && area.contains(creech, None)));
         let inside = |name: &str, longitude: f64, latitude: f64| areas.iter().find(|area| area.name == name).unwrap().contains(chart.place_of([longitude, latitude]), Some(20_000.0));
-        assert!(inside("R-61A", -115.5, 37.15) && inside("COYOTE A", -115.6, 37.4) && !inside("COYOTE A", -115.5, 37.15));
+        assert!(inside("R-61A", -115.5, 37.15) && inside("COYOTE A", -115.5, 37.4) && !inside("COYOTE A", -115.5, 37.15));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::connect::{self, Source};
 use crate::control::dcs_towers;
 use crate::player::{Aboard, Ending, Moment, OtherSide};
 use crate::session::Session;
-use picture::{Chart, Procedures};
+use picture::{AreaState, Chart, CheckIn, Procedures};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -141,7 +141,14 @@ impl Kitchen {
             centre: session.centre(),
             is_red: session.side_is_red(),
         };
-        let first = first_positions(&session.chart, self.procedures.as_ref(), &towers);
+        let mut first = first_positions(&session.chart, self.procedures.as_ref(), &towers);
+        // those who are there already
+        let checked_in: Vec<CheckIn> = session.contacts.iter().filter_map(|contact| contact.work.handover.check_in.clone()).filter(|check_in| check_in.is_cleared).collect();
+        for area in &mut first.areas {
+            for check_in in checked_in.iter().filter(|check_in| check_in.areas.contains(&area.name)) {
+                (area.state, area.until_s) = (AreaState::Hot, area.until_s.max(check_in.until_s));
+            }
+        }
         let orders = session.first_orders();
         let room = Room {
             positions: first.positions,

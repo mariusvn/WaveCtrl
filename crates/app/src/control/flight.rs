@@ -340,7 +340,7 @@ fn team_buttons(ui: &mut Ui, team: &Team, work: &Work, is_seen: bool) -> Option<
         (ControlState::Assumed, None) if handover.check_in.as_ref().is_some_and(|check_in| check_in.is_cleared) => {
             give(&mut line, tr!("Check Out"), ButtonKind::Primary, 130.0, Order::CheckOut);
         }
-        (ControlState::Assumed, None) if keeps_ranges && handover.check_in.is_none() && handover.former_holder.as_deref() != next.map(String::as_str) => {
+        (ControlState::Assumed, None) if keeps_ranges && handover.check_in.is_none() && !handover.is_done_there => {
             if is_seen && draw::button(&mut line, tr!("Check In…"), ButtonKind::Primary, 130.0).clicked() {
                 asked = Some(Asked::CheckIn);
             }

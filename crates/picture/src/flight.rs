@@ -310,8 +310,8 @@ impl Work {
                 }
             }
             Order::RefuseRequest => self.handover.request = None,
-            Order::CheckIn(check_in) => self.handover.check_in = Some(CheckIn { time_s: command.time_s, ..check_in }),
-            Order::CheckOut => self.handover.check_in = None,
+            Order::CheckIn(check_in) => (self.handover.check_in, self.handover.is_done_there) = (Some(CheckIn { time_s: command.time_s, ..check_in }), false),
+            Order::CheckOut => (self.handover.check_in, self.handover.is_done_there) = (None, true),
         }
     }
 
@@ -333,6 +333,7 @@ impl Work {
         }
         if is_later(Topic::Range) {
             self.handover.check_in.clone_from(&other.handover.check_in);
+            self.handover.is_done_there = other.handover.is_done_there;
         }
         if is_later(Topic::Level) {
             (self.cleared_level, self.cleared_level_since_s) = (other.cleared_level, other.cleared_level_since_s);

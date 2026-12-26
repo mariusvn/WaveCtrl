@@ -82,6 +82,17 @@ fn tag(app: &App, area: &Area) -> Option<(Rect, String, String)> {
 pub fn draw(app: &App, canvas: &mut Canvas) {
     let Some(shared) = super::view(app) else { return };
     let view = &app.view;
+    // the cold ones under the others: they share their sides
+    let weak = app.theme.area_line;
+    for area in shared.room.areas.iter().filter(|area| color_of(area).is_none() && area.limits.len() > 2) {
+        outline(canvas, view, &area.limits, 1.0, weak, None);
+        let width = Rect::from_points(&on_screen(view, &area.limits)).width();
+        if width > text_width(&area.name, SIZE) + 14.0
+            && let Some(middle) = area.middle().map(|middle| view.to_screen(middle)).filter(|middle| view.is_visible(*middle, 60.0))
+        {
+            canvas.centred_text(middle + vec2(0.0, 4.0), &area.name, SIZE, false, app.theme.area_text);
+        }
+    }
     for area in &shared.room.areas {
         let Some(color) = color_of(area).filter(|_| area.limits.len() > 2) else { continue };
         let dashes = if area.state == AreaState::Hot { None } else { Some([6.0, 4.0]) };
@@ -175,6 +186,18 @@ fn finish(app: &mut App, at: Pos2, kind: MarkKind) {
     let places = std::mem::take(&mut app.shared.on_map.drawn);
     app.shared.on_map.writing = Some(Writing { kind, places, at, text: String::new(), is_area: false, is_new: true });
     app.work.set_tool(Tool::Select);
+}
+
+/// The name of an area was clicked: its card opens. Returns whether there was one there.
+pub fn open_area_at(app: &mut App, at: Pos2) -> bool {
+    let Some(shared) = super::view(app) else { return false };
+    let is_there = |area: &&Area| tag(app, area).filter(|_| color_of(area).is_some()).is_some_and(|(rect, ..)| rect.contains(at));
+    let card = shared.room.areas.iter().find(is_there).map(|area| Card::of(area, at));
+    let is_found = card.is_some();
+    if is_found {
+        app.shared.areas.open = card;
+    }
+    is_found
 }
 
 /// The right button on the map, away from the traffic.

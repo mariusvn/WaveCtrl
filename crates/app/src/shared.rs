@@ -79,6 +79,8 @@ pub struct State {
     pub voice: voice::Voice,
     /// Positions one gave flights to, the last one first.
     given_to: Vec<String>,
+    /// The scope was placed for this position.
+    placed_for: Option<String>,
     /// Refusals and answers that were read, by their second.
     read: Vec<(Subject, u64)>,
 }
@@ -330,6 +332,7 @@ pub fn follow(app: &mut App, ctx: &egui::Context) {
     }
     // the seconds of what waits go on, and so does a voice
     ctx.request_repaint_after(Duration::from_millis(500));
+    place_view(app);
     messages::follow(app);
     voice::follow(app, ctx);
     hear_pilots(app);
@@ -388,6 +391,7 @@ fn opened(app: &mut App, is_first: bool) {
         return;
     }
     app.mode = Mode::Control;
+    app.shared.placed_for = None;
     let panels = &mut app.arrangements[Mode::Control as usize];
     for panel in [Panel::Coordination, Panel::Controllers, Panel::Messages, Panel::Areas] {
         panels.show(panel as usize);
@@ -409,6 +413,32 @@ fn opened(app: &mut App, is_first: bool) {
     } else {
         positions_dialog(app);
     }
+}
+
+/// The scope goes where the position one just took works: its field, its areas, else where the side is.
+fn place_view(app: &mut App) {
+    let Some(shared) = view(app) else { return };
+    let Some(own) = shared.own().map(str::to_string) else { return };
+    if app.shared.placed_for.as_ref() == Some(&own) || app.view.rect.width() < 1.0 {
+        return;
+    }
+    let room = &shared.room;
+    let position = room.position(&own);
+    let is_range = position.is_some_and(|position| position.kind == picture::PositionKind::Range);
+    let corners: Vec<picture::Flat> = room.areas.iter().filter(|area| is_range && area.owner == own).flat_map(|area| area.limits.iter().copied()).collect();
+    let field = position.and_then(|position| app.chart.airfields.iter().find(|airfield| airfield.name == position.airfield)).map(|airfield| airfield.position);
+    let size = app.view.rect.size();
+    if !corners.is_empty() {
+        let low = corners.iter().fold([f64::MAX; 2], |low, corner| [low[0].min(corner[0]), low[1].min(corner[1])]);
+        let high = corners.iter().fold([f64::MIN; 2], |high, corner| [high[0].max(corner[0]), high[1].max(corner[1])]);
+        app.view.centre = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
+        app.view.metres_per_point = ((high[0] - low[0]) / f64::from(size.x)).max((high[1] - low[1]) / f64::from(size.y)) * 1.05;
+        app.is_view_placed = true;
+    } else if let Some(field) = field {
+        app.view.centre = field;
+        app.is_view_placed = true;
+    }
+    app.shared.placed_for = Some(own);
 }
 
 /// The pilot of a flight one holds spoke on one's frequency: everybody sees that they came.

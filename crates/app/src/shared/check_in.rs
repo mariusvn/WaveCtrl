@@ -41,7 +41,7 @@ pub fn open(app: &mut App, subject: &Subject) {
     let planned = contact.plan.as_ref().map(|plan| plan.aircraft_count).or(contact.work.declared_count).unwrap_or(1).max(1);
     let ahead = |seconds: f64| [contact.track.position[0] + contact.track.velocity_mps[0] * seconds, contact.track.position[1] + contact.track.velocity_mps[1] * seconds];
     // where it is, else where it goes: a guess that one sees and changes
-    let guessed = || [0.0, 120.0, 300.0].into_iter().find_map(|seconds| shared.room.areas.iter().find(|area| area.contains(ahead(seconds), contact.track.altitude_ft))).map(|area| area.name.clone());
+    let guessed = || [0.0, 120.0, 300.0].into_iter().find_map(|seconds| shared.room.areas.iter().filter(|area| shared.is_mine(&area.holder)).find(|area| area.contains(ahead(seconds), contact.track.altitude_ft))).map(|area| area.name.clone());
     let form = match known {
         Some(known) => CheckInForm { subject: subject.clone(), count: known.aircraft_count.to_string(), areas: known.areas, until: known.until_s.map(clock_text).unwrap_or_default(), frequency: known.frequency, remarks: known.remarks, search: String::new(), is_new: true },
         None => CheckInForm {
@@ -152,7 +152,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 is_cleared = Some(true);
             }
             let frequency = if form.frequency.trim().is_empty() { &usual_frequency } else { &form.frequency };
-            let said = if is_barred { tr!("An area is closed").to_string() } else { format!("“{}”", tr!("{flight}, cleared tactical {frequency}", flight = spoken(contact), frequency = frequency.trim())) };
+            let said = if is_barred { tr!("An area is closed").to_string() } else { format!("“{}”", tr!("{flight}, cleared tactical {frequency}", flight = spoken(contact), frequency = frequency.trim()).trim()) };
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(RichText::new(said).color(theme::WEAK)).truncate()));
         });
     });

@@ -73,6 +73,8 @@ pub struct Handover {
     pub point_out: Option<PointOut>,
     pub request: Option<Request>,
     pub check_in: Option<CheckIn>,
+    /// Its holder checked it out: it leaves the ranges, and goes back to whoever sent it.
+    pub is_done_there: bool,
     /// Its pilot was heard on the frequency of its holder since that one has it.
     pub is_on_frequency: bool,
 }
@@ -81,7 +83,7 @@ impl Handover {
     pub(crate) fn hold(&mut self, by: PositionCode) {
         if self.holder.as_ref() != Some(&by) {
             self.former_holder = self.holder.replace(by);
-            self.is_on_frequency = false;
+            (self.is_on_frequency, self.is_done_there) = (false, false);
         }
         (self.offer, self.refusal) = (None, None);
     }
@@ -180,5 +182,8 @@ mod tests {
         assert!(on("R-61A", true).shares_area_with(&on("R-61A", true)));
         assert!(!on("R-61A", true).shares_area_with(&on("R-61A", false)) && !on("R-61A", true).shares_area_with(&on("R-61B", true)));
         assert_eq!(after(&[Order::CheckIn(CheckIn::default()), Order::CheckOut], &[]).handover.check_in, None);
+        assert!(after(&[Order::CheckIn(CheckIn::default()), Order::CheckOut], &[]).handover.is_done_there);
+        // whoever takes it next begins anew
+        assert!(!after(&[Order::CheckOut, Order::Hold { by: "KE".into() }], &[]).handover.is_done_there);
     }
 }

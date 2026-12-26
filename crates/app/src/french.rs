@@ -12,6 +12,7 @@ mod editor;
 mod labels;
 mod plugins;
 mod preferences;
+mod shared;
 mod theatres;
 mod welcome;
 mod window;
@@ -28,6 +29,7 @@ pub const CATALOGS: &[Entries] = &[
     labels::ENTRIES,
     plugins::ENTRIES,
     preferences::ENTRIES,
+    shared::ENTRIES,
     theatres::ENTRIES,
     welcome::ENTRIES,
     window::ENTRIES,

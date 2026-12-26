@@ -1,0 +1,27 @@
+// What goes with nellis.acmi: invented plans, and who has whom at first. Made by tools/make_nellis.py.
+(
+    title: "Nellis, morning on the ranges",
+    weather: [
+        (airfield: "Nellis", wind_from_deg: 40, wind_kt: 8, qnh_hpa: 1015, is_new: false, letter: "C"),
+    ],
+    plans: [
+        (callsign: "VIPER11", spoken: "Viper 1-1", short_type: "F16C", aircraft_type: "F-16C", aircraft_count: 4, code: Some(5211), is_friend: true, from: "Nellis", to: "Nellis"),
+        (callsign: "HOG11", spoken: "Hog 1-1", short_type: "A10C", aircraft_type: "A-10C", aircraft_count: 2, code: Some(5222), is_friend: true, from: "Nellis", to: "Nellis"),
+        (callsign: "MAZDA31", spoken: "Mazda 3-1", short_type: "F15E", aircraft_type: "F-15E", aircraft_count: 2, code: Some(5233), is_friend: true, from: "Nellis", to: "Nellis"),
+        (callsign: "VIPER21", spoken: "Viper 2-1", short_type: "F16C", aircraft_type: "F-16C", aircraft_count: 4, code: Some(5214), is_friend: true, from: "Nellis", to: "Nellis"),
+        (callsign: "BOXER51", spoken: "Boxer 5-1", short_type: "C130", aircraft_type: "C-130", aircraft_count: 1, code: Some(5241), is_friend: true, from: "Nellis", to: "Nellis"),
+        (callsign: "SHADO61", spoken: "Shadow 6-1", short_type: "H60", aircraft_type: "UH-60", aircraft_count: 1, code: Some(5252), is_friend: true, from: "Nellis", to: "Nellis"),
+        (callsign: "TREND77", spoken: "Trend 7-7", short_type: "E3A", aircraft_type: "E-3A", aircraft_count: 1, code: Some(5261), is_friend: true, from: "Nellis", to: "Nellis"),
+    ],
+    commands: [
+        (time_s: 0.0, subject: Callsign("VIPER11"), order: Hold(by: "BJ")),
+        (time_s: 0.0, subject: Callsign("VIPER11"), order: CheckIn((aircraft_count: 4, areas: ["R-61A"], until_s: Some(36900), frequency: "341.925", remarks: "", is_cleared: true, time_s: 0.0))),
+        (time_s: 0.0, subject: Callsign("HOG11"), order: Hold(by: "BJ")),
+        (time_s: 0.0, subject: Callsign("HOG11"), order: CheckIn((aircraft_count: 2, areas: ["R-64C"], until_s: Some(35400), frequency: "288.800", remarks: "", is_cleared: true, time_s: 0.0))),
+        (time_s: 0.0, subject: Callsign("MAZDA31"), order: Hold(by: "BJ")),
+        (time_s: 0.0, subject: Callsign("MAZDA31"), order: CheckIn((aircraft_count: 2, areas: ["COYOTE A"], until_s: Some(36900), frequency: "234.325", remarks: "", is_cleared: true, time_s: 0.0))),
+        (time_s: 0.0, subject: Callsign("VIPER21"), order: Hold(by: "KE")),
+        (time_s: 0.0, subject: Callsign("BOXER51"), order: Hold(by: "NA")),
+        (time_s: 0.0, subject: Callsign("SHADO61"), order: Hold(by: "CR")),
+    ],
+)
