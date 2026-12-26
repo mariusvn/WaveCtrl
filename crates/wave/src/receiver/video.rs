@@ -161,7 +161,7 @@ impl Receiver {
         let shape = self.dwell.row(first_row);
         let first_cell = (range_m / self.cell_m).round() as i64 - 15;
         let met_beams: Vec<f64> = returns.iter().map(|one| self.beams_near(beams, one.bearing_deg)).collect();
-        let job = Job { radar, first_row, rows, returns, met_beams: &met_beams, ground, wants_raw: false, must_see_ground: false };
+        let job = Job { radar, first_row, rows, returns, met_beams: &met_beams, ground, wants_raw: false, reach: 0 };
         // one whole fold of the speeds
         let played: Vec<f64> = (0..speeds).map(|index| ((index as f64 + 0.5) / speeds as f64 - 0.5) * -shape.rate_hz).collect();
         let mut strengths = Vec::new();
