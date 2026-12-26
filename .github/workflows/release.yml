@@ -101,7 +101,10 @@ jobs:
           mkdir disk
           mv WaveCtrl.app disk
           ln -s /Applications disk/Applications
-          hdiutil create -volname WaveCtrl -srcfolder disk -format UDZO "wavectrl_$(cat ../../VERSION)_aarch64.dmg"
+          # the size hdiutil works out by itself is too small; what is left empty is compressed away
+          size_mb=$(($(du -sm disk | cut -f1) + 50))
+          hdiutil create -volname WaveCtrl -srcfolder disk -fs HFS+ -size "${size_mb}m" -format UDZO \
+            "wavectrl_$(cat ../../VERSION)_aarch64.dmg"
       - name: Add to the release
         env:
           GH_TOKEN: ${{ github.token }}
