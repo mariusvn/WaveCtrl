@@ -167,7 +167,7 @@ impl Receiver {
         let both = |fixed: f64, noise: f64| (fixed * fixed + noise * noise).sqrt();
         Detection {
             range_m,
-            range_error_m: both(self.error_range_m, (LEAST_ERROR + range_error_cells / energy.sqrt()) * self.cell_m),
+            range_error_m: both(both(self.error_range_m, (LEAST_ERROR + range_error_cells / energy.sqrt()) * self.cell_m), self.half_width_cells(map, peak, &own, energy) * self.cell_m),
             bearing_deg: bearing_deg.rem_euclid(360.0),
             bearing_error_deg: both(self.error_bearing_deg, (LEAST_ERROR + bearing_error_beams / energy.sqrt()) * self.beam_width_deg),
             strength_db: to_db(strength),
@@ -243,6 +243,32 @@ impl Receiver {
         let near = size * (3.0 * PULSE_CELLS - 2.0) / (2.0 + size);
         let offset = if near <= PULSE_CELLS - 1.0 { near } else { size * (2.0 * PULSE_CELLS - 1.0) - (PULSE_CELLS - 1.0) };
         offset.min(0.6) * lean.signum()
+    }
+
+    /// How far from its middle an echo that is wider than that of one aircraft reaches, in cells: two of equal strength stand so far from it.
+    /// Zero as long as noise may be what widens it.
+    fn half_width_cells(&self, map: &Map, peak: Peak, own: &dyn Fn(usize) -> bool, energy: f64) -> f64 {
+        let peak_beams = self.row_beams(map, peak.row);
+        let amplitude_at = |offset: isize| -> f64 {
+            let Some(cell) = peak.cell.checked_add_signed(offset).filter(|cell| *cell < map.cells) else { return 0.0 };
+            let near = (0..map.rows).filter(|row| own(*row) && (self.row_beams(map, *row) - peak_beams).abs() <= 0.6);
+            near.map(|row| amplitude(map.power[map.at(row, cell)]) as f64 * amplitude(map.power[map.at(row, peak.cell)]) as f64).sum()
+        };
+        // what noise alone gives beside it, where no part of the echo is left; another aircraft may be on one side
+        let floor = amplitude_at(-4).min(amplitude_at(4));
+        let (mut whole, mut first, mut second) = (0.0, 0.0, 0.0);
+        for offset in -2..=2 {
+            let (weight, at) = ((amplitude_at(offset) - floor).max(0.0), offset as f64);
+            whole += weight;
+            first += weight * at;
+            second += weight * at * at;
+        }
+        if whole <= 0.0 {
+            return 0.0;
+        }
+        let middle = first / whole;
+        let excess = second / whole - middle * middle - SPREAD_OF_ONE;
+        if excess > NOISE_IN_SPREAD / energy.sqrt() { excess.sqrt() } else { 0.0 }
     }
 
     /// Speed away from the radar, when the filters tell it without doubt.
@@ -339,6 +365,11 @@ const MOST_RATES: usize = 4;
 /// Errors for an echo whose filtered strengths add up to 1, measured over many looks; in range, for filters and for a canceller.
 const BEARING_ERROR_BEAMS: f64 = 0.55;
 const RANGE_ERROR_CELLS: [f64; 2] = [1.3, 0.8];
+/// Mean square of the distance to its middle, in square cells, of the echo of one point: the most there is, right on a cell. By
+/// `cell_response`.
+const SPREAD_OF_ONE: f64 = 0.314;
+/// Three times what noise adds to it, for an echo whose filtered strengths add up to 1.
+const NOISE_IN_SPREAD: f64 = 8.0;
 /// What the rounding of the beam and of the pulse leaves to the strongest echoes.
 const LEAST_ERROR: f64 = 0.01;
 
