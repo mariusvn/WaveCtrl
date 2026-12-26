@@ -470,4 +470,47 @@ mod tests {
         // the terrain ends in the sea
         assert_eq!(terrain.height_m([-1e7, 1e7]), 0.0);
     }
+
+    #[test]
+    fn a_radar_at_batumi_hears_the_real_sea_and_the_real_mountains() {
+        let recording = Recording { anchors: CAUCASUS.to_vec(), ..Recording::default() };
+        let located = locate(&recording, Side::Blue).unwrap();
+        let heights = located.terrain();
+        let start = std::time::Instant::now();
+        let terrain = heights.with_sea(&located.chart.sea);
+        println!("the sea in {:?}", start.elapsed());
+        let chart = THEATRES[0].read().chart;
+        let on_map = |place| located.chart.placement.on_map(on_chart(&chart, place));
+        // off Batumi, off Kobuleti, off Sochi; then the two airfields, Senaki, and Kutaisi
+        assert!([[41.45, 41.75], [41.65, 41.9], [39.5, 43.4]].into_iter().all(|place| terrain.is_sea(on_map(place))));
+        assert!([[41.60, 41.61], [41.87, 41.93], [42.06, 42.24], [42.48, 42.18]].into_iter().all(|place| !terrain.is_sea(on_map(place))));
+        // the plain by the sea, and the main ridge
+        assert!(terrain.slope_deg(on_map([42.06, 42.24])) < 1.0 && terrain.slope_deg(on_map([43.1122, 43.0006])) > 10.0);
+
+        let approach = wave::radar::radars_of("Approach").next().unwrap();
+        let ground_at = |place| {
+            let position = on_map(place);
+            let antenna = radar::Antenna { position, altitude_m: terrain.height_m(position) + approach.mast_m };
+            let stand = radar::Stand::shared(approach, antenna, false, &terrain, Default::default(), 208.0);
+            let ground = stand.ground().unwrap();
+            println!("{:.1} false plots a turn, {:.1} MB", ground.expected_false_plots(), ground.bytes() as f64 / 1e6);
+            assert!((2.0..21.0).contains(&ground.expected_false_plots()));
+            let hears = |bearing_deg: f64, range_m: f64| {
+                let around = (-5..=5).map(|step| ground.level(bearing_deg + f64::from(step), range_m)).fold((0.0, 0.0), |(land, sea), level| (land + level.land, sea + level.sea));
+                (around.0 > 0.0, around.1 > 0.0)
+            };
+            // land, then sea
+            (hears(300.0, 12_000.0), hears(150.0, 12_000.0))
+        };
+        // the sea to the west and the mountains to the south-east, but for the runway side of the plain
+        let (west, south_east) = ground_at([41.60, 41.61]);
+        assert_eq!((west, south_east.1), ((false, true), false), "Batumi");
+        // the airfield of Kobuleti is 8 km inland, behind hills of 130 m
+        let kobuleti = on_map([41.87, 41.93]);
+        let (east_part, north_part) = 300f64.to_radians().sin_cos();
+        assert!(terrain.is_sea([kobuleti[0] + 12_000.0 * east_part, kobuleti[1] + 12_000.0 * north_part]));
+        assert_eq!(ground_at([41.87, 41.93]).0, (false, false), "Kobuleti");
+        let (west, _) = ground_at([42.06, 42.24]);
+        assert!(!west.1, "the sea is past the horizon of Senaki");
+    }
 }

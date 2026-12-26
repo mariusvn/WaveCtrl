@@ -34,6 +34,9 @@ winresource = "0.1"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse"] }
 
+[dev-dependencies]
+wave = { path = "../wave" }
+
 # Installers: `cargo packager --release` from this folder (cargo install cargo-packager --locked), on the system they are for.
 # .msi on Windows, .app and .dmg on macOS (ad-hoc signed, not notarised: the first launch needs System Settings → Privacy &
 # Security → Open Anyway), .deb and .AppImage on Linux.
