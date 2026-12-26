@@ -37,6 +37,9 @@ const ROUGH_VELOCITY_ERROR_MPS: f64 = 100.0;
 const TWIN_SPEED_ERROR_MPS: f64 = 20.0;
 const TWIN_SPEED_GAP_MPS: f64 = 40.0;
 const TWIN_DISTANCE_M: f64 = 3000.0;
+/// A radar that saw both in one turn says that they are two for so many turns, and so many plots before the last are remembered for it.
+const PARTED_TURNS: f64 = 4.2;
+const FORMER_PLOTS: usize = 3;
 
 /// An aircraft hides its own antenna for a moment: a flight goes on with this many echoes that should have come with an answer and did not.
 /// The next one is somebody else.
@@ -100,6 +103,8 @@ struct Refresh {
     radar: u32,
     has_echo: bool,
     has_answer: bool,
+    /// Moments of the plots before that one, the newest first.
+    former_s: [f64; FORMER_PLOTS],
 }
 
 #[derive(Clone, Debug)]
@@ -153,6 +158,8 @@ struct Seed {
     plot_count: u32,
     /// Its last plot might as well have been that of a neighbour, or its neighbour's its own: its speed is not to be believed yet.
     is_disputed: bool,
+    /// Until then, nothing but a plot changes what it is worth: it need not be looked at to be dropped.
+    settled_until_s: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -441,7 +448,7 @@ impl Tracker {
 
     /// The plots that no track wants go to the seeds that expect them.
     fn feed_seeds(&mut self, plots: &[Plot], is_placed: &mut [bool], models: &[&RadarModel]) {
-        if self.seeds.is_empty() {
+        if self.seeds.is_empty() || is_placed.iter().all(|is_placed| *is_placed) {
             return;
         }
         let last_s = plots[plots.len() - 1].time_s;
@@ -490,7 +497,8 @@ impl Tracker {
             // what cannot be read says that somebody is there, but not enough to begin with
             _ if plot.has_echo || plot.is_friend() => {
                 let score = NEW_PER_M2.ln() - log_of_false(plot);
-                self.seeds.push(Seed { live: Live::new(plot, model), score, first_score: score, plot_count: 1, is_disputed: false });
+                let live = Live::new(plot, model);
+                self.seeds.push(Seed { live, score, first_score: score, plot_count: 1, is_disputed: false, settled_until_s: f64::NEG_INFINITY });
             }
             _ => {}
         }
@@ -507,13 +515,12 @@ impl Tracker {
         while index < self.seeds.len() {
             let seed = &self.seeds[index];
             let has_answered = seed.live.code.is_some() || seed.live.friend_heard_s.is_some();
-            let is_known = seed.live.code.is_some() || seed.plot_count >= PLOTS_IN_A_CROWD;
-            if !is_known && self.is_beside_a_silent_track(seed.live.movement.last_position(), time_s) {
-                index += 1;
-                continue;
-            }
             let is_clear = !seed.is_disputed || seed.plot_count >= PLOTS_IN_DISPUTE;
-            if has_answered || is_clear && !seed.stands_like_ground(models) && seed.score_at(time_s, models) >= SURE_SCORE {
+            // the score only falls until the next plot
+            let is_sure = || seed.score >= SURE_SCORE && !seed.stands_like_ground(models) && seed.score_at(time_s, models) >= SURE_SCORE;
+            let is_known = seed.live.code.is_some() || seed.plot_count >= PLOTS_IN_A_CROWD;
+            let is_somebody_else = || is_known || !self.is_beside_a_silent_track(seed.live.movement.last_position(), time_s);
+            if (has_answered || is_clear && is_sure()) && is_somebody_else() {
                 let seed = self.seeds.remove(index);
                 self.free_code(seed.live.code, seed.live.code_heard_s, None);
                 self.add(seed.live);
@@ -557,9 +564,15 @@ impl Tracker {
                 track.code_before_emergency = None;
             }
         }
-        self.seeds.retain(|seed| !seed.is_hopeless(time_s, models));
+        self.seeds.retain_mut(|seed| {
+            if time_s < seed.settled_until_s {
+                return true;
+            }
+            seed.settled_until_s = seed.next_loss_s(time_s, models);
+            !seed.is_hopeless(time_s, models)
+        });
         if self.seeds.len() > MOST_SEEDS_OF_A_RADAR {
-            self.drop_worst_seeds(models.len());
+            self.drop_worst_seeds(time_s, models);
         }
     }
 
@@ -582,15 +595,20 @@ impl Tracker {
         self.tracks.iter().any(|track| track.code.is_none() && distance_m(track.movement.position_at(time_s), place) < CROWD_M)
     }
 
-    fn drop_worst_seeds(&mut self, radar_count: usize) {
-        for radar in 0..radar_count as u32 {
-            let is_of_radar = |seed: &Seed| seed.live.refreshes[0].radar == radar;
-            let mut scores: Vec<f64> = self.seeds.iter().filter(|seed| is_of_radar(seed)).map(|seed| seed.score).collect();
-            if scores.len() > MOST_SEEDS_OF_A_RADAR {
-                scores.sort_by(|a, b| b.total_cmp(a));
-                let least = scores[MOST_SEEDS_OF_A_RADAR];
-                self.seeds.retain(|seed| !is_of_radar(seed) || seed.score > least);
+    /// Those that missed their last turns lost some of their score, and go before those just seen. Over quiet ground all begin with the
+    /// same score: the first ones found stay then.
+    fn drop_worst_seeds(&mut self, time_s: f64, models: &[&RadarModel]) {
+        for radar in 0..models.len() as u32 {
+            let of_radar = self.seeds.iter().enumerate().filter(|(_, seed)| seed.live.refreshes[0].radar == radar);
+            if of_radar.clone().count() <= MOST_SEEDS_OF_A_RADAR {
+                continue;
             }
+            let mut ranked: Vec<(f64, usize)> = of_radar.map(|(index, seed)| (seed.score_at(time_s, models), index)).collect();
+            ranked.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            let mut worst: Vec<usize> = ranked[MOST_SEEDS_OF_A_RADAR..].iter().map(|(_, index)| *index).collect();
+            worst.sort_unstable();
+            // the last ones first: the others keep their place, and all of them their order
+            worst.into_iter().rev().for_each(|index| drop(self.seeds.remove(index)));
         }
     }
 
@@ -629,9 +647,27 @@ impl Tracker {
     }
 }
 
+impl Refresh {
+    fn times_s(&self) -> impl Iterator<Item = f64> {
+        std::iter::once(self.time_s).chain(self.former_s)
+    }
+
+    /// Whether that radar gave a plot to each of them in one turn, not long ago. When it only went from one to the other, they may be one.
+    fn has_parted(&self, other: &Refresh, time_s: f64, turn_s: f64) -> bool {
+        let is_recent = |plot_s: &f64| time_s - plot_s < PARTED_TURNS * turn_s;
+        self.times_s().filter(is_recent).any(|one_s| other.times_s().any(|other_s| (one_s - other_s).abs() < turn_s / 2.0))
+    }
+}
+
 impl From<&Plot> for Refresh {
     fn from(plot: &Plot) -> Refresh {
-        Refresh { radar: plot.radar as u32, time_s: plot.time_s, has_echo: plot.has_echo, has_answer: matches!(plot.reply, Reply::Valid { .. }) }
+        Refresh {
+            radar: plot.radar as u32,
+            time_s: plot.time_s,
+            has_echo: plot.has_echo,
+            has_answer: matches!(plot.reply, Reply::Valid { .. }),
+            former_s: [f64::NEG_INFINITY; FORMER_PLOTS],
+        }
     }
 }
 
@@ -646,6 +682,7 @@ impl Seed {
         }
         let missed = former.map_or(0.0, |refresh| ((plot.time_s - refresh.time_s) / model.turn_s).round() - 1.0);
         self.plot_count += 1;
+        self.settled_until_s = f64::NEG_INFINITY;
         self.score += chance.ln() - missed.max(0.0) * loss_of_a_turn - fit.cost / 2.0 - log_of_false(plot);
         true
     }
@@ -684,6 +721,18 @@ impl Seed {
     /// Minus twice the logarithm of the chance that it is an aircraft, and one that answers.
     fn cost_of_doubt(&self, time_s: f64, models: &[&RadarModel]) -> f64 {
         2.0 * (-self.score_at(time_s, models)).exp().ln_1p() + if self.live.silences > 0.0 { COST_OF_SILENCE } else { 0.0 }
+    }
+
+    /// When the next of its missed turns is complete, or when it is forgotten: a moment before, for the errors of the sum.
+    fn next_loss_s(&self, time_s: f64, models: &[&RadarModel]) -> f64 {
+        const MARGIN_S: f64 = 1e-6;
+        let missed_s = |refresh: &Refresh, turns: f64| {
+            refresh.time_s + LAST_TURN_MARGIN_S + turns * LAST_TURN_TURNS * models[refresh.radar as usize].turn_s
+        };
+        let next_s = |(refresh, turns): (&Refresh, f64)| missed_s(refresh, turns.floor().max(0.0) + 1.0);
+        let next_turn_s = self.live.refreshes.iter().zip(self.missed_turns(time_s, models)).map(next_s).fold(f64::INFINITY, f64::min);
+        let forgotten_s = self.live.refreshes.iter().map(|refresh| missed_s(refresh, MOST_MISSED_BY_A_SEED)).fold(f64::NEG_INFINITY, f64::max);
+        next_turn_s.min(forgotten_s) - MARGIN_S
     }
 
     /// Nothing came where and when it was expected.
@@ -934,7 +983,12 @@ impl Live {
 
     fn note(&mut self, refresh: Refresh) {
         match self.refreshes.iter_mut().find(|known| known.radar == refresh.radar) {
-            Some(known) if known.time_s <= refresh.time_s => *known = refresh,
+            Some(known) if known.time_s <= refresh.time_s => {
+                let mut former_s = known.former_s;
+                former_s.rotate_right(1);
+                former_s[0] = known.time_s;
+                *known = Refresh { former_s, ..refresh };
+            }
             Some(_) => {}
             None => self.refreshes.push(refresh),
         }
@@ -959,8 +1013,8 @@ impl Live {
         }
         // a radar that sees both parts them: they are two
         let is_parted = self.refreshes.iter().any(|refresh| {
-            let recent_s = time_s - MISSED_TURNS * models[refresh.radar as usize].turn_s;
-            refresh.time_s > recent_s && younger.refresh_by(refresh.radar as usize).is_some_and(|other| other.time_s > recent_s)
+            let other = younger.refresh_by(refresh.radar as usize);
+            other.is_some_and(|other| refresh.has_parted(other, time_s, models[refresh.radar as usize].turn_s))
         });
         !is_parted && self.movement.distance_to_track(&younger.movement, time_s) <= GATE
     }
@@ -1256,6 +1310,49 @@ mod tests {
     }
 
     #[test]
+    fn a_crowded_sky_keeps_the_first_seeds_and_those_just_seen() {
+        let models = [radar_model("Approach").unwrap()];
+        let mut tracker = Tracker::new();
+        // far from one another, over quiet ground: all are worth the same
+        let place = |rank: usize| [-60_000.0 + 5000.0 * (rank % 25) as f64, 5000.0 + 5000.0 * (rank / 25) as f64];
+        let many: Vec<Plot> = (0..250).map(|rank| plot(rank as f64 * 0.001, 0, place(rank), None)).collect();
+        tracker.receive(&many, &models);
+        tracker.drop_lost(1.0, &models);
+        assert_eq!(tracker.seeds.len(), MOST_SEEDS_OF_A_RADAR);
+        assert_eq!(tracker.seeds.last().unwrap().live.first_plot_s, 199.0 * 0.001, "the first ones found");
+        // others come far from there, once these were missed twice
+        let far = |rank: usize| [place(rank)[0], place(rank)[1] - 70_000.0];
+        let late: Vec<Plot> = (0..50).map(|rank| plot(12.0 + rank as f64 * 0.001, 0, far(rank), None)).collect();
+        tracker.receive(&late, &models);
+        tracker.drop_lost(12.5, &models);
+        assert_eq!(tracker.seeds.len(), MOST_SEEDS_OF_A_RADAR);
+        assert_eq!(tracker.seeds.iter().filter(|seed| seed.live.first_plot_s >= 12.0).count(), 50);
+    }
+
+    #[test]
+    fn a_seed_is_dropped_at_the_very_tick_it_is_hopeless() {
+        let models = [radar_model("Approach").unwrap(), radar_model("55G6 EWR").unwrap()];
+        for (rank, chance) in [0.2, 0.5, 0.7, 1.0].into_iter().enumerate() {
+            let mut tracker = Tracker::new();
+            // on its way it is seen by one radar, then by the other
+            let found = |time_s: f64, radar: usize| Plot { chance, false_per_m2: 1e-8, ..plot(time_s, radar, [150.0 * time_s, 30_000.0], None) };
+            tracker.receive(&[found(0.0, 0)], &models);
+            assert_eq!(tracker.seeds.len(), 1);
+            for tick in 1..200 {
+                let time_s = tick as f64 * 0.4;
+                if tick == 5 + rank {
+                    tracker.receive(&[found(time_s, 1)], &models);
+                }
+                let was_hopeless = tracker.seeds.iter().filter(|seed| seed.is_hopeless(time_s, &models)).count();
+                let count = tracker.seeds.len();
+                tracker.drop_lost(time_s, &models);
+                assert_eq!(tracker.seeds.len(), count - was_hopeless, "chance {chance}, at {time_s} s");
+            }
+            assert!(tracker.seeds.is_empty());
+        }
+    }
+
+    #[test]
     fn a_flight_may_miss_an_answer_or_two_but_not_three() {
         let flight = |time_s: f64| [150.0 * time_s, 30_000.0];
         let after = |silent: std::ops::Range<u32>, count: usize| {
@@ -1341,6 +1438,28 @@ mod tests {
                 assert!(tracker.tracks[0].is_velocity_known);
             }
         }
+    }
+
+    #[test]
+    fn two_tracks_that_radars_feed_in_turn_are_one_aircraft() {
+        let models = [radar_model("Approach").unwrap(); 2];
+        let place = |time_s: f64| [150.0 * time_s, 30_000.0];
+        // each radar has one plot a turn for them, and gives it to one, then to the other
+        let track_of = |first: usize| {
+            let mut track = Live::new(&plot(0.0, first, place(0.0), None), models[0]);
+            for turn in 1..12 {
+                let radar = (first + turn) % 2;
+                let time_s = turn as f64 * 4.8 + radar as f64;
+                assert!(track.refresh(&plot(time_s, radar, place(time_s), None), models[radar], false));
+            }
+            track
+        };
+        let (mut one, other) = (track_of(0), track_of(1));
+        assert!(one.is_twin_of(&other, 54.0, &models));
+        // both in one turn of the same radar
+        let last_s = other.refresh_by(0).unwrap().time_s;
+        assert!(one.refresh(&plot(last_s + 0.1, 0, place(one.last_plot_s), None), models[0], false));
+        assert!(!one.is_twin_of(&other, 54.0, &models));
     }
 
     #[test]
