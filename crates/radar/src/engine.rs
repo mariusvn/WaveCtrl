@@ -1,7 +1,7 @@
 //! Our model: what each radar receives when its beam passes over aircraft, worked out by the crate `wave` from the way of the wave to the
 //! decision of the receiver (docs/RADAR_ENGINE.md). The truth stops here: what comes out is made of the measures of the radar.
 
-use crate::detection::{Answer, Detector, Findings, Look, Neighbourhood, Sweep};
+use crate::detection::{Answer, Antenna, Detector, Findings, Look, Neighbourhood, Sweep};
 use crate::model::{RadarModel, Reason};
 use crate::plot::{Height, NEAREST_M, Plot, RadialSpeed, Reply};
 use crate::sight::{Ridge, drop_m, lowest_visible};
@@ -125,6 +125,12 @@ pub(crate) fn grid(terrain: &Terrain) -> Grid<'_> {
     Grid { heights, columns, rows, west_m: terrain.west_m(), south_m: terrain.south_m(), cell_m: terrain.cell_m() }
 }
 
+/// The ground whose echoes come back together with that of an aircraft: as far along the ray, hence farther than under it.
+fn beside(antenna: Antenna, slant_m: f64, bearing_deg: f64) -> Flat {
+    let (sine, cosine) = chance::sin_cos(bearing_deg.to_radians());
+    [antenna.position[0] + sine * slant_m, antenna.position[1] + cosine * slant_m]
+}
+
 impl Met {
     /// Everything but the echo itself. `walk` is left on the way to the aircraft.
     pub fn new(look: &Look, machine: &Machine, walk: &mut Walk) -> Met {
@@ -158,7 +164,7 @@ impl Met {
         // from the aircraft the radar is on the other side, and the Earth has turned a little under both
         let back_deg = -elevation_deg - 2.0 * drop_m(ground_m).atan2(ground_m).to_degrees();
         let view = View::new(state.heading_deg + sway[0], state.roll_deg + sway[1], state.pitch_deg + sway[2], bearing_deg + 180.0, back_deg);
-        let ground = if volume.is_ok() { look.stand.level(antenna, state.position) } else { Default::default() };
+        let ground = if volume.is_ok() { look.stand.level(antenna, beside(antenna, slant_m, bearing_deg)) } else { Default::default() };
         Met { slant_m, bearing_deg, elevation_deg, path, away_mps, view, body: look.body, ground: GroundLevel { land: ground.land, sea: ground.sea }, is_in_map, is_rolling, volume }
     }
 
@@ -272,10 +278,10 @@ impl Detector for OurModel {
     }
 
     fn neighbourhood(&self, model: &RadarModel) -> Neighbourhood {
-        // as `Receiver::are_together`, and the trains of the answers
-        let cells_m = 12.0 * model.radar.cell_m;
+        // the echoes that the receiver mixes, and the trains of the answers
+        let (along_m, across_deg) = machine(model.radar).receiver.reach();
         let asking = if model.radar.transponder.is_some() { (ASKING_BEAM_DEG, MIXED_ANSWERS_M) } else { (0.0, 0.0) };
-        Neighbourhood { across_deg: asking.0.max(2.5 * model.radar.beam_width_deg), along_m: asking.1.max(cells_m) }
+        Neighbourhood { across_deg: asking.0.max(across_deg), along_m: asking.1.max(along_m) }
     }
 
     fn observe(&self, looks: &[Look], findings: &mut Findings) {
@@ -494,7 +500,7 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
         })
         .collect();
     let places: Vec<(f64, f64)> = returns.iter().map(|one| (one.range_m, one.bearing_deg)).collect();
-    let middle = looks[echoing[group[0]].look].state.position;
+    let middle = beside(first.antenna, echoing[group[0]].range_m, echoing[group[0]].bearing_deg);
     let has_map = first.stand.has_map();
     let mean = if has_map { Default::default() } else { first.stand.level(first.antenna, middle) };
     let is_ground_there = AtomicBool::new(false);

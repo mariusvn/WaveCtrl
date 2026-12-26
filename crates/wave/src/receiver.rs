@@ -231,11 +231,16 @@ impl Receiver {
         self.cell_m
     }
 
-    /// Whether two aircraft must be in the same look: closer than that, one changes what the radar makes of the other.
+    /// How far from an aircraft another one still changes what the radar makes of it: along the ray in metres, and across it in degrees.
+    pub fn reach(&self) -> (f64, f64) {
+        ((kernel::MARGIN + 3) as f64 * self.cell_m, 2.5 * self.beam_width_deg)
+    }
+
+    /// Whether two aircraft must be in the same look: closer than `reach`.
     pub fn are_together(&self, one: (f64, f64), other: (f64, f64)) -> bool {
         let ((one_m, one_deg), (other_m, other_deg)) = (one, other);
         let apart_deg = (one_deg - other_deg + 180.0).rem_euclid(360.0) - 180.0;
-        (one_m - other_m).abs() < (kernel::MARGIN + 3) as f64 * self.cell_m && apart_deg.abs() < 2.5 * self.beam_width_deg
+        (one_m - other_m).abs() < self.reach().0 && apart_deg.abs() < self.reach().1
     }
 
     /// The pulses and the cells to play for aircraft at these places (range in metres, bearing in degrees), the first being met during that

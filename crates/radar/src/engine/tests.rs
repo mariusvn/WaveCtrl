@@ -214,6 +214,15 @@ fn a_slow_helicopter_near_the_ground_is_seen_or_there_is_a_reason() {
 }
 
 #[test]
+fn aircraft_that_the_receiver_mixes_are_given_together() {
+    for model in ["Approach", "55G6 EWR", "Stennis", "E-2C"].map(|kind| crate::model::radar_model(kind).unwrap()) {
+        let Neighbourhood { across_deg, along_m } = OurModel.neighbourhood(model);
+        let is_mixed = |range_m: f64, bearing_deg: f64| machine(model.radar).receiver.are_together((90_000.0, 10.0), (90_000.0 + range_m, 10.0 + bearing_deg));
+        assert!(is_mixed(1.0, 0.0) && !is_mixed(along_m, 0.0) && !is_mixed(0.0, across_deg), "{}", model.shown_as());
+    }
+}
+
+#[test]
 fn two_aircraft_side_by_side_are_one_echo_and_apart_two() {
     let echoes = |apart_nm: f64| {
         let pair = [Flight::default(), Flight { range_nm: 20.0 + apart_nm, ..Flight::default() }];
@@ -338,4 +347,25 @@ fn the_ground_alone_makes_no_plot_around_an_aircraft_that_sends_nothing_back() {
         }
         assert_eq!(found, 0, "{radar}");
     }
+}
+
+#[test]
+fn the_ground_beside_an_aircraft_is_as_far_along_the_ray_as_it_is() {
+    let mut stage = over_the_hills("Approach");
+    let world = Arc::make_mut(&mut stage.world);
+    // 7 km up, where the hills nearby stand under it and not beside it
+    world.recording.objects.iter_mut().flat_map(|object| &mut object.samples).for_each(|sample| sample.altitude_m = 7000.0);
+    let machine = machine(stage.sites[0].model.radar);
+    let antenna = stage.antenna_at(&stage.sites[0], NOON_S).unwrap();
+    let mut elsewhere = 0;
+    for flyer in &stage.flyers {
+        let state = stage.world.recording.objects[flyer.object].state_at(NOON_S).unwrap();
+        let look = stage.look(0, antenna, flyer, &state, NOON_S);
+        let met = Met::new(&look, machine, walk_in(&mut None, &look));
+        let level = |range_m: f64| look.stand.ground().unwrap().level(met.bearing_deg, range_m);
+        let expected = if met.volume.is_ok() { level(met.slant_m) } else { Default::default() };
+        // the bearing is worked out twice: at the edge of a patch of ground, it may fall in the next one
+        elsewhere += usize::from((met.ground.land, met.ground.sea) != (expected.land, expected.sea));
+    }
+    assert!(elsewhere <= 2, "{elsewhere} of {}", stage.flyers.len());
 }
