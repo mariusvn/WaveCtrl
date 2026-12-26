@@ -233,11 +233,15 @@ impl Stage {
     }
 }
 
-/// Each radar of a station, with its name: that of the station, and its kind too when there are several.
+/// Each radar of a station, with its own mast and its name: that of the station, and its kind too when there are several.
 fn radars_of(station: &Station) -> Vec<(&'static RadarModel, Station)> {
     let models: Vec<&RadarModel> = radar_models(&station.kind).collect();
     let named = |model: &RadarModel| if models.len() > 1 { format!("{} {}", station.name, model.shown_as()) } else { station.name.clone() };
-    models.iter().map(|&model| (model, Station { name: named(model), ..station.clone() })).collect()
+    let on_its_mast = |model: &RadarModel| match station.mount {
+        Mount::Object { id, .. } => Mount::Object { id, mast_m: model.mast_m },
+        fixed => fixed,
+    };
+    models.iter().map(|&model| (model, Station { name: named(model), mount: on_its_mast(model), ..station.clone() })).collect()
 }
 
 fn entropy_of(object: &Object) -> u64 {
@@ -264,4 +268,30 @@ fn changed_s(recording: &Recording, piece: &Object) -> f64 {
 
 fn is_flyer(object: &Object) -> bool {
     object.is_aircraft() && !object.has_tag("Parachutist")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use world::{Sample, Terrain};
+
+    fn alone(kind: &str, tags: &[&str], samples: Vec<Sample>) -> Stage {
+        let object = Object { id: ObjectId(1), kind: kind.into(), tags: tags.iter().map(|tag| tag.to_string()).collect(), side: Some(Side::Blue), samples, ..Object::default() };
+        let recording = Recording { duration_s: 200.0, objects: vec![object], ..Recording::default() };
+        let stations = crate::sites::stations(&recording, &[], Side::Blue);
+        let terrain = Terrain::parse(include_bytes!("../../../samples/senaki.terrain")).unwrap();
+        Stage::new(Arc::new(World { recording, terrain, stations, airports: Vec::new() }), Side::Blue)
+    }
+
+    #[test]
+    fn each_radar_of_a_ship_has_its_own_mast_for_its_wave_as_for_its_ground() {
+        for kind in ["TICONDEROG", "Stennis", "MOSCOW", "PIOTR"] {
+            let stage = alone(kind, &["Sea"], vec![Sample::new(0.0, [-60_000.0, 0.0], 0.0, 0.0)]);
+            assert!(stage.sites.len() > 1, "{kind}");
+            for site in &stage.sites {
+                let heights_m = [stage.antenna_at(site, 100.0), site.stand_at(100.0).antenna].map(|antenna| antenna.unwrap().altitude_m);
+                assert_eq!(heights_m, [site.model.mast_m; 2], "{kind}, {}", site.station.name);
+            }
+        }
+    }
 }
