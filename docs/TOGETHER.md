@@ -41,11 +41,13 @@ until seen, a neighbour's keeps grey with the code of who has it.
 | Not answered | Louder after 60 s, never accepted alone. A neighbour may be set to *accept without asking* |
 | **Point out** | "Look at this one, it stays mine": *Seen*, *Unable*, or *Give it to me* |
 | **Ask** | Level, point, heading or speed on a neighbour's flight: accept, counter, refuse (exists on one side only today; now a real person answers) |
-| Take from somebody present | One asks. Only the host may take without |
+| Take from somebody present | One asks, they give or refuse. Only the host may take without, and everybody reads it |
+| Give an order to a neighbour's flight | Refused with "HAWG41 is with iris": *Ask*, or *Do it anyway*, which both of them then see |
+| Several flights | Selected together, then taken, transferred or released in one gesture. Departures of one's own field may become one's own by themselves |
 | Identity, name, count, type, note | Anybody of the side; everybody sees it, with its author |
 
 **Two at once**: the host decides who was first; the other reads "iris was first" and their screen is right again. **Undo** takes back one's own last gesture only,
-and not once somebody else has built on it.
+and not once somebody else has built on it. The panel *Controllers* lists the last changes made by others, by name.
 
 **Relief.** *Relieve* shows the position as its holder sees it, with a briefing written by the program: flights held, offers and asks open, runways, active areas,
 notes. When both agree, everything passes at once. Leaving with flights in hand asks to whom they go.
@@ -53,7 +55,7 @@ notes. When both agree, everything passes at once. Leaving with flights in hand 
 ## 3. Communications
 | Means | How |
 |---|---|
-| **Direct line** | Hold a controller's row, or its key: they hear at once, as on a hotline. *Call* rings and opens a line both ways, with one or several. *All* speaks to the side |
+| **Direct line** | Hold a controller's row, or its key: they hear at once, after a short tone. *Call* rings and opens a line both ways, with one or several. *All* speaks to the side |
 | | It calls the **position**: whoever holds or covers it answers. A second push-to-talk key, own volume, and pilots in one ear, controllers in the other if wanted |
 | | Priority for *urgent*; a pilot who speaks lowers the line, never the reverse |
 | **Text** | The side, one position, or **about a flight**: a click on the message selects it. Ready-made sentences, one line to answer, never a window in front of the traffic |
@@ -142,24 +144,28 @@ a call; text and ready-made sentences; shared board and areas; relief and its br
 ## 8. What the research gives
 | From | Taken | Left |
 |---|---|---|
-| **Aurora** (IVAO) | list of controllers with call, text and transfer on the row; negotiation in one place with its states; accept without asking | choosing the next controller by hand each time; no relief found |
-| **CRC, vStrips** (VATSIM USA) | covering free positions; pointing out, and turning it into a transfer; passing on; instructor marked everywhere | typed commands as the only way; a strip pushed to nobody is deleted |
-| **EuroScope** | states by viewer; order of precedence; counter-offer; shift change as an observer first; flights given back after a drop | a sector taken without telling its holder |
-| **vatSys, vacs** | hotline and ringing; calling the position, not the person | voice in a program apart |
-| **OLDI, FAA** | transferred is not yet on frequency; the relief briefing | |
+| **DKS ATC** (DCS, in the browser): the closest to this plan | names who was first; an order on another's flight is refused, with a way to force it; asking for a release; a pointed out flight one can ask for; several flights at once; undo that spares the others' work | an invitation shares the words but not the picture, each brings their own feed; no voice between controllers nor relief in its manual; an offer lapses after 2 min |
+| **Aurora** (IVAO) | call, text and transfer on the row of a controller; negotiation in one place, with accept, counter and deny; free text that follows the flight; radio key that mutes the call; accept without asking | the next controller is chosen by hand; no relief in its two manuals |
+| **CRC, vStrips** (VATSIM USA) | covering free positions; pointing out, and turning it into a transfer; passing on; changing position without reconnecting; instructor marked everywhere | typed commands as the main way; a strip pushed to nobody is deleted |
+| **EuroScope** | states by viewer; order of precedence; counter-offer; relief that shows the position as its holder sees it; flights given back after a drop | to relieve, the other must leave first, and open asks are refused or not seen; **its voice between controllers is gone** since VATSIM changed its voice system |
+| **vatSys** | hotline that opens at once, and ringing | |
+| **FAA** | the relief: look first, briefing, "I have it", then the former holder stays a moment; transferred is not yet on frequency | |
+| **LotAtc** | key of the server remembered at the first visit; reconnection by itself, with the time left; private and shared drawings; places limited by side | needs its module in DCS; its list of controllers and its text, but no transfer found |
 | **TRACS** | one relay, a password for each side, a frequency for each position | (GPL: facts only, no code) |
-| **LotAtc** | shared and private drawings; places limited by side | needs its module in DCS; no transfer found |
 | **DCS players** | "no way to know if there is a human controller": M7. Spying from the controller's seat: section 4 | |
 
+What none of them has all at once, and WaveCtrl would: one picture filtered by the radars, voice between controllers, relief without a gap, and nothing to install in DCS.
+
 ### Not verified
-- **The IVAO, VATSIM, FAA and LotAtc pages could not be opened from this machine**, whose network refuses them: they were read through search extracts. "Not found" does not mean absent.
-- **Whether the DCS host needs Tacview Advanced**, a paid licence, for its real-time telemetry. Tacview's comparison table lists it for Advanced and Enterprise only.
-  It worked with exporter 1.9.6 on the owner's computer: which edition was it?
+- Read at the source: both Aurora manuals, EuroScope 3.2.14, CRC, STARS, vStrips, vatSys, FAA, DKS ATC, LotAtc. **Through search extracts only**: the DCS forum, which refuses
+  programs, OLDI, and vacs. None of these programs was run. "Not found" does not mean absent.
+- **Whether the DCS host needs a paid Tacview** for its real-time telemetry. Tacview's comparison table gives it to Advanced and Enterprise only, without saying whether
+  that is to send or to receive. It worked with exporter 1.9.6 on the owner's computer: which edition was it?
 - Several people through a real router, a real microphone, Windows and macOS: only the owner and their group can try them.
 
 Main sources: [Aurora](https://wiki.ivao.aero/en/home/devops/manuals/aurora_manual) and its [advanced functions](https://wiki.ivao.aero/en/home/devops/manuals/advanced_aurora_functions),
 [CRC](https://docs.virtualnas.net/crc/overview/), [STARS](https://docs.virtualnas.net/crc/stars/), [vStrips](https://docs.virtualnas.net/vstrips/),
-[EuroScope](https://www.euroscope.hu/documents/EuroScopeUsersManual.3.2.14.0.pdf), [vatSys](https://virtualairtrafficsystem.com/docs/vscs/),
+[EuroScope](https://www.euroscope.hu/documents/EuroScopeUsersManual.3.2.14.0.pdf), [vatSys](https://virtualairtrafficsystem.com/docs/vscs/), [DKS ATC](https://www.digitalkneeboardsimulator.com/manual/atc-positions),
 [FAA relief](https://www.faa.gov/air_traffic/publications/atpubs/atc_html/appendix_a.html), [OLDI](https://www.icao.int/MID/Documents/2023/AIDC-OLDI/ICAO%20MID%20workshop%20-OLDI%20message%20set.pdf),
-[TRACS](https://github.com/denimchickensoft/TRACS), [LotAtc](https://www.lotatc.com/documentation/client/drawing.html), [SRS](https://github.com/ciribob/DCS-SimpleRadioStandalone/blob/master/PROTOCOL.md),
+[TRACS](https://github.com/denimchickensoft/TRACS), [LotAtc](https://www.lotatc.com/documentation/manual/lotatc_client/topics/connect/), [SRS](https://github.com/ciribob/DCS-SimpleRadioStandalone/blob/master/PROTOCOL.md),
 [Tacview editions](https://www.tacview.net/features/comparison/en/), [players](https://forum.dcs.world/topic/213356-live-atc-dcs-servers/).
