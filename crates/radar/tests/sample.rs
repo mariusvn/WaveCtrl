@@ -252,7 +252,7 @@ fn what_draws_does_not_depend_on_what_knows() {
         let text = std::fs::read_to_string(&manifest).unwrap();
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or_default();
-            for secret in ["world", "feed", "radar"] {
+            for secret in ["world", "feed", "radar", "wave"] {
                 let is_named = line.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')).any(|word| word == secret);
                 assert!(!is_named, "{} names {secret}: {line}", manifest.display());
             }

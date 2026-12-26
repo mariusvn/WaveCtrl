@@ -5137,6 +5137,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wave"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "wavectrl"
 version = "0.1.0"
 dependencies = [

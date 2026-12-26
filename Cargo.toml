@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/feed", "crates/picture", "crates/radar", "crates/scope", "crates/plugin", "crates/srs", "crates/wavectrl-plugin", "crates/world"]
+members = ["crates/app", "crates/feed", "crates/picture", "crates/radar", "crates/scope", "crates/plugin", "crates/srs", "crates/wave", "crates/wavectrl-plugin", "crates/world"]
 # each builds alone, for WebAssembly
 exclude = ["plugins", "crates/plugin/tests/intruder", "crates/plugin/tests/unruly"]
 
@@ -14,6 +14,10 @@ ui = { git = "https://github.com/mariusvn/Casing", rev = "6f4d55477a0a71ba47db85
 opt-level = 1
 
 [profile.dev.package."*"]
+opt-level = 3
+
+# the signals would take minutes in the tests
+[profile.dev.package.wave]
 opt-level = 3
 
 [profile.release]

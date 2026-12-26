@@ -19,5 +19,8 @@ Tick a block here when its "done when" holds. The order is the priority: a finis
 | ✓ **B3** | Coverage (`coverage.png`) | coverage at an altitude, line of sight to a point |
 | ✓ **B4** | Precision approach (`approach.png`) | HAWG41's approach of the sample can be talked down |
 
+## The radar engine
+Blocks R0 to R13 of [docs/RADAR_ENGINE.md](docs/RADAR_ENGINE.md), decided on 2026-12-26: waves, echoes and signals in place of the rules of PLAN 4.
+
 ## Later, with the owner: DCS and SRS
 ✓ Tacview live from a real DCS, ✓ SRS (speaking to a real pilot is still to be tried). Exporter inside DCS, detection asked of DCS, comparison of our picture with DCS's, several controllers.
