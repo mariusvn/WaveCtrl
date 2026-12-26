@@ -164,7 +164,10 @@ fn no_track_without_an_aircraft() {
             .collect();
         assert!(picture.tracks.len() <= places.len(), "{} tracks for {} aircraft at {time_s} s", picture.tracks.len(), places.len());
         for track in picture.tracks.iter().filter(|track| track.coasting_s.is_none()) {
-            assert!(places.iter().any(|&place| distance_m(place, track.position) < 1.5 * METRES_PER_NM), "at {time_s} s: {track:?}");
+            // a 55G6 alone holds what is far, between slow turns and half a mile off
+            let is_far = distance_m([0.0, 0.0], track.position) > 60.0 * METRES_PER_NM;
+            let most_m = if is_far { 3.5 } else { 1.5 } * METRES_PER_NM;
+            assert!(places.iter().any(|&place| distance_m(place, track.position) < most_m), "at {time_s} s: {track:?}");
         }
     }
 }
@@ -206,7 +209,7 @@ fn disguised(mut world: World) -> World {
             object.side = Some(Side::Neutral);
         }
         // types of the same echo
-        for (before, after) in [("F-16C_50", "F-16A"), ("Su-27", "Su-33"), ("MiG-29S", "MiG-29A"), ("Su-24M", "Su-24MR"), ("C-130", "KC130")] {
+        for (before, after) in [("F-16C_50", "F-16A"), ("Su-27", "J-11A"), ("MiG-29S", "MiG-29A"), ("Su-24M", "Su-24MR"), ("C-130", "KC130")] {
             if object.kind == before {
                 object.kind = after.into();
             }

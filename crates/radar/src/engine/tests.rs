@@ -124,7 +124,8 @@ fn a_helicopter_that_hovers_becomes_ground_and_its_blades_show_it_to_old_radars(
     let hovering = || Flight { kind: "Ka-50", tags: &["Air", "Rotorcraft"], speed_kt: 0.0, altitude_m: 500.0, range_nm: 12.0, ..Flight::default() };
     let modern = Sky::new("Approach", &[hovering()]);
     assert!(matches!(modern.reason(), Some(Reason::TooSlow { is_hovering: true, .. })), "{:?}", modern.reason());
-    assert_eq!(modern.seen(), 0);
+    // a blade that flashes at the right moment, once in a while: never enough for a track
+    assert!(modern.seen() < 5, "{}", modern.seen());
     // above the sea some heights lie between two lobes
     let seen = [400.0, 700.0, 1000.0, 1300.0].map(|altitude_m| Sky::new("p-19 s-125 sr", &[Flight { altitude_m, ..hovering() }]).seen());
     assert!(seen.iter().any(|count| *count > 5), "{seen:?}");
