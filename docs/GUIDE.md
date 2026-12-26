@@ -83,7 +83,16 @@ An echo stays an echo. A radar gives a position; it does not say "Su-27, hostile
 | Valid mode 4 answer | a friend, nothing more. No answer proves nothing |
 | You | what you declare: hostile, neutral, a name, a number of aircraft |
 
-**Why an aircraft disappears.** It flew behind a mountain or below the horizon; it is too far, or right above the radar; its echo is too small, seen from the nose for example; it hovers, or flies across the beam, and the radar takes it for the ground; or the radar was destroyed. A transponder is heard even from an aircraft that hovers, but not through a mountain. Two aircraft in close formation may be a single echo.
+**Why an aircraft disappears.** The program works out what each radar receives, at each turn of its antenna: the wave goes out, bends over the ridges, bounces off the aircraft and comes back among the echoes of the ground. So an aircraft is rarely seen or hidden for good:
+- behind a ridge or below the horizon it fades first, and may come back for a turn or two;
+- seen from the nose it is small, from the side it flashes;
+- when it hovers, or flies across the beam of an AWACS, the radar takes it for the ground. An old radar may still see the blades of a helicopter;
+- too far, right above the radar, or in the echoes of a mountain, it is lost;
+- in close formation two aircraft may be a single echo.
+
+A transponder is heard even from an aircraft that hovers, but not through a mountain, and it may fall silent for a turn or two while the aircraft banks hard: its antenna is under the belly. A radar can also be destroyed.
+
+**A new echo waits.** An aircraft without a transponder appears at its second or third echo, a little after the first one: before that, it could be a rock.
 
 When no radar sees it any more, its symbol becomes a dashed cross and moves on by guess. The label writes `CST` and the seconds. After one minute it is removed.
 
@@ -220,15 +229,30 @@ Approach then shows the pattern from above and the altitude to hold. When somebo
 
 **Coverage** (F3) draws how far each radar sees at the altitude of the slider. Tick the radars you want. Click a place on the map: the program says from which altitude it is seen, by which radar, and draws the mountain that hides the rest. It is the way to know where somebody could come in unseen.
 
+**Chance to be seen** replaces the edges by shades, for one radar and one size of aircraft, from a drone to an airliner: how often it is found in one turn of the antenna.
+
+**Raw video** (V, or the **Radar** menu) puts under the traffic what the antenna hears before any computer has chosen: mountains, sea, noise, and the aircraft among them. **Filtered** is the same after the radar has removed what does not move.
+
 ## Debrief
 
 ![Two helicopters that no radar saw](progress/debrief.png)
 
 **Debrief** (F5) shows the truth: the aircraft that no radar saw, in purple, with the reason for each radar. Do not open it while you play, if you want to be surprised.
 
+For the chosen aircraft, **Why** says what each radar lacked, in decibels (3 dB is a factor of two), and what happened in its last fifteen turns.
+
 **Show** chooses between what you saw, what no radar saw, and both. **What you did** lists every order: click one to go back to it. The timeline at the bottom shows conflicts, radio, orders and lost radars.
 
 **File > Save the Exercise As…** writes the flight plans and all your orders in a file. Beside a copy of the recording, under the same name, it can be given to somebody else.
+
+## Inside a radar
+**Inspector** (I, or the **Radar** menu) opens one radar and shows how it works, on the mission you are looking at. Esc goes back.
+- **The wave along the beam**: a cut of the air, from the antenna to the end of its range. Bright is strong. The stripes come from the ground, which acts as a mirror; behind a ridge the wave bends down a little, then it is dark.
+- **What comes back**: one turn of the antenna, raw or filtered.
+- **Signal and threshold**: what the radar hears in one direction. What rises above the threshold is a detection.
+- On the right, the radar, and the account of one echo: what was sent, what was lost on the way, what is left above the noise.
+
+Drag the bearing in the round picture to look elsewhere. While a mission is live, only what your radars saw is there; the rest waits for Debrief.
 
 ## Making it yours
 
@@ -276,6 +300,7 @@ On a Mac, Ctrl is the Command key. Ctrl+F finds a flight, a point, a radar or an
 | Ctrl+F or Ctrl+Shift+P | search |
 | F6, F7, F8 | assume, transfer, acknowledge |
 | Ctrl+Z, Ctrl+Y | take the last order back, give it again |
+| V, I | raw video, radar inspector |
 | S, M, P, H | select, range and bearing, minimum separation, separation circle |
 | `+` and `-`, Home | zoom, centre on your position |
 | End | the airport from close |
@@ -313,7 +338,7 @@ In the first folder: `app.ron` (preferences, saved views, window), `profiles.ron
 
 **The interface is in the wrong language.** It starts in that of your system, if it is English or French. **File > Preferences… > Language** changes it, the next time the program starts.
 
-**Are the radars those of DCS?** No. Ranges, echo sizes and slowest speeds are plausible values, not checked against DCS yet.
+**Are the radars those of DCS?** No. They are closer to the real ones: DCS decides with simple rules, WaveCtrl works out the wave. Ranges, powers and beams were published for many of these radars and are assumed for others; the echoes of the aircraft are computed from simple shapes. Nothing was compared with DCS yet. [RADAR_ENGINE.md](RADAR_ENGINE.md) explains the calculation, and [radar/](radar) says where each number comes from.
 
 **Something is wrong.** **Report a problem** on the welcome card (**Help > Welcome Card**). Add the recording if you can.
 
