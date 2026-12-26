@@ -128,17 +128,16 @@ impl Map {
         scratch.extend_from_slice(&self.score);
         for row in 0..self.rows {
             let start = row * self.cells;
-            for cell in start..start + self.cells {
-                self.score[cell] = self.alone[cell];
-            }
+            let scores = &mut self.score[start..start + self.cells];
+            scores.copy_from_slice(&self.alone[start..start + self.cells]);
+            let own = &scratch[start..start + self.cells];
             for other in row.saturating_sub(2)..(row + 3).min(self.rows) {
                 if other == row {
                     continue;
                 }
-                for cell in 0..self.cells {
-                    let (one, two) = (scratch[start + cell], scratch[other * self.cells + cell]);
+                let others = &scratch[other * self.cells..(other + 1) * self.cells];
+                for ((score, &one), &two) in scores.iter_mut().zip(own).zip(others) {
                     let weakest = if one < two { one } else { two };
-                    let score = &mut self.score[start + cell];
                     *score = if weakest > *score { weakest } else { *score };
                 }
             }

@@ -35,6 +35,8 @@ const SEA_SPREAD_MPS: f64 = 1.0;
 const PATCH_BEAMS: f64 = 1.0;
 const PATCH_CELLS: i64 = 2;
 const NARROW: usize = 32;
+/// Two aircraft side by side.
+const MIDDLE: usize = 48;
 const WIDE: usize = 128;
 
 /// The echo of one aircraft, or of anything else that is a point.
@@ -111,6 +113,7 @@ pub struct Evidence {
 #[derive(Default)]
 pub struct Workspace {
     narrow: Tile<NARROW>,
+    middle: Tile<MIDDLE>,
     wide: Tile<WIDE>,
     map: Map,
     met_beams: Vec<f64>,
@@ -322,18 +325,24 @@ impl Receiver {
         Wanted { filters, wants_raw, leaves_still_out }: Wanted,
         workspace: &mut Workspace,
     ) {
-        let Workspace { narrow, wide, map, met_beams, .. } = workspace;
+        let Workspace { narrow, middle, wide, map, met_beams, .. } = workspace;
         met_beams.clear();
         met_beams.extend(returns.iter().map(|one| self.beams_near(patch.middle_beams, one.bearing_deg)));
         map.reset(patch.first_row, patch.rows, patch.first_cell, patch.cells, filters, wants_raw);
-        let job = Job { radar, first_row: patch.first_row, rows: patch.rows, returns, met_beams, ground, wants_raw, leaves_still_out };
+        let job = Job { radar, first_row: patch.first_row, rows: patch.rows, returns, met_beams, ground, wants_raw, leaves_still_out, must_see_ground: false };
         let margin = kernel::MARGIN as i64;
         if patch.cells <= NARROW - UNTESTED {
             kernel::play(self, &job, patch.first_cell - margin, narrow, map);
             return;
         }
         for first in (0..patch.cells).step_by(WIDE - UNTESTED) {
-            kernel::play(self, &job, patch.first_cell + first as i64 - margin, wide, map);
+            let first_cell = patch.first_cell + first as i64 - margin;
+            // the filters do not round alike with some ground and with none: a tile of another width must not see one for the other
+            let must_see_ground = ground.is_some() && matches!(self.processing, Processing::Filters(_));
+            let is_enough = patch.cells - first <= MIDDLE - UNTESTED;
+            if !(is_enough && kernel::play(self, &Job { must_see_ground, ..job }, first_cell, middle, map)) {
+                kernel::play(self, &job, first_cell, wide, map);
+            }
         }
     }
 
