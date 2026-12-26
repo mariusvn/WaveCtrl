@@ -241,7 +241,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let left = left_edge(menu.beside, menu.symbol, egui::Rangef::new(top, top + height), window);
     let mut chosen = None;
     let area = egui::Area::new(egui::Id::new("clearance-menu")).order(egui::Order::Foreground).fixed_pos(egui::pos2(left, top)).show(ctx, |ui| {
-        let frame = egui::Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(0x38, 0x3c, 0x43))).corner_radius(3).shadow(ctx.global_style().visuals.window_shadow);
+        let frame = egui::Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(0x38, 0x3c, 0x43))).corner_radius(3);
         frame.show(ui, |ui| {
             ui.set_width(WIDTH);
             ui.spacing_mut().item_spacing = Vec2::ZERO;

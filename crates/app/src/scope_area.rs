@@ -1,9 +1,11 @@
 //! The scope as a part of the window: what the mouse does on it, and the order its layers are drawn in.
 
 use crate::app::App;
+use crate::control::draw;
 use crate::work::{Tool, vectoring};
 use crate::session::Session;
 use egui::{Pos2, Rect, Sense, Ui};
+use i18n::tr;
 use picture::chart::Airfield;
 use picture::geometry::distance_m;
 use picture::surface::Pavement;
@@ -47,6 +49,7 @@ pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: imp
     }
     crate::shared::on_map::draw(app, &mut canvas);
     crate::shared::on_map::quiet_areas(app, &mut quiet_areas);
+    let bearings = scope::map::bearing_scale(&mut quiet_areas, &app.view, &app.chart, &app.map_shapes, &app.layers);
     under(app, &mut canvas);
     // taken out while it reads the rest of the app
     let mut traffic = std::mem::take(&mut app.traffic);
@@ -94,12 +97,26 @@ pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: imp
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(seconds.max(0.05) as f64));
         }
     }
+    let has_traffic = app.session.is_some();
+    scope::map::draw_bearings(&mut canvas, &app.theme, &app.layers, &bearings, |area| has_traffic && traffic.is_under_label(area));
     app.traffic = traffic;
     over(app, &mut canvas);
     crate::shared::on_map::draw_over(app, &mut canvas, response.hover_pos());
     let relief = app.session.as_ref().and_then(|session| session.relief.as_ref()).filter(|_| app.layers.relief);
     scope::render::paint(ui.painter(), &app.view, relief, &app.theme, canvas);
+    if app.session.is_none() && !app.is_opening() && !app.welcome.is_open() {
+        nothing_open(ui, rect);
+    }
     (response, click)
+}
+
+fn nothing_open(ui: &Ui, scope: Rect) {
+    let place = scope.center_bottom() - egui::vec2(0.0, 84.0);
+    ui.painter().rect(Rect::from_center_size(place + egui::vec2(0.0, 9.0), egui::vec2(332.0, 54.0)), 3.0, ui::theme::PANEL, egui::Stroke::new(1.0_f32, draw::OUTLINE), egui::StrokeKind::Inside);
+    let lines = [(tr!("No recording is open"), ui::theme::semibold(13.0), ui::theme::TEXT), (tr!("The File menu opens one, or connects to a server"), draw::body(), ui::theme::WEAK)];
+    for (i, (text, font, color)) in lines.into_iter().enumerate() {
+        draw::put(ui, place + egui::vec2(0.0, 18.0 * i as f32), egui::Align2::CENTER_CENTER, draw::cut(ui, text, font, color, scope.width() - 40.0));
+    }
 }
 
 /// Of the airport that one looks at, if DCS is here to tell and once it is read.

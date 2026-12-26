@@ -184,7 +184,7 @@ pub fn show_card(app: &mut App, ctx: &egui::Context) {
     let users: Vec<(picture::Subject, String)> = users(session, &area.name).map(|contact| (contact.subject(), contact.name())).collect();
     let mut selected = None;
     let shown = egui::Area::new(egui::Id::new("area-card")).order(egui::Order::Foreground).fixed_pos(place).constrain(true).show(ctx, |ui| {
-        let frame = egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0_f32, draw::OUTLINE)).corner_radius(3).shadow(ctx.global_style().visuals.window_shadow);
+        let frame = egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0_f32, draw::OUTLINE)).corner_radius(3);
         frame.show(ui, |ui| {
             ui.set_width(WIDTH);
             ui.spacing_mut().item_spacing = Vec2::ZERO;

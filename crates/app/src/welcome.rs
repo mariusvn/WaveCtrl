@@ -6,7 +6,7 @@ use crate::app::App;
 use crate::control::draw::{self, own_icon};
 use crate::session::Session;
 use crate::{practice, title_bar};
-use egui::{Align2, Color32, CornerRadius, Id, ImageSource, Order, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, Id, ImageSource, Order, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use i18n::tr;
 use picture::geometry::{self, METRES_PER_NM, MPS_PER_KNOT};
 use picture::{Chart, Contact, ControlState, Flat, FlightPlan, HISTORY_LENGTH, HISTORY_STEP_S, Source, Track, Work};
@@ -161,8 +161,6 @@ impl Card {
     }
 
     fn contents(&mut self, ui: &mut Ui, card: Rect, open_keys: &str) -> Option<Choice> {
-        let shadow = egui::epaint::Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(140) };
-        ui.painter().add(shadow.as_shape(card, CornerRadius::ZERO));
         ui.painter().rect_filled(card, 0.0, theme::PANEL);
         let inside = card.shrink(1.0);
         self.header(ui, Rect::from_min_size(inside.min, vec2(inside.width(), HEADER_HEIGHT)));
@@ -181,10 +179,13 @@ impl Card {
         let title = draw::cut(ui, "WaveCtrl", theme::semibold(26.0), draw::BRIGHT, 400.0);
         let description = draw::cut(ui, tr!("Air traffic control for DCS and other simulators"), draw::body(), DESCRIPTION, 400.0);
         let width = 10.0 + LOGO + 16.0 + title.size().x.max(description.size().x) + 18.0;
-        let name = Rect::from_min_size(header.min + vec2(28.0, 28.0), vec2(width.round(), LOGO + 20.0));
-        self.backdrop.draw(ui, Rect::from_min_max(header.min, header.max - vec2(0.0, 1.0)), name);
+        let name = Rect::from_min_size(pos2(header.left() + 14.0, header.center().y - LOGO / 2.0 - 10.0), vec2(width.round(), LOGO + 20.0));
+        // the scope begins where the name ends
+        let scope = Rect::from_min_max(pos2(name.right() + 6.0, header.top()), header.max - vec2(0.0, 1.0));
+        self.backdrop.draw(ui, scope);
+        ui.painter().vline(scope.left() - 0.5, scope.y_range(), Stroke::new(1.0_f32, theme::BORDER));
         ui.painter().hline(header.x_range(), header.bottom() - 0.5, Stroke::new(1.0_f32, theme::BORDER));
-        ui.painter().rect_filled(name, 0.0, BACKDROP);
+        ui.painter().rect_filled(Rect::from_min_max(header.min, scope.left_bottom() - vec2(1.0, 0.0)), 0.0, BACKDROP);
         egui::Image::new(title_bar::LOGO).paint_at(ui, Rect::from_min_size(name.min + Vec2::splat(10.0), Vec2::splat(LOGO)));
         let text_left = name.left() + 10.0 + LOGO + 16.0;
         draw::put(ui, pos2(text_left, name.top() + 28.0), Align2::LEFT_CENTER, title);
@@ -311,8 +312,8 @@ fn links(ui: &Ui, footer: Rect) {
 // ---------------- the scope behind the name ----------------
 
 const POINTS_PER_NM: f64 = 4.6;
-/// Of Senaki, from the corner of the header.
-const SENAKI: [f64; 2] = [520.0, 236.0];
+/// Of Senaki, from the corner of this scope.
+const SENAKI: [f64; 2] = [178.0, 212.0];
 /// The flights move as long as this, then stay: they would leave the picture.
 const FLOWN_S: f64 = 60.0;
 
@@ -411,8 +412,7 @@ impl Backdrop {
         }
     }
 
-    /// `name` hides what is under it: labels stay clear of it.
-    fn draw(&mut self, ui: &Ui, header: Rect, name: Rect) {
+    fn draw(&mut self, ui: &Ui, scope: Rect) {
         match self.relief_to_come.as_ref().map(Receiver::try_recv) {
             Some(Ok(relief)) => (self.relief, self.relief_to_come) = (relief, None),
             Some(Err(TryRecvError::Disconnected)) => self.relief_to_come = None,
@@ -430,9 +430,9 @@ impl Backdrop {
             ui.ctx().request_repaint_after(Duration::from_secs_f64(1.0 - shown_s.fract()));
         }
 
-        let half = header.size() / 2.0;
+        let half = scope.size() / 2.0;
         let centre = [(half.x as f64 - SENAKI[0]) / POINTS_PER_NM * METRES_PER_NM, (SENAKI[1] - half.y as f64) / POINTS_PER_NM * METRES_PER_NM];
-        let view = View { centre, metres_per_point: METRES_PER_NM / POINTS_PER_NM, up_deg: 0.0, rect: header };
+        let view = View { centre, metres_per_point: METRES_PER_NM / POINTS_PER_NM, up_deg: 0.0, rect: scope };
         let own_sector = self.chart.sectors.first().map_or("", |sector| sector.code.as_str());
         let mut canvas = Canvas::new();
         scope::map::draw(&mut canvas, &view, &self.theme, &self.chart, &self.shapes, &self.layers, &[own_sector]);
@@ -451,7 +451,7 @@ impl Backdrop {
             selected: None,
             hovered: None,
             speaking: None,
-            obstacles: &[name],
+            obstacles: &[],
             quiet_areas: &self.quiet_areas,
             variation_deg: self.chart.variation_deg,
             day_start_s: 0.0,

@@ -1,7 +1,7 @@
 //! Alerts: conflicts, occupied runways, emergency codes, codes used twice. Those of now and those that ended, as they were seen while it was played.
 
 use super::draw;
-use super::floating::{Pointed, shadow};
+use super::floating::Pointed;
 use crate::session::Session;
 use crate::widgets::Cell;
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -416,7 +416,6 @@ fn message_box(ctx: &egui::Context, scope: Rect, corner: Pos2, theme: &Theme, me
     let shown = area.show(ctx, |ui| {
         ui.set_clip_rect(scope);
         ui.allocate_rect(rect, Sense::hover());
-        ui.painter().add(shadow().as_shape(rect, 3));
         ui.painter().rect_filled(rect, 3.0, theme::PANEL);
         let strip = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 27.0));
         ui.painter().rect_filled(strip, egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, theme.conflict_label);

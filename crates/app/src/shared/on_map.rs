@@ -262,7 +262,7 @@ pub fn follow(app: &mut App, ctx: &egui::Context) {
         }
         let mut chosen = None;
         let shown = egui::Area::new(egui::Id::new("map-menu")).order(egui::Order::Foreground).fixed_pos(at + vec2(2.0, 2.0)).constrain(true).show(ctx, |ui| {
-            let frame = egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0_f32, draw::OUTLINE)).corner_radius(3).shadow(ctx.global_style().visuals.window_shadow);
+            let frame = egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0_f32, draw::OUTLINE)).corner_radius(3);
             frame.show(ui, |ui| {
                 ui.set_width(WIDTH);
                 draw::menu_title(ui, WIDTH, tr!("For everybody"));

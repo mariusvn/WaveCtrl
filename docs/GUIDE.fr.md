@@ -135,6 +135,12 @@ Quand plus aucun radar ne le voit, son symbole devient une croix en pointillés,
 
 **Les symboles.** Un disque répond avec son transpondeur. Une croix n'est qu'un écho. Une pointe de flèche orange a été déclarée hostile. Les petits points sont les positions passées. Le trait devant montre où l'avion sera dans une minute.
 
+**Les bords.** Les nombres autour de l'écran sont les relèvements magnétiques depuis le centre des cercles. Un vol aligné avec 060 est au 060 de ce point.
+
+**La barre d'état.** Sous la souris : latitude et longitude, relèvement et distance depuis votre aérodrome et depuis le bullseye. Ensuite ce que vous changez le plus : portée, vecteurs vitesse, traînées, niveaux. Cliquez pour choisir, ou tournez la molette sur les trois premiers.
+
+**Le filtre de niveaux** (L) allège un écran chargé. Les avions hors des niveaux choisis gardent leur symbole, plus pâle, sans étiquette, vecteur ni traînée : un radar les voit, donc ils ne disparaissent jamais. Vos vols, ceux qui sont annoncés ou que vous gardez en vue, les conflits, les hostiles, les suspects, les urgences et les échos sans altitude restent entiers ; celui sous la souris aussi. La barre d'état est en jaune tant que le filtre est actif, et il est éteint à chaque démarrage.
+
 ## Lire une étiquette
 
 ```
@@ -324,6 +330,7 @@ Sur un Mac, Ctrl est la touche Commande. Ctrl+F trouve un vol, un point, un rada
 | Ctrl+F ou Ctrl+Maj+P | rechercher |
 | F6, F7, F8 | prendre en charge, transférer, acquitter |
 | Ctrl+Z, Ctrl+Y | annuler le dernier ordre, le redonner |
+| V, L | vecteurs vitesse, filtre de niveaux |
 | S, M, P, H | sélectionner, distance et relèvement, séparation minimale, cercle de séparation |
 | `+` et `-`, Home (↖) | zoomer, centrer sur votre position |
 | Fin | l'aéroport de près |
