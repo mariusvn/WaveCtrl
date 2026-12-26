@@ -127,20 +127,22 @@ impl Judge<'_> {
             }
             Ask::Orders { subject, orders, anyway } => self.orders(&member, &mine, &subject, orders, anyway)?,
             Ask::Undo => {
-                let last = self.room.steps.iter().rposition(|step| step.by == id).ok_or(Refusal::NothingToUndo)?;
+                let last = self.room.steps.iter().rposition(|step| step.by == id && !step.is_automatic()).ok_or(Refusal::NothingToUndo)?;
                 let step = &self.room.steps[last];
                 let is_built_on = |command: &Command| step.commands.iter().any(|own| own.subject == command.subject && own.order.is_on_the_topic_of(&command.order));
-                if self.room.steps[last + 1..].iter().flat_map(|later| &later.commands).any(is_built_on) {
+                if self.room.steps[last + 1..].iter().filter(|later| !later.is_automatic()).flat_map(|later| &later.commands).any(is_built_on) {
                     return Err(Refusal::ChangedSince);
                 }
-                vec![Change::TakenBack(step.number)]
+                let taken_back = Change::TakenBack(step.number);
+                let areas = self.areas_without(step, &taken_back, &mine);
+                std::iter::once(taken_back).chain(areas.into_iter().map(Change::Area)).collect()
             }
             Ask::Say { to, about, text } => {
                 let text = cut(&text);
                 if text.is_empty() {
                     return Ok(Vec::new());
                 }
-                if let To::Position(code) = &to && self.room.answering(code).is_none() {
+                if let To::Position(code) = &to && self.room.holder(code).is_none() {
                     return Err(Refusal::NobodyAnswers(code.clone()));
                 }
                 let position = member.positions.first().cloned().unwrap_or_default();
@@ -191,7 +193,7 @@ impl Judge<'_> {
         let left: Vec<PositionCode> = member.positions.iter().filter(|code| !positions.contains(code)).cloned().collect();
         let then = match then {
             Then::KeepThem if positions.is_empty() => Then::LetThemGo,
-            Then::OfferThemTo(to) if self.room.answering(&to).is_none_or(|other| other.id == member.id) => Then::LetThemGo,
+            Then::OfferThemTo(to) if self.room.holder(&to).is_none_or(|other| other.id == member.id) => Then::LetThemGo,
             then => then,
         };
         let new_first = positions.first().cloned();
@@ -229,20 +231,26 @@ impl Judge<'_> {
     }
 
     fn orders(&self, member: &Member, mine: &[PositionCode], subject: &Subject, orders: Vec<Order>, anyway: bool) -> Result<Vec<Change>, Refusal> {
-        let own = mine.first().cloned().ok_or(Refusal::NoPosition)?;
+        let main = mine.first().cloned().ok_or(Refusal::NoPosition)?;
         let is_mine = |code: &str| mine.iter().any(|held| held == code);
         let (subject, work) = self.flight(subject);
         let handover = &work.handover;
         // that of somebody who is not there any more is free
-        let holder = handover.holder.as_deref().filter(|holder| self.room.answering(holder).is_some());
+        let holder = handover.holder.as_deref().filter(|holder| self.room.holder(holder).is_some());
         let of_neighbour = holder.filter(|holder| !is_mine(holder));
         let offered_as = handover.offer.as_ref().filter(|offer| is_mine(&offer.to)).map(|offer| offer.to.clone());
-        // a position of one's own that is only covered stays that of who will come: the flight goes to one that is held
-        let as_mine = |code: PositionCode| if member.positions.contains(&code) { code } else { own.clone() };
+        // who holds several positions speaks for the one that has the flight
+        let own = holder.filter(|holder| is_mine(holder)).map_or(main, str::to_string);
         let mut given: Vec<Order> = Vec::new();
         let mut is_held_by_us = holder.is_some_and(is_mine);
         for order in orders {
             let order = match order {
+                // from one of one's positions to another there is nobody to ask
+                Order::Transfer(to) | Order::Offer { to } if is_mine(&to) => Order::Hold { by: to },
+                order => order,
+            };
+            let order = match order {
+                Order::Hold { by } if is_held_by_us && is_mine(&by) => Order::Hold { by },
                 Order::Hold { .. } | Order::Assume => {
                     if let (Some(neighbour), None) = (of_neighbour, &offered_as)
                         && !(anyway && member.is_host)
@@ -250,7 +258,8 @@ impl Judge<'_> {
                         return Err(Refusal::HeldBy(neighbour.to_string()));
                     }
                     is_held_by_us = true;
-                    Order::Hold { by: offered_as.clone().map_or_else(|| own.clone(), as_mine) }
+                    let wanted = if let Order::Hold { by } = &order { Some(by.clone()).filter(|by| is_mine(by)) } else { None };
+                    Order::Hold { by: offered_as.clone().or(wanted).unwrap_or_else(|| own.clone()) }
                 }
                 Order::Release => Order::LetGo,
                 Order::Transfer(to) => Order::Offer { to },
@@ -264,7 +273,7 @@ impl Judge<'_> {
                     Order::RefuseOffer { by, word: cut(&word) }
                 }
                 Order::PointOut { to, .. } => {
-                    if self.room.answering(&to).is_none_or(|other| other.id == member.id) {
+                    if self.room.holder(&to).is_none_or(|other| other.id == member.id) {
                         return Err(Refusal::NobodyAnswers(to));
                     }
                     Order::PointOut { by: own.clone(), to }
@@ -274,7 +283,7 @@ impl Judge<'_> {
                     Order::AnswerPointOut(answer)
                 }
                 Order::RequestOf { to, order, .. } => {
-                    if self.room.answering(&to).is_none_or(|other| other.id == member.id) {
+                    if self.room.holder(&to).is_none_or(|other| other.id == member.id) {
                         return Err(Refusal::NobodyAnswers(to));
                     }
                     // only what a pilot is told, or an exit level: never an order about who has the flight
@@ -303,7 +312,7 @@ impl Judge<'_> {
                     Some(neighbour) if !(anyway && is_for_the_pilot(&order)) => return Err(Refusal::HeldBy(neighbour.to_string())),
                     // it was free: who gives it an order has it
                     None if is_for_the_pilot(&order) => {
-                        given.push(Order::Hold { by: offered_as.clone().map_or_else(|| own.clone(), as_mine) });
+                        given.push(Order::Hold { by: offered_as.clone().unwrap_or_else(|| own.clone()) });
                         is_held_by_us = true;
                     }
                     None if matches!(order, Order::ExitLevel(_)) => {}
@@ -312,7 +321,7 @@ impl Judge<'_> {
                 }
             }
             if let Order::Offer { to } = &order
-                && self.room.answering(to).is_none_or(|other| other.id == member.id)
+                && self.room.holder(to).is_none_or(|other| other.id == member.id)
             {
                 return Err(Refusal::NobodyAnswers(to.clone()));
             }
@@ -326,6 +335,24 @@ impl Judge<'_> {
         let mut changes = vec![self.step(member.id, given.into_iter().map(|order| (subject.clone(), order)).collect())];
         changes.extend(areas.into_iter().map(Change::Area));
         Ok(changes)
+    }
+
+    /// The areas of a check-in or a check-out that is taken back.
+    fn areas_without(&self, step: &Step, taken_back: &Change, mine: &[PositionCode]) -> Vec<Area> {
+        if !step.commands.iter().any(|command| matches!(command.order, Order::CheckIn(_) | Order::CheckOut)) {
+            return Vec::new();
+        }
+        let mut after = self.room.clone();
+        after.apply(taken_back.clone());
+        let after = flight::contacts(self.picture, &after.shared_plans(), &after.board().works_at(f64::INFINITY));
+        let before = self.contacts();
+        let is_used = |contacts: &[Contact], area: &Area| contacts.iter().any(|contact| contact.work.handover.is_cleared_on(&area.name));
+        let changed = |area: &Area| match (is_used(&before, area), is_used(&after, area), area.state) {
+            (true, false, AreaState::Hot) => Some(Area { state: AreaState::Cold, until_s: None, ..area.clone() }),
+            (false, true, AreaState::Cold) => Some(Area { state: AreaState::Hot, ..area.clone() }),
+            _ => None,
+        };
+        self.room.areas.iter().filter(|area| mine.contains(&area.holder)).filter_map(changed).collect()
     }
 
     /// The areas follow those who are cleared in them: hot from the first one, cold once the last one has checked out.
@@ -366,7 +393,7 @@ impl Judge<'_> {
             return if area.name.is_empty() || area.limits.len() < 3 { Err(Refusal::NotThereAnyMore) } else { Ok(area) };
         };
         let holder = known.holder.as_str();
-        let is_ours = mine.iter().any(|code| code == holder) || self.room.answering(holder).is_none();
+        let is_ours = mine.iter().any(|code| code == holder) || self.room.holder(holder).is_none();
         if is_ours {
             if area.holder != known.holder {
                 if self.room.position(&area.holder).is_none() {
@@ -382,18 +409,14 @@ impl Judge<'_> {
         if is_only_asked { Ok(Area { asked_by, ..known.clone() }) } else { Err(Refusal::HeldBy(holder.to_string())) }
     }
 
-    /// Somebody is gone for good: what they held goes to who answers for it now, who is asked, or is free.
+    /// Somebody is gone for good: what they held is free.
     pub fn leave(&mut self, id: MemberId) -> Vec<Change> {
         let Some(member) = self.room.member(id).cloned() else { return Vec::new() };
         let mut changes = self.make(vec![Change::MemberGone(id)]);
-        for code in &member.positions {
-            let next = self.room.answering(code).and_then(|other| other.positions.first().cloned());
-            let flights = self.flights_of(std::slice::from_ref(code));
-            let order = |subject| (subject, next.clone().map_or(Order::LetGo, |to| Order::Offer { to }));
-            if !flights.is_empty() {
-                let step = self.step(0, flights.into_iter().map(order).collect());
-                changes.extend(self.make(vec![step]));
-            }
+        let flights = self.flights_of(&member.positions);
+        if !flights.is_empty() {
+            let step = self.step(0, flights.into_iter().map(|subject| (subject, Order::LetGo)).collect());
+            changes.extend(self.make(vec![step]));
         }
         changes
     }
@@ -414,8 +437,8 @@ mod tests {
     use super::*;
     use picture::{ControlState, PositionKind, Track};
 
-    fn position(code: &str, covered_by: &[&str]) -> Position {
-        Position { code: code.into(), name: format!("The {code}"), covered_by: covered_by.iter().map(|code| code.to_string()).collect(), ..Position::default() }
+    fn position(code: &str) -> Position {
+        Position { code: code.into(), name: format!("The {code}"), ..Position::default() }
     }
 
     fn member(id: MemberId, positions: &[&str]) -> Member {
@@ -436,9 +459,9 @@ mod tests {
                 Area { name: "R-64D".into(), holder: "CR".into(), owner: "CR".into(), limits: vec![[0.0, 0.0], [9.0, 0.0], [9.0, 9.0]], ..Area::default() },
                 Area { name: "R-61A".into(), holder: "BJ".into(), owner: "BJ".into(), limits: vec![[0.0, 0.0], [9.0, 0.0], [9.0, 9.0]], ..Area::default() },
             ];
-            let range = Position { kind: PositionKind::Range, ..position("BJ", &["KE"]) };
+            let range = Position { kind: PositionKind::Range, ..position("BJ") };
             let room = Room {
-                positions: vec![position("KE", &[]), range, position("CR", &["BJ"]), position("NA", &["KE"])],
+                positions: vec![position("KE"), range, position("CR"), position("NA")],
                 members: vec![Member { is_host: true, ..member(1, &["KE"]) }, member(2, &["BJ"]), member(3, &["CR"]), member(4, &[])],
                 areas,
                 next_number: 1,
@@ -530,16 +553,26 @@ mod tests {
     }
 
     #[test]
-    fn a_free_position_is_covered_and_its_flights_go_to_one_that_is_held() {
+    fn who_holds_several_positions_moves_flights_between_them() {
         let mut table = Table::new();
-        assert_eq!(table.room.positions_of(1), ["KE", "NA"]);
         table.orders(2, 7, vec![Order::Assume]).unwrap();
+        // nobody holds it: it is closed, and nobody answers for it
+        assert_eq!(table.orders(2, 7, vec![Order::Transfer("NA".into())]), Err(Refusal::NobodyAnswers("NA".into())));
+        table.ask(1, Ask::Work { positions: vec!["KE".into(), "NA".into()], then: Then::KeepThem }).unwrap();
         table.orders(2, 7, vec![Order::Transfer("NA".into())]).unwrap();
         assert_eq!(table.states(7), [Announced, Assumed, NotConcerned]);
+        // it is taken by the one it was offered to, and then goes to the other one at once
         table.orders(1, 7, vec![Order::Assume]).unwrap();
-        assert_eq!(table.work(1, 7).handover.holder.as_deref(), Some("KE"));
-        // nobody is given what is already theirs
-        assert_eq!(table.orders(1, 7, vec![Order::Transfer("NA".into())]), Err(Refusal::NobodyAnswers("NA".into())));
+        assert_eq!(table.work(1, 7).handover.holder.as_deref(), Some("NA"));
+        table.orders(1, 7, vec![Order::Offer { to: "KE".into() }]).unwrap();
+        assert_eq!((table.work(1, 7).handover.holder.as_deref(), table.states(7)[0]), (Some("KE"), Assumed));
+        // a free one goes where it was heard, that of a neighbour does not
+        table.orders(1, 8, vec![Order::Hold { by: "NA".into() }]).unwrap();
+        assert_eq!(table.work(1, 8).handover.holder.as_deref(), Some("NA"));
+        assert_eq!(table.orders(2, 8, vec![Order::Offer { to: "BJ".into() }]), Err(Refusal::HeldBy("NA".into())));
+        // an order leaves it where it is
+        table.orders(1, 8, vec![Order::Level(100)]).unwrap();
+        assert_eq!(table.work(1, 8).handover.holder.as_deref(), Some("NA"));
     }
 
     #[test]
@@ -559,14 +592,15 @@ mod tests {
     }
 
     #[test]
-    fn who_is_gone_leaves_their_flights_to_who_answers() {
+    fn who_is_gone_leaves_their_flights_free() {
         let mut table = Table::new();
         table.orders(2, 7, vec![Order::Assume]).unwrap();
         let changes = Judge { room: &mut table.room, picture: &table.picture }.leave(2);
         changes.into_iter().for_each(|change| table.guest.apply(change));
         assert_eq!(table.room, table.guest);
-        assert_eq!(table.work(1, 7).handover.offer.unwrap().to, "KE");
-        assert!(table.room.member(2).is_none() && table.room.positions_of(1).contains(&"BJ".to_string()));
+        assert!(table.work(1, 7).handover.holder.is_none() && table.room.member(2).is_none());
+        table.orders(1, 7, vec![Order::Assume]).unwrap();
+        assert_eq!(table.states(7)[0], Assumed);
     }
 
     #[test]
@@ -597,6 +631,13 @@ mod tests {
         assert_eq!(state(&table), AreaState::Hot);
         table.orders(2, 8, vec![Order::CheckOut]).unwrap();
         assert_eq!((state(&table), table.room.areas[1].until_s), (AreaState::Cold, None));
+        // taken back, both ways
+        table.ask(2, Ask::Undo).unwrap();
+        assert_eq!(state(&table), AreaState::Hot);
+        table.orders(2, 8, vec![Order::CheckOut]).unwrap();
+        table.orders(2, 7, vec![check_in(true)]).unwrap();
+        table.ask(2, Ask::Undo).unwrap();
+        assert_eq!(state(&table), AreaState::Cold);
     }
 
     #[test]
@@ -604,6 +645,8 @@ mod tests {
         let mut table = Table::new();
         table.orders(1, 7, vec![Order::Level(100)]).unwrap();
         table.orders(2, 8, vec![Order::Level(50)]).unwrap();
+        // the radio heard the pilot: that is no gesture
+        table.orders(1, 7, vec![Order::HeardOnFrequency]).unwrap();
         table.ask(1, Ask::Undo).unwrap();
         assert_eq!((table.states(7)[0], table.work(1, 8).cleared_level), (NotConcerned, Some(50)));
         table.orders(1, 7, vec![Order::Assume]).unwrap();

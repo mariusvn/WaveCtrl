@@ -128,7 +128,8 @@ impl Work {
             Some(_) if is_shown_to_me || handover.former_holder.as_deref().is_some_and(is_mine) => ControlState::Concerned,
             _ => ControlState::NotConcerned,
         };
-        self.transferred_to = holder.filter(|holder| !is_mine(holder)).map(str::to_string);
+        // who holds several positions reads which one has it
+        self.transferred_to = holder.filter(|holder| !is_mine(holder) || viewer.mine.len() > 1).map(str::to_string);
     }
 }
 

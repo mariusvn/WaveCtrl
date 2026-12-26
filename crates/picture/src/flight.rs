@@ -8,6 +8,17 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// The order inside a request. A request in a request in a request... has no meaning, and read from the network it would exhaust the stack.
+fn one_deep<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Box<Order>, D::Error> {
+    thread_local!(static IS_INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    if IS_INSIDE.replace(true) {
+        return Err(serde::de::Error::custom("a request in a request"));
+    }
+    let order = Box::<Order>::deserialize(deserializer);
+    IS_INSIDE.set(false);
+    order
+}
+
 /// Known before the flight, from the mission or typed by a controller; never from the simulator's truth.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -130,7 +141,12 @@ pub enum Order {
     /// The point out was read, or is not needed any more.
     ForgetPointOut,
     /// `Ask` is what a neighbour asks in a recording: an exit level, and nothing else.
-    RequestOf { by: PositionCode, to: PositionCode, order: Box<Order> },
+    RequestOf {
+        by: PositionCode,
+        to: PositionCode,
+        #[serde(deserialize_with = "one_deep")]
+        order: Box<Order>,
+    },
     AcceptRequest,
     RefuseRequest,
     CheckIn(CheckIn),

@@ -584,7 +584,7 @@ impl App {
             ToggleVectors => self.layers.vectors = !self.layers.vectors,
             ReplaceLabels => self.traffic.put_labels_back(),
             Assume => self.order(Order::Assume),
-            Transfer => match self.next_sector_of_selected().filter(|sector| shared::view(self).is_none_or(|shared| shared.room.answering(sector).is_some_and(|member| member.id != shared.you))) {
+            Transfer => match self.next_sector_of_selected().filter(|sector| shared::view(self).is_none_or(|shared| shared.room.holder(sector).is_some_and(|member| member.id != shared.you))) {
                 Some(sector) => self.order(Order::Transfer(sector)),
                 None => crate::work::ask_sector(self),
             },

@@ -91,8 +91,10 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                 if !is_you && draw::menu_row(ui, MENU, tr!("Write a Message"), "", false) {
                     asked = Some(Asked::Write(To::Position(position.code.clone())));
                 }
-                if has_radio && !position.frequency.is_empty() && draw::menu_row(ui, MENU, tr!("Listen to Their Frequency"), &position.frequency, false) {
-                    asked = Some(Asked::Tune(position.frequency.clone(), position.name.clone()));
+                for frequency in position.frequencies().filter(|_| has_radio && !is_you) {
+                    if draw::menu_row(ui, MENU, tr!("Listen to Their Frequency"), frequency, false) {
+                        asked = Some(Asked::Tune(frequency.to_string(), position.name.clone()));
+                    }
                 }
                 if is_host && !is_you && draw::menu_row(ui, MENU, tr!("Remove from the Session"), "", false) {
                     asked = Some(Asked::Remove(member.id));
@@ -101,14 +103,6 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                     app.shared.voice.asks_position.set(true);
                 }
             });
-        }
-        // what one answers for without holding it
-        let covered: Vec<&str> = shared.mine.iter().filter(|code| room.holder(code).is_none()).map(|code| room.position_name(code)).collect();
-        if !covered.is_empty() {
-            let (rect, response) = draw::row(ui, ROW, Sense::hover());
-            let text = tr!("You also answer for {positions}", positions = covered.join(", "));
-            draw::put(ui, pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, draw::cut(ui, &text, draw::body(), theme::WEAK, rect.width() - 16.0));
-            response.on_hover_text(text);
         }
         for member in room.members.iter().filter(|member| member.positions.is_empty()) {
             let (rect, _) = draw::row(ui, ROW, Sense::hover());

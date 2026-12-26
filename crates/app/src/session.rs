@@ -84,7 +84,7 @@ pub struct Shared {
     pub room: Arc<Room>,
     room_number: u64,
     pub you: MemberId,
-    /// What one answers for: the positions one holds, then those one covers.
+    /// The positions one holds, the main one first.
     pub mine: Vec<String>,
     /// Drawn with them: the positions take their limits from it.
     limits_of: Vec<Sector>,
@@ -679,7 +679,7 @@ impl Session {
     /// The last gesture of the user, which `undo` takes back.
     pub fn last_step(&self) -> Option<&[Command]> {
         if let Some(shared) = &self.shared {
-            return shared.room.steps.iter().rfind(|step| step.by == shared.you).map(|step| step.commands.as_slice());
+            return shared.room.steps.iter().rfind(|step| step.by == shared.you && !step.is_automatic()).map(|step| step.commands.as_slice());
         }
         self.steps.last().map(Vec::as_slice)
     }
@@ -691,7 +691,7 @@ impl Session {
 
     pub fn undo(&mut self) {
         if let Some(shared) = &self.shared {
-            if let Some(step) = shared.room.steps.iter().rfind(|step| step.by == shared.you) {
+            if let Some(step) = shared.room.steps.iter().rfind(|step| step.by == shared.you && !step.is_automatic()) {
                 self.undone.push(step.commands.clone());
             }
             return shared.guest.ask(Ask::Undo);

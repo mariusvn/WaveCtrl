@@ -17,13 +17,15 @@ const CUT_AFTER: Duration = Duration::from_secs(8);
 /// The mission of a side that nobody had asked for may have to be read.
 const FIRST_ANSWER_WITHIN: Duration = Duration::from_secs(60);
 const WAITS: [u64; 4] = [1, 2, 3, 5];
+/// The host says something every second: past this, what one sends would be lost with the link.
+const QUIET_AFTER: Duration = Duration::from_secs(3);
 /// What was asked while the link was cut, and is older, is not what one wants any more.
 const ASKED_FOR: Duration = Duration::from_secs(20);
 
 pub struct Introduction {
     pub addresses: Vec<SocketAddrV4>,
     pub key: [u8; 3],
-    /// The same as long as the window is open; that of `Host::token` for who holds the session.
+    /// The same from one evening to the next; that of `Host::token` for who holds the session.
     pub token: u64,
     pub name: String,
 }
@@ -101,6 +103,12 @@ impl Mouth {
     }
 }
 
+/// Another one each time the program runs.
+fn own_run() -> u64 {
+    static RUN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *RUN.get_or_init(crate::host::random)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -173,6 +181,11 @@ impl Guest {
 
     pub fn mouth(&self) -> Mouth {
         Mouth(self.events.clone())
+    }
+
+    /// Before the window closes: the guest that is still held elsewhere says goodbye now.
+    pub fn say_goodbye(&self) {
+        let _ = self.events.send(Event::Leave);
     }
 
     pub fn ask(&self, ask: Ask) {
@@ -254,9 +267,15 @@ impl Runner {
         }
     }
 
+    /// False when the link is cut.
+    fn send_waiting(&mut self, stream: &mut TcpStream) -> bool {
+        let recent = std::mem::take(&mut self.waiting).into_iter().filter(|(since, _)| since.elapsed() < ASKED_FOR);
+        recent.map(|(_, message)| stream.write_all(&frame(&message))).all(|sent| sent.is_ok())
+    }
+
     fn follow(&mut self, mut stream: TcpStream, events: &Receiver<Event>) -> Stop {
         let Introduction { key, token, name, .. } = &self.introduction;
-        let hello = ToHost::Hello { key: *key, token: *token, name: name.clone() };
+        let hello = ToHost::Hello { key: *key, token: *token, run: own_run(), name: name.clone() };
         let connection = self.attempt;
         let Ok(mut reader) = stream.try_clone() else { return Stop::Cut };
         if stream.write_all(&frame(&hello)).is_err() {
@@ -298,7 +317,7 @@ impl Runner {
             let message = match events.recv_timeout(next_ping.saturating_duration_since(Instant::now())) {
                 Ok(Event::Leave) | Err(RecvTimeoutError::Disconnected) => return Stop::Leave,
                 Ok(Event::Cut(of)) if of == connection => return Stop::Cut,
-                Ok(Event::Send(message)) if !is_in => {
+                Ok(Event::Send(message)) if !is_in || lock(&self.shared).heard_at.elapsed() > QUIET_AFTER => {
                     self.put_aside(message);
                     continue;
                 }
@@ -332,10 +351,8 @@ impl Runner {
                     shared.room_number += 1;
                     drop(shared);
                     is_in = true;
-                    for (since, message) in std::mem::take(&mut self.waiting) {
-                        if since.elapsed() < ASKED_FOR && stream.write_all(&frame(&message)).is_err() {
-                            return Stop::Cut;
-                        }
+                    if !self.send_waiting(stream) {
+                        return Stop::Cut;
                     }
                 }
                 ToGuest::Changes(changes) => {
@@ -348,6 +365,13 @@ impl Runner {
                     shared.snapshot = Some(Arc::from(snapshot));
                     shared.snapshot_number += 1;
                 }
+                ToGuest::Speaking { speaking, on_ground } => {
+                    if let Some(snapshot) = &mut shared.snapshot {
+                        let snapshot = Arc::make_mut(snapshot);
+                        (snapshot.speaking, snapshot.speaking_on_ground) = (speaking, on_ground);
+                        shared.snapshot_number += 1;
+                    }
+                }
                 ToGuest::Voice { from, is_for_all, number, audio } => {
                     drop(shared);
                     let _ = self.voices.send(Received { from, is_for_all, number, audio });
@@ -355,6 +379,11 @@ impl Runner {
                 }
                 ToGuest::Pong => {
                     shared.delay = asked_at.take().map(|asked_at: Instant| asked_at.elapsed()).or(shared.delay);
+                    drop(shared);
+                    // the host was only slow: what was put aside meanwhile is for it
+                    if is_in && !self.send_waiting(stream) {
+                        return Stop::Cut;
+                    }
                     continue;
                 }
             }

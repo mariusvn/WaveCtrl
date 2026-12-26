@@ -7,6 +7,7 @@ use crate::control::dcs_towers;
 use crate::player::{Aboard, Ending, Moment, OtherSide};
 use crate::session::Session;
 use picture::{AreaState, Chart, CheckIn, Procedures};
+use std::cell::Cell;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -46,6 +47,8 @@ struct Kitchen {
     procedures: Option<Procedures>,
     source: Option<Source>,
     is_over: Arc<AtomicBool>,
+    /// People of the other side came: in the next mission they wait for its picture.
+    has_other: Cell<bool>,
 }
 
 impl Hosting {
@@ -57,7 +60,7 @@ impl Hosting {
         };
         let is_over: Arc<AtomicBool> = Arc::default();
         let (sender, returned) = channel();
-        let kitchen = Kitchen { host: host.clone(), chart: published_chart, procedures, source, is_over: is_over.clone() };
+        let kitchen = Kitchen { host: host.clone(), chart: published_chart, procedures, source, is_over: is_over.clone(), has_other: Cell::new(false) };
         std::thread::spawn(move || {
             // the window may be closed already
             let _ = sender.send(kitchen.work(session));
@@ -85,9 +88,13 @@ impl Hosting {
     }
 
     /// Closes it for everybody; the mission goes on for this window alone.
-    pub fn close(self) -> Option<Session> {
+    pub fn close(mut self) -> Option<Session> {
         self.is_over.store(true, Ordering::Relaxed);
-        self.returned.recv_timeout(Duration::from_secs(5)).ok()
+        let session = self.returned.recv_timeout(Duration::from_secs(5)).ok();
+        if let Some(router) = self.router.take() {
+            router.close(Duration::from_secs(1));
+        }
+        session
     }
 }
 
@@ -165,13 +172,16 @@ impl Kitchen {
         let mut last_number = 0;
         let mut other_asked: Option<Receiver<Result<OtherSide, String>>> = None;
         let mut other_side: Option<OtherSide> = None;
+        let mut is_other_wanted = self.has_other.get();
         while self.is_wanted() {
             std::thread::sleep(LOOK_EVERY);
             let wanted = self.host.wanted();
             if let Some(pilots) = wanted.aboard {
                 session.player.tell_aboard(pilots.into_iter().map(Aboard::from).collect());
             }
-            if wanted.sides[other] && other_side.is_none() && other_asked.is_none() {
+            is_other_wanted |= wanted.sides[other];
+            if other_side.is_none() && other_asked.is_none() && std::mem::take(&mut is_other_wanted) {
+                self.has_other.set(true);
                 other_asked = Some(session.player.other_side(&self.chart));
             }
             if let Some(Ok(answer)) = other_asked.as_ref().map(Receiver::try_recv) {

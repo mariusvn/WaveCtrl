@@ -31,8 +31,10 @@ use ui::theme;
 struct Settings {
     /// As the others read it.
     name: String,
-    /// The position held last on each map, by the name of the map.
+    /// The positions held last on each map, by the name of the map.
     positions: Vec<(String, Vec<String>)>,
+    /// Says who one is after a cut, and after the program stopped badly. 0: not drawn yet.
+    token: u64,
 }
 
 /// An order that a neighbour's flight did not get.
@@ -63,8 +65,8 @@ pub struct State {
     dialog: Option<dialogs::Dialog>,
     hosting: Option<Hosting>,
     joining: Option<Joining>,
-    /// Drawn once for as long as the program runs: after a cut one finds one's place again.
-    token: Option<u64>,
+    /// The one that the window shows: what comes next in it.
+    joined: Option<Joining>,
     failure: Option<Problem>,
     /// Of the command line.
     first_positions: Option<Vec<String>>,
@@ -81,6 +83,12 @@ pub struct State {
     given_to: Vec<String>,
     /// The scope was placed for this position.
     placed_for: Option<String>,
+    /// The radio works on the frequencies of these positions.
+    tuned_for: Vec<String>,
+    /// Whether it does: the user may want their own choice.
+    pub leaves_radio: bool,
+    /// On which of one's positions a pilot was last heard.
+    heard_on: Vec<(Subject, String)>,
     /// Refusals and answers that were read, by their second.
     read: Vec<(Subject, u64)>,
 }
@@ -105,15 +113,28 @@ impl State {
 
     /// The window closes: a session that one hosts is over for everybody, and one says goodbye to that of another.
     pub fn stop(&mut self) {
+        const TOLD_WITHIN: Duration = Duration::from_millis(200);
         self.voice.stop();
         self.joining = None;
+        let joined = self.joined.take();
+        if let Some(joined) = &joined {
+            joined.guest.say_goodbye();
+        }
+        let is_known = joined.is_some() || self.hosting.is_some();
         if let Some(hosting) = self.hosting.take() {
             let _ = hosting.close();
+        }
+        // the program ends at once after this, and its threads with it
+        if is_known {
+            std::thread::sleep(TOLD_WITHIN);
         }
     }
 
     fn token(&mut self) -> u64 {
-        *self.token.get_or_insert_with(together::random)
+        if self.settings.token == 0 {
+            self.settings.token = together::random();
+        }
+        self.settings.token
     }
 }
 
@@ -129,7 +150,17 @@ pub fn ask(app: &App, ask: Ask) {
 }
 
 /// Orders of one gesture, in place of `Session::give_together`: what is refused can then be done anyway.
-pub fn give(app: &mut App, subject: &Subject, orders: Vec<Order>) {
+pub fn give(app: &mut App, subject: &Subject, mut orders: Vec<Order>) {
+    // a free flight goes to the position on whose frequency its pilot is
+    let is_free = app.session.as_ref().and_then(|session| session.contact(subject)).is_some_and(|contact| contact.work.handover.holder.is_none() && contact.work.handover.offer.is_none());
+    let heard_on = app.shared.heard_on.iter().find(|(known, _)| known == subject).map(|(_, code)| code.clone());
+    if let Some(by) = heard_on.filter(|code| is_free && view(app).is_some_and(|shared| shared.is_mine(code))) {
+        match orders.iter().position(|order| *order == Order::Assume) {
+            Some(place) => orders[place] = Order::Hold { by },
+            None if orders.iter().any(|order| matches!(order, Order::Level(_) | Order::Heading(_) | Order::Speed(_) | Order::Direct(_) | Order::Approach(_) | Order::CheckIn(_))) => orders.insert(0, Order::Hold { by }),
+            None => {}
+        }
+    }
     for order in &orders {
         if let Order::Offer { to } | Order::Transfer(to) = order {
             app.shared.given_to.retain(|known| known != to);
@@ -195,7 +226,7 @@ pub fn next_positions(app: &App, contact: Option<&Contact>) -> Vec<String> {
     let codes = planned.into_iter().chain(of_area).chain(came_from).chain(app.shared.given_to.iter().map(String::as_str)).chain(room.positions.iter().map(|position| position.code.as_str()));
     let mut next: Vec<String> = Vec::new();
     for code in codes {
-        let answers = room.answering(code).is_some_and(|member| member.id != shared.you);
+        let answers = room.holder(code).is_some_and(|member| member.id != shared.you);
         // of one that is covered, the other name of the same person says no more
         let is_new = !next.iter().any(|known| known == code) && (room.holder(code).is_some() || planned == Some(code));
         if answers && is_new && !shared.is_mine(code) {
@@ -205,10 +236,17 @@ pub fn next_positions(app: &App, contact: Option<&Contact>) -> Vec<String> {
     next
 }
 
+/// One's own other positions: a flight goes there without asking anybody.
+pub fn own_others(shared: &Shared, contact: &Contact) -> Vec<String> {
+    let is_held = contact.work.state == picture::ControlState::Assumed;
+    let holder = contact.work.handover.holder.as_deref();
+    shared.mine.iter().filter(|code| is_held && Some(code.as_str()) != holder).cloned().collect()
+}
+
 /// "Blackjack, marius".
 pub fn who_text(shared: &Shared, code: &str) -> String {
     let name = shared.room.position_name(code);
-    match shared.room.answering(code) {
+    match shared.room.holder(code) {
         Some(member) if member.id == shared.you => tr!("{position}, you", position = name),
         Some(member) => format!("{name}, {}", member.name),
         None => name.to_string(),
@@ -302,7 +340,7 @@ fn enter(app: &mut App, ctx: &egui::Context, introduction: Introduction) {
 /// One leaves: the host closes the session for everybody and goes on alone, a guest has nothing left.
 pub fn leave(app: &mut App) {
     app.shared.voice.stop();
-    app.shared.joining = None;
+    (app.shared.joining, app.shared.joined) = (None, None);
     (app.shared.check_in, app.shared.held, app.shared.dialog) = (None, None, None);
     // the guest first: it says goodbye
     app.close_session();
@@ -334,52 +372,80 @@ pub fn follow(app: &mut App, ctx: &egui::Context) {
     ctx.request_repaint_after(Duration::from_millis(500));
     place_view(app);
     messages::follow(app);
+    tune(app);
     voice::follow(app, ctx);
     hear_pilots(app);
 }
 
+/// What a guest brings to the window.
+enum News {
+    Ended(Problem),
+    Mission(Session),
+}
+
+impl Joining {
+    fn news(&mut self, ctx: &egui::Context) -> Option<News> {
+        if let Link::Ended(problem) = self.guest.link() {
+            return Some(News::Ended(problem));
+        }
+        if let Some(preparing) = &self.preparing {
+            let session = preparing.try_recv().ok();
+            match session {
+                Some(_) => self.preparing = None,
+                None => ctx.request_repaint_after(LOOK_EVERY),
+            }
+            return session.map(News::Mission);
+        }
+        let (number, mission) = self.guest.mission();
+        if number != self.mission_number
+            && let Some(mission) = mission
+        {
+            self.mission_number = number;
+            let (sender, receiver) = channel();
+            let (guest, ctx) = (self.guest.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let repaint = ctx.clone();
+                // nobody may want it any more
+                let _ = sender.send(session::of_guest(&mission, guest, move || repaint.request_repaint()));
+                ctx.request_repaint();
+            });
+            self.preparing = Some(receiver);
+        }
+        if self.mission_number == 0 {
+            ctx.request_repaint_after(LOOK_EVERY);
+        }
+        None
+    }
+}
+
 fn follow_joining(app: &mut App, ctx: &egui::Context) {
-    let Some(joining) = &mut app.shared.joining else { return };
-    if let Link::Ended(problem) = joining.guest.link() {
-        app.shared.joining = None;
-        app.shared.failure = Some(problem);
-        // whoever is in the session is told, and what was on the scope is not the sky any more
-        if view(app).is_some() {
+    // the session one is in goes on until another one opened
+    match app.shared.joining.as_mut().and_then(|joining| joining.news(ctx)) {
+        Some(News::Ended(problem)) => {
+            app.shared.joining = None;
+            app.shared.failure = Some(problem);
+        }
+        Some(News::Mission(session)) => {
+            app.shared.joined = app.shared.joining.take();
+            app.receive_mission(session);
+            opened(app, true);
+        }
+        None => {}
+    }
+    match app.shared.joined.as_mut().and_then(|joined| joined.news(ctx)) {
+        Some(News::Ended(problem)) => {
+            app.shared.joined = None;
+            // whoever is in the session is told, and what was on the scope is not the sky any more
             app.status = Some((problem_text(problem), true));
             app.shared.voice.stop();
             app.close_session();
             app.shared.dialog = Some(dialogs::Dialog::Ended(problem));
         }
-        return;
-    }
-    if let Some(preparing) = &joining.preparing {
-        if let Ok(session) = preparing.try_recv() {
-            joining.preparing = None;
-            let is_first = view(app).is_none();
+        Some(News::Mission(session)) => {
             app.receive_mission(session);
-            opened(app, is_first);
-        } else {
-            ctx.request_repaint_after(LOOK_EVERY);
+            opened(app, false);
         }
-        return;
-    }
-    let (number, mission) = joining.guest.mission();
-    if number != joining.mission_number
-        && let Some(mission) = mission
-    {
-        joining.mission_number = number;
-        let (sender, receiver) = channel();
-        let (guest, ctx) = (joining.guest.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let repaint = ctx.clone();
-            // nobody may want it any more
-            let _ = sender.send(session::of_guest(&mission, guest, move || repaint.request_repaint()));
-            ctx.request_repaint();
-        });
-        joining.preparing = Some(receiver);
-    }
-    if joining.mission_number == 0 {
-        ctx.request_repaint_after(LOOK_EVERY);
+        None => {}
     }
 }
 
@@ -398,6 +464,8 @@ fn opened(app: &mut App, is_first: bool) {
     }
     app.mode = Mode::Control;
     app.shared.placed_for = None;
+    (app.shared.check_in, app.shared.held, app.shared.failure) = (None, None, None);
+    app.shared.heard_on.clear();
     let panels = &mut app.arrangements[Mode::Control as usize];
     for panel in [Panel::Coordination, Panel::Controllers, Panel::Messages, Panel::Areas] {
         panels.show(panel as usize);
@@ -447,23 +515,40 @@ fn place_view(app: &mut App) {
     app.shared.placed_for = Some(own);
 }
 
-/// The pilot of a flight one holds spoke on one's frequency: everybody sees that they came.
+/// The radio works on the frequencies of all the positions one holds, whichever comes first, the radio or the position.
+fn tune(app: &mut App) {
+    if !app.control.srs.is_connected() {
+        app.shared.tuned_for.clear();
+        return;
+    }
+    let Some(shared) = view(app) else { return };
+    let frequencies: Vec<(String, String)> = shared.mine.iter().filter_map(|code| shared.room.position(code)).flat_map(|position| position.frequencies().map(|frequency| (frequency.to_string(), position.name.clone()))).collect();
+    let wanted: Vec<String> = frequencies.iter().map(|(frequency, _)| frequency.clone()).collect();
+    if app.shared.tuned_for == wanted {
+        return;
+    }
+    if !app.shared.leaves_radio && !frequencies.is_empty() {
+        app.control.srs.work_on(&frequencies);
+    }
+    app.shared.tuned_for = wanted;
+}
+
+/// The pilot of a flight one holds spoke on the frequency of its position: everybody sees that they came.
 fn hear_pilots(app: &mut App) {
     let Some(session) = &app.session else { return };
     let Some(shared) = &session.shared else { return };
-    let Some(frequency) = shared.own().and_then(|code| shared.room.position(code)).map(|position| position.frequency.as_str()).filter(|frequency| !frequency.is_empty()) else { return };
-    let heard = app.control.srs.speaking_on(frequency).filter(|subject| {
-        session.contact(subject).is_some_and(|contact| {
-            let handover = &contact.work.handover;
-            handover.holder.as_deref().is_some_and(|holder| shared.is_mine(holder)) && !handover.is_on_frequency
-        })
-    });
-    // once: until the host answers, it is asked at each word otherwise
-    if let Some(subject) = heard.cloned()
-        && app.shared.on_map.heard.as_ref() != Some(&subject)
-    {
-        shared.guest.ask(Ask::Orders { subject: subject.clone(), orders: vec![Order::HeardOnFrequency], anyway: false });
-        app.shared.on_map.heard = Some(subject);
+    let mine = shared.mine.iter().filter_map(|code| shared.room.position(code));
+    let speaking = mine.flat_map(|position| position.frequencies().map(move |frequency| (position, frequency)));
+    let speaking: Vec<(Subject, String)> = speaking.filter_map(|(position, frequency)| Some((app.control.srs.speaking_on(frequency)?.clone(), position.code.clone()))).collect();
+    for (subject, code) in speaking {
+        let came = session.contact(&subject).is_some_and(|contact| contact.work.handover.holder.as_ref() == Some(&code) && !contact.work.handover.is_on_frequency);
+        // once: until the host answers, it is asked at each word otherwise
+        if came && app.shared.on_map.heard.as_ref() != Some(&subject) {
+            shared.guest.ask(Ask::Orders { subject: subject.clone(), orders: vec![Order::HeardOnFrequency], anyway: false });
+            app.shared.on_map.heard = Some(subject.clone());
+        }
+        app.shared.heard_on.retain(|(known, _)| *known != subject);
+        app.shared.heard_on.push((subject, code));
     }
 }
 

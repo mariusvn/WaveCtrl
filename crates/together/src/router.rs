@@ -26,10 +26,20 @@ pub enum Router {
 /// Closes the port when it is dropped.
 pub struct OpenPort {
     state: Arc<Mutex<Router>>,
-    _is_wanted: Sender<()>,
+    is_wanted: Sender<()>,
+    thread: std::thread::JoinHandle<()>,
 }
 
 impl OpenPort {
+    /// Same as to drop it, but waits until the router closed the port, not longer than this.
+    pub fn close(self, within: Duration) {
+        drop(self.is_wanted);
+        let limit = std::time::Instant::now() + within;
+        while !self.thread.is_finished() && std::time::Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     pub fn state(&self) -> Router {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -57,14 +67,14 @@ pub fn open_port(port: u16, changed: impl Fn() + Send + 'static) -> OpenPort {
     let state = Arc::new(Mutex::new(Router::Asking));
     let (is_wanted, left) = channel();
     let told = state.clone();
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let tell = |router: Router| {
             *told.lock().unwrap_or_else(PoisonError::into_inner) = router;
             changed();
         };
         keep_open(port, &left, tell);
     });
-    OpenPort { state, _is_wanted: is_wanted }
+    OpenPort { state, is_wanted, thread }
 }
 
 fn keep_open(port: u16, left: &Receiver<()>, tell: impl Fn(Router)) {

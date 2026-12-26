@@ -33,6 +33,13 @@ pub struct Step {
     pub commands: Vec<Command>,
 }
 
+impl Step {
+    /// Nobody did it: the radio heard the pilot. Undo leaves it alone.
+    pub fn is_automatic(&self) -> bool {
+        self.commands.iter().all(|command| matches!(command.order, picture::Order::HeardOnFrequency))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum To {
     #[default]
@@ -176,17 +183,9 @@ impl Room {
         self.members.iter().find(|member| member.positions.iter().any(|held| held == code))
     }
 
-    /// Who holds it, else the first of those that cover it.
-    pub fn answering(&self, code: &str) -> Option<&Member> {
-        self.holder(code).or_else(|| self.position(code)?.covered_by.iter().find_map(|other| self.holder(other)))
-    }
-
-    /// What this member answers for: what they hold, then what they cover.
+    /// What this member holds, the main one first. Nobody answers for a position that is not held: it is closed.
     pub fn positions_of(&self, id: MemberId) -> Vec<PositionCode> {
-        let held = self.member(id).map(|member| member.positions.clone()).unwrap_or_default();
-        let is_covered = |position: &&Position| !held.contains(&position.code) && self.answering(&position.code).is_some_and(|member| member.id == id);
-        let covered: Vec<PositionCode> = self.positions.iter().filter(is_covered).map(|position| position.code.clone()).collect();
-        held.into_iter().chain(covered).collect()
+        self.member(id).map(|member| member.positions.clone()).unwrap_or_default()
     }
 
     /// Every order until now.
@@ -208,7 +207,7 @@ impl Room {
 
     /// `mine`: `positions_of` who looks.
     pub fn show_to<'a>(&self, mine: &[PositionCode], works: impl Iterator<Item = &'a mut flight::Work>) {
-        let answered: HashMap<&str, bool> = self.positions.iter().map(|position| (position.code.as_str(), self.answering(&position.code).is_some())).collect();
+        let answered: HashMap<&str, bool> = self.positions.iter().map(|position| (position.code.as_str(), self.holder(&position.code).is_some())).collect();
         let viewer = Viewer { mine, is_answered: &|code| answered.get(code).copied().unwrap_or(false) };
         works.for_each(|work| work.seen_by(&viewer));
     }
@@ -237,7 +236,7 @@ impl Room {
         match &message.to {
             _ if message.by == id => true,
             To::Everybody => true,
-            To::Position(code) => self.answering(code).is_some_and(|member| member.id == id),
+            To::Position(code) => self.holder(code).is_some_and(|member| member.id == id),
         }
     }
 }

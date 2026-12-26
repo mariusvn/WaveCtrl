@@ -81,7 +81,11 @@ pub fn information(app: &mut App, ui: &mut Ui) {
 
     // a recording of elsewhere has none
     if let Some(sector) = app.chart.sector(app.own_sector()) {
-        let position = [ui.painter().layout_no_wrap(sector.name.clone(), draw::body(), draw::VALUE)];
+        let mut position = vec![ui.painter().layout_no_wrap(sector.name.clone(), draw::body(), draw::VALUE)];
+        let others = crate::shared::view(app).map_or(0, |shared| shared.mine.len().saturating_sub(1));
+        if others > 0 {
+            position.push(ui.painter().layout_no_wrap(format!("+{others}"), draw::body(), theme::WEAK));
+        }
         if let Some(response) = cells.add(ui, "position", tr!("Position"), None, &position)
             && crate::shared::view(app).is_some()
             && response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(Action::ChoosePosition.label()).clicked()

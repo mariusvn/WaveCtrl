@@ -13,6 +13,8 @@ pub const VERSION: u16 = 1;
 const MAGIC: [u8; 4] = *b"WCTG";
 /// A whole room with its chart is ten times less.
 const LONGEST_FRAME: usize = 32 << 20;
+/// What a guest sends is small, and is read before one knows who they are.
+pub const LONGEST_TO_HOST: usize = 256 << 10;
 
 /// Track and unit of a pilot who speaks: as a direction finder shows them.
 pub type Speaking = (u32, u32);
@@ -43,7 +45,8 @@ pub struct Snapshot {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToHost {
     /// `token`: the same person after a cut finds their place again.
-    Hello { key: [u8; 3], token: u64, name: String },
+    /// `run`: another one for another window with the same token.
+    Hello { key: [u8; 3], token: u64, run: u64, name: String },
     Ask(Ask),
     Voice { to: To, number: u64, audio: Vec<u8> },
     Aboard(Vec<PilotAboard>),
@@ -67,6 +70,8 @@ pub enum ToGuest {
     Changes(Vec<Change>),
     NotDone(Refusal),
     Snapshot(Box<Snapshot>),
+    /// Between two pictures: who speaks on the radio changes more often than the radars turn.
+    Speaking { speaking: Vec<Speaking>, on_ground: Vec<Flat> },
     Voice { from: MemberId, is_for_all: bool, number: u64, audio: Vec<u8> },
     Pong,
 }
@@ -94,11 +99,15 @@ pub fn frame(message: &impl Serialize) -> Vec<u8> {
 
 /// An error is a cut link as well as a damaged message: nothing after it could be read.
 pub fn read_frame<T: DeserializeOwned>(stream: &mut impl Read) -> io::Result<T> {
+    read_frame_within(stream, LONGEST_FRAME)
+}
+
+pub fn read_frame_within<T: DeserializeOwned>(stream: &mut impl Read, longest: usize) -> io::Result<T> {
     let mut length = [0; 4];
     stream.read_exact(&mut length)?;
     let length = u32::from_le_bytes(length) as usize;
     let damaged = |reason: &str| io::Error::new(io::ErrorKind::InvalidData, reason.to_string());
-    if length > LONGEST_FRAME {
+    if length > longest {
         return Err(damaged("too long"));
     }
     // it grows as it comes: a length alone reserves nothing
@@ -127,10 +136,21 @@ mod tests {
         assert_eq!(read_frame::<ToHost>(&mut &frame(&ask)[..]).unwrap(), ask);
     }
 
+    #[test]
+    fn a_request_holds_no_other_request() {
+        let request = |order: Order| Order::RequestOf { by: "BJ".into(), to: "KE".into(), order: Box::new(order) };
+        let asked = |order: Order| ToHost::Ask(Ask::Orders { subject: Subject::Track(1), orders: vec![order], anyway: false });
+        let good = asked(request(Order::Level(150)));
+        assert_eq!(read_frame::<ToHost>(&mut &frame(&good)[..]).unwrap(), good);
+        assert!(read_frame::<ToHost>(&mut &frame(&asked(request(request(Order::Level(150)))))[..]).is_err());
+        // and the next one is read as before
+        assert_eq!(read_frame::<ToHost>(&mut &frame(&good)[..]).unwrap(), good);
+    }
+
     /// Whatever comes from the network, nothing panics and nothing huge is reserved.
     #[test]
     fn damaged_messages_are_errors() {
-        let good = frame(&ToHost::Hello { key: [1, 2, 3], token: 9, name: "iris".into() });
+        let good = frame(&ToHost::Hello { key: [1, 2, 3], token: 9, run: 1, name: "iris".into() });
         let mut state = 1_u32;
         for _ in 0..20_000 {
             let mut bytes = good.clone();

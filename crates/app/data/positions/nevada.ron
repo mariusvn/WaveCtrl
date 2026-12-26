@@ -2,17 +2,17 @@
 // NTTR addendum A, 24 July 2020 (`tools/make_ranges.py`). Those of Nellis itself are not in it: DCS or the group's file gives them.
 (
     positions: [
-        (code: "NT", name: "Nellis Tower", airfield: "Nellis", kind: Airfield, covered_by: ["NA", "KE", "KW"]),
-        (code: "NG", name: "Nellis Ground", airfield: "Nellis", kind: Airfield, covered_by: ["NT", "NA"]),
-        (code: "NC", name: "Nellis Clearance", airfield: "Nellis", kind: Airfield, covered_by: ["NG", "NT", "NA"]),
-        (code: "NA", name: "Nellis Approach", airfield: "Nellis", kind: Radar, covered_by: ["KE", "KW"]),
-        (code: "KE", name: "Nellis Control East", frequency: "317.525", kind: Radar, covered_by: ["KW", "NA"]),
-        (code: "KW", name: "Nellis Control West", frequency: "254.400", kind: Radar, covered_by: ["KE", "NA"]),
-        (code: "BJ", name: "Blackjack", frequency: "377.800", kind: Range, covered_by: ["KE", "KW"]),
-        (code: "CR", name: "Creech Tower", airfield: "Creech", frequency: "360.625", kind: Airfield, covered_by: ["BJ", "NA", "KW"]),
-        (code: "ST", name: "Silverbow Tower", airfield: "Tonopah Test Range", frequency: "257.950", kind: Airfield, covered_by: ["KW", "BJ"]),
-        (code: "DM", name: "Dreamland Approach", frequency: "261.100", kind: Radar, covered_by: ["KW", "KE", "BJ"]),
-        (code: "GC", name: "Range GCI", kind: Radar, covered_by: []),
+        (code: "NT", name: "Nellis Tower", airfield: "Nellis", kind: Airfield),
+        (code: "NG", name: "Nellis Ground", airfield: "Nellis", kind: Airfield),
+        (code: "NC", name: "Nellis Clearance", airfield: "Nellis", kind: Airfield),
+        (code: "NA", name: "Nellis Approach", airfield: "Nellis", kind: Radar),
+        (code: "KE", name: "Nellis Control East", frequency: "317.525", kind: Radar),
+        (code: "KW", name: "Nellis Control West", frequency: "254.400", kind: Radar),
+        (code: "BJ", name: "Blackjack", frequency: "377.800", kind: Range),
+        (code: "CR", name: "Creech Tower", airfield: "Creech", frequency: "360.625", kind: Airfield),
+        (code: "ST", name: "Silverbow Tower", airfield: "Tonopah Test Range", frequency: "257.950", kind: Airfield),
+        (code: "DM", name: "Dreamland Approach", frequency: "261.100", kind: Radar),
+        (code: "GC", name: "Range GCI", kind: Radar),
     ],
     areas: [
         (name: "ALAMO A", holder: "BJ", frequency: "238.800", limits: [(-115.30083, 37.28333), (-115.18417, 37.28333), (-115.1175, 37.2), (-115.1175, 37.0), (-115.30083, 37.0)]),

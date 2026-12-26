@@ -468,7 +468,8 @@ pub fn undo_or_redo(app: &mut App, is_redo: bool) {
 pub fn sectors_to_transfer_to<'a>(app: &'a App, contact: &picture::Contact) -> Vec<&'a picture::chart::Sector> {
     if crate::shared::view(app).is_some() {
         // those who are there, the likely one first
-        return crate::shared::next_positions(app, Some(contact)).iter().filter_map(|code| app.chart.sectors.iter().find(|sector| sector.code == *code)).collect();
+        let own = crate::shared::view(app).map(|shared| crate::shared::own_others(shared, contact)).unwrap_or_default();
+        return crate::shared::next_positions(app, Some(contact)).iter().chain(&own).filter_map(|code| app.chart.sectors.iter().find(|sector| sector.code == *code)).collect();
     }
     let planned = contact.plan.as_ref().map(|plan| plan.next_sector.as_str()).unwrap_or_default();
     let mut sectors: Vec<_> = app.chart.sectors.iter().filter(|sector| sector.code != app.own_sector()).collect();

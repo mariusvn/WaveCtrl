@@ -169,7 +169,7 @@ pub fn footer(app: &mut App, ui: &mut Ui) {
         }
         for code in &others {
             let shared = super::view(app).expect("it is drawn for one");
-            let who = shared.room.answering(code).map(|member| member.name.clone()).unwrap_or_default();
+            let who = shared.room.holder(code).map(|member| member.name.clone()).unwrap_or_default();
             let to = To::Position(code.clone());
             if draw::menu_row(ui, 220.0, shared.room.position_name(code), &who, app.shared.messages.to == to) {
                 chosen = Some(to);

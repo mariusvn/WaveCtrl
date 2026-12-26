@@ -11,7 +11,7 @@ use together::{Ask, Guest, Host, Introduction, Link, Member, Mission, Problem, R
 const CODES: [&str; 12] = ["KE", "KW", "BJ", "CR", "NT", "NG", "NC", "NA", "ST", "DM", "GC", "XX"];
 
 fn room() -> Room {
-    let position = |code: &&str| Position { code: code.to_string(), name: code.to_string(), covered_by: vec!["KE".into()], ..Position::default() };
+    let position = |code: &&str| Position { code: code.to_string(), name: code.to_string(), ..Position::default() };
     let area = Area { name: "R-61A".into(), holder: "BJ".into(), owner: "BJ".into(), limits: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], ..Area::default() };
     Room { positions: CODES.iter().map(position).collect(), areas: vec![area], ..Room::default() }
 }
@@ -214,14 +214,14 @@ fn one_is_told_why_one_does_not_come_in() {
 fn a_session_outlives_its_host_and_its_mission() {
     let folder = std::env::temp_dir().join(format!("wavectrl-together-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    let open = |port, keys| {
-        let host = Host::open("Trial", port, keys, Some(folder.clone())).unwrap();
+    let open = |port| {
+        let host = Host::open("Trial", port, None, Some(folder.clone())).unwrap();
         host.begin(0, mission("Trial"), Some(room()));
         host.show(0, snapshot(1.0));
         host
     };
-    let first = open(0, None);
-    let keys = Some([first.key(0), first.key(1)]);
+    let first = open(0);
+    let keys = [first.key(0), first.key(1)];
     let guest = join(&first, 2, "marius");
     guest.ask(work(&["BJ"]));
     guest.ask(order(7, Order::Assume));
@@ -233,11 +233,15 @@ fn a_session_outlives_its_host_and_its_mission() {
     until("kept", || file.exists());
     std::thread::sleep(Duration::from_millis(100));
     // as after a crash: the file stays
-    let kept = std::fs::read(&file).unwrap();
+    let identity = folder.join("together-host.bin");
+    let (kept, kept_identity) = (std::fs::read(&file).unwrap(), std::fs::read(&identity).unwrap());
     drop(first);
     until("erased when closed", || !file.exists());
     std::fs::write(&file, kept).unwrap();
-    let second = open(0, keys);
+    std::fs::write(&identity, kept_identity).unwrap();
+    // the codes that were given still open it
+    let second = open(0);
+    assert_eq!([second.key(0), second.key(1)], keys);
     let again = join(&second, 2, "marius");
     let room = again.room().1;
     assert_eq!((room.member(again.you()).unwrap().positions.as_slice(), room.messages.len()), (["BJ".to_string()].as_slice(), 1));

@@ -4,13 +4,13 @@
 use crate::code::Code;
 use crate::room::{Change, Member, MemberId, Room, To};
 use crate::rules::{Ask, Judge};
-use crate::wire::{NoEntry, PilotAboard, Snapshot, ToGuest, ToHost, VERSION, frame, read_frame, read_greeting, write_greeting};
+use crate::wire::{NoEntry, PilotAboard, Snapshot, ToGuest, ToHost, VERSION, frame, read_frame_within, LONGEST_TO_HOST, read_greeting, write_greeting};
 use picture::{Chart, Flat, Placement};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -47,7 +47,7 @@ const MOST_GUESTS: usize = 64;
 type ConnectionId = u64;
 
 enum Event {
-    Connected(ConnectionId, SyncSender<Arc<Vec<u8>>>, TcpStream),
+    Connected(ConnectionId, SyncSender<Out>, LatestPicture, TcpStream),
     Heard(ConnectionId, ToHost),
     Cut(ConnectionId),
     Mission(usize, Box<Mission>, Option<Box<Room>>),
@@ -55,14 +55,35 @@ enum Event {
     Stop,
 }
 
+enum Out {
+    Frame(Arc<Vec<u8>>),
+    /// The one that `LatestPicture` holds then.
+    Picture,
+}
+
+/// The picture that this guest has not taken yet: over a slow link the next one takes its place, so that what is shown is never old.
+type LatestPicture = Arc<Mutex<Option<Arc<Vec<u8>>>>>;
+
 struct Connection {
-    out: SyncSender<Arc<Vec<u8>>>,
+    out: SyncSender<Out>,
+    picture: LatestPicture,
+    /// Of the program at the other end.
+    run: u64,
     stream: TcpStream,
     /// Once it said who it is.
     guest: Option<(usize, MemberId)>,
     /// It knows the key of a side whose mission is not there yet.
-    waiting: Option<(usize, u64, String)>,
+    waiting: Option<Hello>,
     heard_at: Instant,
+}
+
+/// Somebody at the door.
+#[derive(Clone)]
+struct Hello {
+    side: usize,
+    token: u64,
+    run: u64,
+    name: String,
 }
 
 /// What is told to who holds the host.
@@ -108,18 +129,19 @@ pub fn random() -> u64 {
 
 impl Host {
     /// Listens at once. `port`: the one that is wanted; another when somebody has it. `keys`: those of a host that never changes; none: drawn.
-    /// `folder`: where the rooms are kept, to be found again after a crash.
+    /// `folder`: where the rooms are kept, to be found again after a crash, with the keys and the token when they were drawn: the guests of
+    /// before then come back by themselves.
     pub fn open(name: &str, port: u16, keys: Option<[[u8; 3]; SIDES]>, folder: Option<PathBuf>) -> io::Result<Host> {
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).or_else(|_| TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)))?;
         let port = listener.local_addr()?.port();
-        let keys = keys.unwrap_or_else(|| {
-            let drawn = random().to_le_bytes();
-            [[drawn[0], drawn[1], drawn[2]], [drawn[3], drawn[4], drawn[5] ^ 1]]
-        });
+        let identity = match keys {
+            Some(keys) => IdentityOfHost { keys, token: random() },
+            None => IdentityOfHost::of_folder(folder.as_deref()),
+        };
+        let IdentityOfHost { keys, token } = identity;
         let (events, received) = channel();
         let told: Arc<Mutex<Told>> = Arc::default();
         let is_over: Arc<AtomicBool> = Arc::default();
-        let token = random();
         let side = || Side { room: Room { name: name.to_string(), next_number: 1, ..Room::default() }, ..Side::default() };
         let desk = Desk { connections: HashMap::new(), sides: [side(), side()], keys, host_token: token, told: told.clone(), aboard_from: None, folder, saved_at: Instant::now() };
         std::thread::spawn(move || desk.run(&received));
@@ -176,6 +198,35 @@ impl Drop for Host {
     }
 }
 
+/// What the codes given to the guests hold, and who the host is.
+#[derive(Serialize, Deserialize)]
+struct IdentityOfHost {
+    keys: [[u8; 3]; SIDES],
+    token: u64,
+}
+
+impl IdentityOfHost {
+    fn file(folder: &Path) -> PathBuf {
+        folder.join("together-host.bin")
+    }
+
+    /// That of a host that stopped without being closed, else a new one.
+    fn of_folder(folder: Option<&Path>) -> IdentityOfHost {
+        let file = folder.map(IdentityOfHost::file);
+        let is_recent = |file: &PathBuf| std::fs::metadata(file).and_then(|data| data.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age.as_secs() < SAVED_FOR_S));
+        if let Some(known) = file.as_ref().filter(|file| is_recent(file)).and_then(|file| postcard::from_bytes(&std::fs::read(file).ok()?).ok()) {
+            return known;
+        }
+        let drawn = random().to_le_bytes();
+        let identity = IdentityOfHost { keys: [[drawn[0], drawn[1], drawn[2]], [drawn[3], drawn[4], drawn[5]]], token: random() };
+        if let (Some(folder), Some(file), Ok(bytes)) = (folder, file, postcard::to_stdvec(&identity)) {
+            let _ = std::fs::create_dir_all(folder);
+            let _ = std::fs::write(file, bytes);
+        }
+        identity
+    }
+}
+
 fn accept(listener: &TcpListener, events: &Sender<Event>, is_over: &AtomicBool) {
     let mut next_id: ConnectionId = 1;
     for stream in listener.incoming() {
@@ -206,20 +257,26 @@ fn welcome(id: ConnectionId, mut stream: TcpStream, events: &Sender<Event>) -> i
     if read_greeting(&mut stream)? != Some(VERSION) {
         return Ok(());
     }
-    let (out, frames) = sync_channel::<Arc<Vec<u8>>>(FRAMES_AHEAD);
+    let (out, frames) = sync_channel::<Out>(FRAMES_AHEAD);
+    let picture = LatestPicture::default();
+    let to_write = picture.clone();
     let mut writer = stream.try_clone()?;
     std::thread::spawn(move || {
         for frame in frames {
-            if writer.write_all(&frame).is_err() {
+            let bytes = match frame {
+                Out::Frame(bytes) => Some(bytes),
+                Out::Picture => lock(&to_write).take(),
+            };
+            if bytes.is_some_and(|bytes| writer.write_all(&bytes).is_err()) {
                 break;
             }
         }
         // the thread that reads ends too
         let _ = writer.shutdown(Shutdown::Both);
     });
-    let _ = events.send(Event::Connected(id, out, stream.try_clone()?));
+    let _ = events.send(Event::Connected(id, out, picture, stream.try_clone()?));
     loop {
-        let message = read_frame(&mut stream)?;
+        let message = read_frame_within(&mut stream, LONGEST_TO_HOST)?;
         if events.send(Event::Heard(id, message)).is_err() {
             return Ok(());
         }
@@ -276,27 +333,33 @@ impl Desk {
             }
         }
         // somebody closed it: there is nothing to find again
-        (0..SIDES).filter_map(|side| self.file(side)).for_each(|file| _ = std::fs::remove_file(file));
+        let identity = self.folder.as_deref().map(IdentityOfHost::file);
+        (0..SIDES).filter_map(|side| self.file(side)).chain(identity).for_each(|file| _ = std::fs::remove_file(file));
         let closed = Arc::new(frame(&ToGuest::NoEntry(NoEntry::Closed)));
-        self.connections.values().for_each(|connection| _ = connection.out.try_send(closed.clone()));
+        self.connections.values().for_each(|connection| _ = connection.out.try_send(Out::Frame(closed.clone())));
     }
 
     fn take(&mut self, event: Event) {
         match event {
-            Event::Connected(id, out, stream) => {
+            Event::Connected(id, out, picture, stream) => {
                 if self.connections.len() >= MOST_GUESTS {
                     let _ = stream.shutdown(Shutdown::Both);
                     return;
                 }
-                self.connections.insert(id, Connection { out, stream, guest: None, waiting: None, heard_at: Instant::now() });
+                self.connections.insert(id, Connection { out, picture, run: 0, stream, guest: None, waiting: None, heard_at: Instant::now() });
             }
             Event::Heard(id, message) => self.hear(id, message),
             Event::Cut(id) => self.cut(id),
             Event::Mission(side, mission, room) => self.begin(side, *mission, room.map(|room| *room)),
             Event::Snapshot(side, snapshot) => {
+                if self.sides[side].snapshot.picture == snapshot.picture {
+                    let speaking = frame(&ToGuest::Speaking { speaking: snapshot.speaking.clone(), on_ground: snapshot.speaking_on_ground.clone() });
+                    self.sides[side].snapshot = *snapshot;
+                    return self.send_to(side, |_| true, &Arc::new(speaking));
+                }
                 let bytes = Arc::new(frame(&ToGuest::Snapshot(snapshot.clone())));
                 self.sides[side].snapshot = *snapshot;
-                self.send_to(side, |_| true, &bytes);
+                self.send_picture(side, &bytes);
             }
             Event::Stop => {}
         }
@@ -307,10 +370,18 @@ impl Desk {
     }
 
     fn send_bytes(&mut self, id: ConnectionId, bytes: Arc<Vec<u8>>) {
-        let is_slow = self.connections.get(&id).is_some_and(|connection| connection.out.try_send(bytes).is_err());
+        let is_slow = self.connections.get(&id).is_some_and(|connection| connection.out.try_send(Out::Frame(bytes)).is_err());
         if is_slow {
             self.cut(id);
         }
+    }
+
+    /// Takes the place of the one before, for who has not taken it yet.
+    fn send_picture(&mut self, side: usize, bytes: &Arc<Vec<u8>>) {
+        let of_side = self.connections.iter().filter(|(_, connection)| connection.guest.is_some_and(|(of, _)| of == side));
+        let is_full = |connection: &Connection| lock(&connection.picture).replace(bytes.clone()).is_none() && connection.out.try_send(Out::Picture).is_err();
+        let slow: Vec<ConnectionId> = of_side.filter(|(_, connection)| is_full(connection)).map(|(id, _)| *id).collect();
+        slow.into_iter().for_each(|id| self.cut(id));
     }
 
     fn send_to(&mut self, side: usize, is_for: impl Fn(MemberId) -> bool, bytes: &Arc<Vec<u8>>) {
@@ -350,14 +421,16 @@ impl Desk {
         connection.heard_at = Instant::now();
         let guest = connection.guest;
         match (message, guest) {
-            (ToHost::Hello { key, token, name }, None) => {
+            (ToHost::Hello { key, token, run, name }, None) => {
                 let Some(side) = self.keys.iter().position(|known| *known == key) else {
                     return self.send(id, &ToGuest::NoEntry(NoEntry::WrongKey));
                 };
+                connection.run = run;
+                let hello = Hello { side, token, run, name };
                 if self.sides[side].mission.is_some() {
-                    self.enter(id, side, token, &name);
+                    self.enter(id, hello);
                 } else {
-                    connection.waiting = Some((side, token, name));
+                    connection.waiting = Some(hello);
                     lock(&self.told).wanted[side] = true;
                 }
             }
@@ -365,7 +438,7 @@ impl Desk {
             (ToHost::Bye, Some((side, member))) => {
                 let changes = self.judge(side).leave(member);
                 self.sides[side].tokens.retain(|_, known| *known != member);
-                self.connections.remove(&id);
+                self.forget(id);
                 self.tell(side, changes);
             }
             (ToHost::Ask(ask), Some((side, member))) => {
@@ -389,14 +462,15 @@ impl Desk {
             }
             (ToHost::Voice { to, number, audio }, Some((side, member))) => {
                 let is_for_all = to == To::Everybody;
-                let reader = if let To::Position(code) = &to { self.sides[side].room.answering(code).map(|other| other.id) } else { None };
+                let reader = if let To::Position(code) = &to { self.sides[side].room.holder(code).map(|other| other.id) } else { None };
                 let bytes = Arc::new(frame(&ToGuest::Voice { from: member, is_for_all, number, audio }));
                 self.send_to(side, |other| other != member && (is_for_all || reader == Some(other)), &bytes);
             }
             (ToHost::Aboard(pilots), Some(_)) => {
                 // several windows hear the same radio: one is enough
                 if self.aboard_from.is_none_or(|from| from == id) {
-                    self.aboard_from = Some(id);
+                    // who hears nobody leaves the place to another one
+                    self.aboard_from = Some(id).filter(|_| !pilots.is_empty());
                     lock(&self.told).aboard = Some(pilots);
                 }
             }
@@ -404,8 +478,20 @@ impl Desk {
         }
     }
 
-    fn enter(&mut self, id: ConnectionId, side: usize, token: u64, name: &str) {
+    fn forget(&mut self, id: ConnectionId) -> Option<Connection> {
+        if self.aboard_from == Some(id) {
+            self.aboard_from = None;
+        }
+        self.connections.remove(&id)
+    }
+
+    fn enter(&mut self, id: ConnectionId, Hello { side, token, run, name }: Hello) {
         let is_host = token == self.host_token;
+        // two windows of one computer have the same token: the second one is somebody else, now and when it comes back
+        let of_window = token ^ run;
+        let tokens = &self.sides[side].tokens;
+        let has_other_window = tokens.get(&token).is_some_and(|member| self.connections.iter().any(|(other, connection)| *other != id && connection.guest == Some((side, *member)) && connection.run != run));
+        let token = if tokens.contains_key(&of_window) || has_other_window { of_window } else { token };
         let name: String = name.trim().chars().filter(|letter| !letter.is_control()).take(24).collect();
         let place = &mut self.sides[side];
         let known = place.tokens.get(&token).and_then(|member| place.room.member(*member)).cloned();
@@ -422,7 +508,7 @@ impl Desk {
         // the same person twice: the link of before is dead, or they opened two windows
         let former: Vec<ConnectionId> = self.connections.iter().filter(|(_, connection)| connection.guest == Some((side, member_id))).map(|(id, _)| *id).collect();
         for former in former {
-            if let Some(connection) = self.connections.remove(&former) {
+            if let Some(connection) = self.forget(former) {
                 let _ = connection.stream.shutdown(Shutdown::Both);
             }
         }
@@ -446,11 +532,8 @@ impl Desk {
     }
 
     fn cut(&mut self, id: ConnectionId) {
-        let Some(connection) = self.connections.remove(&id) else { return };
+        let Some(connection) = self.forget(id) else { return };
         let _ = connection.stream.shutdown(Shutdown::Both);
-        if self.aboard_from == Some(id) {
-            self.aboard_from = None;
-        }
         let Some((side, member)) = connection.guest else { return };
         let Some(member) = self.sides[side].room.member(member).cloned() else { return };
         let change = Change::Member(Member { lost_unix_s: Some(unix_now_s()), ..member });
@@ -484,9 +567,8 @@ impl Desk {
         place.snapshot = Snapshot::default();
         let guests: Vec<(ConnectionId, MemberId)> = self.connections.iter().filter_map(|(id, connection)| Some((*id, connection.guest.filter(|(of, _)| *of == side)?.1))).collect();
         guests.into_iter().for_each(|(id, member)| self.show_room(id, side, member));
-        let waiting: Vec<(ConnectionId, u64, String)> =
-            self.connections.iter().filter_map(|(id, connection)| connection.waiting.clone().filter(|(of, ..)| *of == side).map(|(_, token, name)| (*id, token, name))).collect();
-        waiting.into_iter().for_each(|(id, token, name)| self.enter(id, side, token, &name));
+        let waiting: Vec<(ConnectionId, Hello)> = self.connections.iter().filter_map(|(id, connection)| Some((*id, connection.waiting.clone().filter(|hello| hello.side == side)?))).collect();
+        waiting.into_iter().for_each(|(id, hello)| self.enter(id, hello));
     }
 
     fn tick(&mut self) {
@@ -542,5 +624,103 @@ impl Desk {
         let saved: Saved = postcard::from_bytes(&std::fs::read(self.file(side)?).ok()?).ok()?;
         let is_same = saved.version == VERSION && saved.title == mission.title && saved.start_unix_s == mission.start_unix_s;
         (is_same && unix_now_s().saturating_sub(saved.saved_unix_s) < SAVED_FOR_S).then_some(saved)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::read_frame;
+    use picture::{Picture, Track};
+
+    fn host() -> Host {
+        let host = Host::open("Trial", 0, None, None).unwrap();
+        host.begin(0, Mission::default(), Some(Room { positions: vec![picture::Position { code: "BJ".into(), name: "Blackjack".into(), ..Default::default() }], ..Room::default() }));
+        host
+    }
+
+    /// Of another program: `Guest` says the same `run` for all those of this one.
+    fn enter(host: &Host, token: u64, run: u64) -> (TcpStream, MemberId, Room) {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, host.port())).unwrap();
+        write_greeting(&mut stream).unwrap();
+        assert_eq!(read_greeting(&mut stream).unwrap(), Some(VERSION));
+        say(&mut stream, &ToHost::Hello { key: host.key(0), token, run, name: "marius".into() });
+        loop {
+            if let ToGuest::Welcome { you, room, .. } = read_frame(&mut stream).unwrap() {
+                return (stream, you, *room);
+            }
+        }
+    }
+
+    fn say(stream: &mut TcpStream, message: &ToHost) {
+        stream.write_all(&frame(message)).unwrap();
+    }
+
+    fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(found) = look() {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn two_windows_of_one_computer_are_two_people() {
+        let host = host();
+        let (_first, one, _) = enter(&host, 9, 1);
+        let (_second, two, room) = enter(&host, 9, 2);
+        assert!(one != two && room.members.len() == 2);
+        // each finds its own place again
+        assert_eq!((enter(&host, 9, 2).1, enter(&host, 9, 1).1), (two, one));
+    }
+
+    #[test]
+    fn a_program_that_stopped_badly_finds_its_place_again() {
+        let host = host();
+        let (first, one, _) = enter(&host, 9, 1);
+        drop(first);
+        until("lost", || (host.guest_count() == 0).then_some(()));
+        assert_eq!(enter(&host, 9, 2).1, one);
+    }
+
+    #[test]
+    fn the_radio_of_another_one_is_heard_once_the_first_is_gone() {
+        let host = host();
+        let pilots = |name: &str| vec![PilotAboard { name: name.into(), unit_id: 1, kind: String::new(), squawk: None, is_speaking: false }];
+        let heard = |host: &Host| until("the radio", || host.wanted().aboard);
+        let (mut first, ..) = enter(&host, 1, 1);
+        let (mut second, ..) = enter(&host, 2, 2);
+        say(&mut first, &ToHost::Aboard(pilots("Viper")));
+        assert_eq!(heard(&host), pilots("Viper"));
+        say(&mut first, &ToHost::Bye);
+        until("gone", || (host.guest_count() == 1).then_some(()));
+        say(&mut second, &ToHost::Aboard(pilots("Hog")));
+        assert_eq!(heard(&host), pilots("Hog"));
+    }
+
+    /// Over a link too slow for every picture, old ones are left out: the traffic that is shown is that of now.
+    #[test]
+    fn a_slow_guest_gets_the_newest_picture() {
+        const SHOWN: u32 = 300;
+        let host = host();
+        let (mut slow, ..) = enter(&host, 1, 1);
+        for second in 1..=SHOWN {
+            let tracks = (0..1500).map(|number| Track { number, ..Track::default() }).collect();
+            host.show(0, Snapshot { picture: Picture { time_s: second.into(), tracks, ..Picture::default() }, ..Snapshot::default() });
+        }
+        until("all are given", || (host.guest_count() == 1).then_some(()));
+        let mut read = 0;
+        loop {
+            if let ToGuest::Snapshot(snapshot) = read_frame(&mut slow).unwrap() {
+                read += 1;
+                if snapshot.picture.time_s == f64::from(SHOWN) {
+                    break;
+                }
+            }
+        }
+        assert!(read < SHOWN, "{read}");
     }
 }

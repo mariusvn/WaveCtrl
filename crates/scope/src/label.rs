@@ -456,7 +456,7 @@ impl Condition {
             Condition::NotReachedAfter60s => {
                 time_s - contact.work.cleared_level_since_s > 60.0 && differs_from_level(contact.work.cleared_level, contact) && !is_on_the_way_to_cleared_level(contact)
             }
-            Condition::TransferredWithoutExitLevel => contact.work.transferred_to.is_some() && contact.exit_level().is_none(),
+            Condition::TransferredWithoutExitLevel => contact.work.state != ControlState::Assumed && contact.work.transferred_to.is_some() && contact.exit_level().is_none(),
             Condition::Coasting => contact.track.coasting_s.is_some(),
             Condition::EmergencyCode => emergency(contact).is_some(),
             Condition::Assumed => contact.work.state == ControlState::Assumed,

@@ -41,7 +41,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     };
     let untouched = Work::default();
     let work = contact.map(|contact| &contact.work).or(session.works.get(subject)).unwrap_or(&untouched);
-    let team = crate::shared::view(app).map(|shared| Team { shared, next: crate::shared::next_positions(app, contact) });
+    let team = crate::shared::view(app).map(|shared| Team { shared, next: crate::shared::next_positions(app, contact), own_others: contact.map(|contact| crate::shared::own_others(shared, contact)).unwrap_or_default() });
     let looks = Looks { chart: &app.chart, theme: &app.theme, own_sector: app.own_sector(), team };
     let asked = match (plan, contact) {
         (Some(plan), _) => flight(ui, &looks, session, plan, contact, work),
@@ -77,6 +77,8 @@ struct Team<'a> {
     shared: &'a crate::session::Shared,
     /// To whom the flight goes, the likely one first.
     next: Vec<String>,
+    /// One's own positions that do not have it.
+    own_others: Vec<String>,
 }
 
 fn flight(ui: &mut Ui, looks: &Looks, session: &Session, plan: &FlightPlan, contact: Option<&Contact>, work: &Work) -> Option<Asked> {
@@ -270,6 +272,8 @@ fn state_text(work: &Work, looks: &Looks) -> (String, Color32) {
             (ControlState::Announced, _) => (tr!("Offered to you").to_string(), theme.announced),
             (ControlState::Assumed, _) if handover.offer.is_some() => (tr!("Offered").to_string(), theme.negotiation),
             (ControlState::Assumed, _) if handover.check_in.as_ref().is_some_and(|check_in| check_in.is_cleared) => (tr!("On the range").to_string(), GOOD),
+            // which one of one's positions has it
+            (ControlState::Assumed, Some(holder)) if team.shared.mine.len() > 1 => (name(holder), GOOD),
             (ControlState::Assumed, _) => (tr!("Yours").to_string(), GOOD),
             (_, Some(holder)) => (name(holder), if work.state == ControlState::Concerned { theme.concerned } else { theme::WEAK }),
             (_, None) => (tr!("Free").to_string(), theme::WEAK),
@@ -320,7 +324,7 @@ fn team_buttons(ui: &mut Ui, team: &Team, work: &Work, is_seen: bool) -> Option<
         return None;
     }
     let is_mine = work.state == ControlState::Assumed;
-    let keeps_ranges = team.shared.mine.iter().any(|code| room.position(code).is_some_and(|position| position.kind == picture::PositionKind::Range));
+    let keeps_ranges = handover.holder.as_deref().and_then(|code| room.position(code)).is_some_and(|position| position.kind == picture::PositionKind::Range);
     let next = team.next.first();
     let width = rect.width();
     let mut give = |line: &mut Ui, text: &str, kind, width: f32, order: Order| {
@@ -347,7 +351,10 @@ fn team_buttons(ui: &mut Ui, team: &Team, work: &Work, is_seen: bool) -> Option<
         }
         (ControlState::Assumed, None) => match next {
             Some(next) => give(&mut line, &tr!("Transfer to {sector}", sector = room.position_name(next)), ButtonKind::Primary, width - 120.0, Order::Offer { to: next.clone() }),
-            None => give(&mut line, tr!("Release"), ButtonKind::Plain, 110.0, Order::LetGo),
+            None => match team.own_others.first() {
+                Some(own) => give(&mut line, &tr!("Move to {position}", position = room.position_name(own)), ButtonKind::Primary, width - 120.0, Order::Offer { to: own.clone() }),
+                None => give(&mut line, tr!("Release"), ButtonKind::Plain, 110.0, Order::LetGo),
+            },
         },
         // a neighbour's: one looks, asks, or does it anyway once it is refused
         (_, _) if handover.holder.is_some() => {
@@ -370,7 +377,12 @@ fn team_buttons(ui: &mut Ui, team: &Team, work: &Work, is_seen: bool) -> Option<
                     asked = Some(Asked::Order(Order::Offer { to: code.clone() }));
                 }
             }
-            if team.next.is_empty() {
+            for code in &team.own_others {
+                if draw::menu_row(ui, MENU, room.position_name(code), tr!("yours too"), false) {
+                    asked = Some(Asked::Order(Order::Offer { to: code.clone() }));
+                }
+            }
+            if team.next.is_empty() && team.own_others.is_empty() {
                 draw::menu_row(ui, MENU, tr!("Nobody else is there"), "", false);
             }
             if draw::menu_row(ui, MENU, tr!("Release"), "", false) {

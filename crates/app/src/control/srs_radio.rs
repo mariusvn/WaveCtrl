@@ -336,13 +336,16 @@ impl State {
         }
     }
 
-    /// Same, and one speaks there and nowhere else.
-    pub fn tune_to(&mut self, frequency: &str, name: &str) {
-        self.listen_to(frequency, name);
-        let Some((link, tuning)) = self.link.as_mut().zip(Tuning::parse(frequency)) else { return };
+    /// Same for all of these, frequency and name, the main one first: one speaks on them together, and nowhere else.
+    pub fn work_on(&mut self, frequencies: &[(String, String)]) {
+        for (frequency, name) in frequencies.iter().rev() {
+            self.listen_to(frequency, name);
+        }
+        let Some(link) = &mut self.link else { return };
+        let wanted: Vec<Tuning> = frequencies.iter().filter_map(|(frequency, _)| Tuning::parse(frequency)).collect();
         for index in 0..link.tuned.len() {
-            let is_it = link.tuned[index] == tuning;
-            link.set_transmitting(index, is_it);
+            let is_wanted = wanted.contains(&link.tuned[index]);
+            link.set_transmitting(index, is_wanted);
         }
     }
 

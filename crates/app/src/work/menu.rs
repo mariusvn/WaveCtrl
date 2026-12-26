@@ -222,7 +222,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         MenuKind::Speed => speed_rows(contact),
         MenuKind::Direct => direct_rows(contact, &app.chart),
         MenuKind::Transfer => transfer_rows(contact, &super::sectors_to_transfer_to(app, contact)),
-        MenuKind::PointOut => point_out_rows(&super::sectors_to_transfer_to(app, contact)),
+        MenuKind::PointOut => {
+            let is_neighbour = |sector: &&picture::chart::Sector| crate::shared::view(app).is_none_or(|shared| !shared.is_mine(&sector.code));
+            point_out_rows(&super::sectors_to_transfer_to(app, contact).into_iter().filter(is_neighbour).collect::<Vec<_>>())
+        }
         MenuKind::Identity => identity_rows(contact),
     };
     let name = contact.name();

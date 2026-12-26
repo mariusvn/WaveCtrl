@@ -28,14 +28,12 @@ pub fn first_positions(chart: &Chart, procedures: Option<&Procedures>, towers: &
 
 fn of_sectors(chart: &Chart) -> Positions {
     let airfield_of = |name: &str| chart.airfields.iter().find(|airfield| name.starts_with(&airfield.name)).map(|airfield| airfield.name.clone()).unwrap_or_default();
-    let codes: Vec<String> = chart.sectors.iter().map(|sector| sector.code.clone()).collect();
     let position = |sector: &picture::chart::Sector| Position {
         code: sector.code.clone(),
         name: sector.name.clone(),
         frequency: sector.frequency.clone(),
         kind: if sector.name.contains("Tower") { PositionKind::Airfield } else { PositionKind::Radar },
         airfield: airfield_of(&sector.name),
-        covered_by: codes.iter().filter(|code| **code != sector.code).cloned().collect(),
     };
     Positions { positions: chart.sectors.iter().map(position).collect(), areas: Vec::new() }
 }
@@ -51,24 +49,21 @@ fn letters_of(name: &str, end: char, taken: &[Position]) -> String {
 
 fn of_airfields(chart: &Chart) -> Positions {
     let mut positions: Vec<Position> = Vec::new();
-    let everywhere = ["CTR".to_string(), "AD".to_string()];
     for airfield in chart.airfields.iter().take(AIRFIELDS) {
-        let approach = letters_of(&airfield.name, 'A', &positions);
         let tower = Position {
             code: letters_of(&airfield.name, 'T', &positions),
             name: format!("{} Tower", airfield.name),
             kind: PositionKind::Airfield,
             airfield: airfield.name.clone(),
-            covered_by: vec![approach.clone(), everywhere[0].clone()],
             ..Position::default()
         };
-        let approach = Position { code: approach, name: format!("{} Approach", airfield.name), airfield: airfield.name.clone(), covered_by: vec![everywhere[0].clone()], ..Position::default() };
+        let approach = Position { code: letters_of(&airfield.name, 'A', &positions), name: format!("{} Approach", airfield.name), airfield: airfield.name.clone(), ..Position::default() };
         positions.extend([tower, approach]);
     }
-    let centre = |code: &str, name: &str, kind, covered_by: &[String]| Position { code: code.into(), name: name.into(), kind, covered_by: covered_by.to_vec(), ..Position::default() };
-    positions.push(centre("CTR", "Centre", PositionKind::Radar, &[]));
-    positions.push(centre("RC", "Range Control", PositionKind::Range, &everywhere[..1]));
-    positions.push(centre("AD", "Air Defence", PositionKind::Radar, &[]));
+    let centre = |code: &str, name: &str, kind| Position { code: code.into(), name: name.into(), kind, ..Position::default() };
+    positions.push(centre("CTR", "Centre", PositionKind::Radar));
+    positions.push(centre("RC", "Range Control", PositionKind::Range));
+    positions.push(centre("AD", "Air Defence", PositionKind::Radar));
     Positions { positions, areas: Vec::new() }
 }
 
@@ -81,7 +76,6 @@ mod tests {
         let chart = Chart { name: "Nevada".into(), origin_latitude: 36.24, origin_longitude: -115.03, ..Chart::default() };
         let Positions { positions, areas } = first_positions(&chart, None, &[]);
         let has = |code: &str| positions.iter().any(|position| position.code == code);
-        assert!(positions.iter().all(|position| position.covered_by.iter().all(|code| has(code) && *code != position.code)));
         assert!(areas.len() == 55 && areas.iter().all(|area| has(&area.holder) && area.owner == area.holder && area.middle().is_some()));
         // Creech is where its ranges are, and not in those of the others
         let creech = chart.place_of([-115.673, 36.587]);
@@ -113,6 +107,5 @@ mod tests {
         codes.dedup();
         assert_eq!(codes.len(), positions.len(), "{codes:?}");
         assert!(positions.iter().any(|position| position.name == "Adana Tower" && position.frequency == "250.300"));
-        assert!(positions.iter().all(|position| position.covered_by.iter().all(|code| codes.contains(&code.as_str()))));
     }
 }

@@ -175,7 +175,7 @@ pub fn show_card(app: &mut App, ctx: &egui::Context) {
     let Some(mut card) = app.shared.areas.open.take() else { return };
     let (Some(session), Some(shared)) = (&app.session, super::view(app)) else { return };
     let Some(area) = shared.room.areas.iter().find(|area| area.name == card.name) else { return };
-    let is_mine = shared.is_mine(&area.holder) || shared.room.answering(&area.holder).is_none() && shared.own().is_some();
+    let is_mine = shared.is_mine(&area.holder) || shared.room.holder(&area.holder).is_none() && shared.own().is_some();
     let now_s = session.second_of_day(session.time_s());
     let window = ctx.content_rect();
     let left = if card.at.x - WIDTH - 8.0 > window.left() + 40.0 { card.at.x - WIDTH - 8.0 } else { card.at.x + 12.0 };

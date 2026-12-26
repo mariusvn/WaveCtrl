@@ -24,13 +24,17 @@ pub struct Position {
     pub code: PositionCode,
     /// "Blackjack".
     pub name: String,
-    /// MHz, as written; empty until somebody says it.
+    /// MHz, as written; empty until somebody says it. Several: "327.000, 132.550".
     pub frequency: String,
     pub kind: PositionKind,
     /// `chart::Airfield::name`; empty for the others.
     pub airfield: String,
-    /// Who answers for it while nobody holds it, the first one first.
-    pub covered_by: Vec<PositionCode>,
+}
+
+impl Position {
+    pub fn frequencies(&self) -> impl Iterator<Item = &str> {
+        self.frequency.split([',', '/', ' ']).filter(|frequency| !frequency.is_empty())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -56,9 +56,9 @@ impl JoinForm {
 pub struct PositionForm {
     /// Codes of those one will hold, the main one first.
     chosen: Vec<String>,
-    /// Being described: a new one, or the frequency of the first chosen.
-    frequency: String,
-    /// None: one of the list.
+    /// As they are typed, by the code of the position; that of the new one has none.
+    frequencies: Vec<(String, String)>,
+    /// One that is not in the list, held with the others.
     new_name: Option<String>,
     tunes_radio: bool,
 }
@@ -74,8 +74,16 @@ impl PositionForm {
         let former = app.shared.settings.positions.iter().find(|(map, _)| *map == app.chart.name).map(|(_, codes)| codes.clone()).unwrap_or_default();
         let mut chosen: Vec<String> = if held.is_empty() { former } else { held };
         chosen.retain(is_free);
-        let frequency = chosen.first().and_then(|code| room.position(code)).map(|position| position.frequency.clone()).unwrap_or_default();
-        Some(PositionForm { chosen, frequency, new_name: None, tunes_radio: true })
+        Some(PositionForm { chosen, frequencies: Vec::new(), new_name: None, tunes_radio: !app.shared.leaves_radio })
+    }
+
+    /// What is typed for this one, at first what everybody knows.
+    fn frequency<'a>(&'a mut self, room: &together::Room, code: &str) -> &'a mut String {
+        let index = self.frequencies.iter().position(|(known, _)| known == code).unwrap_or_else(|| {
+            self.frequencies.push((code.to_string(), room.position(code).map(|position| position.frequency.clone()).unwrap_or_default()));
+            self.frequencies.len() - 1
+        });
+        &mut self.frequencies[index].1
     }
 }
 
@@ -119,7 +127,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         }
         Some(Asked::Close) => {
             // who gives up while the host is looked for
-            if matches!(shown, Dialog::Join(_)) && super::view(app).is_none() {
+            if matches!(shown, Dialog::Join(_)) {
                 app.shared.joining = None;
             }
         }
@@ -390,30 +398,29 @@ fn positions(app: &App, ctx: &egui::Context, form: &mut PositionForm) -> Option<
                             None => tr!("Free").to_string(),
                         };
                         if position_row(ui, position, &note, is_free, place) {
-                            form.new_name = None;
                             match place {
                                 Some(place) => _ = form.chosen.remove(place),
                                 None => form.chosen.push(position.code.clone()),
                             }
-                            form.frequency = form.chosen.first().and_then(|code| room.position(code)).map(|position| position.frequency.clone()).unwrap_or_default();
                         }
                     }
                 });
             });
-            let other = form.new_name.is_some();
             dialog::hint(ui, tr!("Click several to hold them together; the first one is your main one."));
-            if dialog::button(ui, tr!("Another One…"), ButtonKind::Plain, !other).clicked() {
-                (form.new_name, form.frequency) = (Some(String::new()), String::new());
-                form.chosen.clear();
+            if dialog::button(ui, tr!("Another One…"), ButtonKind::Plain, form.new_name.is_none()).clicked() {
+                form.new_name = Some(String::new());
             }
             if let Some(name) = &mut form.new_name {
                 text(ui, tr!("Name"), name, "Nellis SOF", false);
+                text(ui, tr!("Its frequency"), form.frequency(room, ""), "251.000", false);
             }
-            if other || !form.chosen.is_empty() {
-                text(ui, tr!("Frequency"), &mut form.frequency, "251.000", false);
+            // several positions, each on its own frequency
+            for code in form.chosen.clone() {
+                let name = if form.chosen.len() == 1 { tr!("Frequency") } else { room.position_name(&code) };
+                text(ui, name, form.frequency(room, &code), "251.000", false);
             }
             if has_radio {
-                ui.checkbox(&mut form.tunes_radio, tr!("Tune my radio to it"));
+                ui.checkbox(&mut form.tunes_radio, tr!("Listen and speak on all of them"));
             }
         });
         let is_ready = !form.chosen.is_empty() || form.new_name.as_ref().is_some_and(|name| !name.trim().is_empty());
@@ -464,20 +471,20 @@ fn code_of(name: &str, taken: &[Position]) -> String {
 
 fn work(app: &mut App, form: &PositionForm) {
     let Some(shared) = super::view(app) else { return };
-    let frequency = form.frequency.trim().to_string();
+    let typed = |code: &str| form.frequencies.iter().find(|(known, _)| known == code).map(|(_, frequency)| frequency.trim().to_string());
     let mut positions = form.chosen.clone();
+    for position in positions.iter().filter_map(|code| shared.room.position(code)) {
+        if let Some(frequency) = typed(&position.code).filter(|frequency| *frequency != position.frequency) {
+            shared.guest.ask(Ask::Describe(Position { frequency, ..position.clone() }));
+        }
+    }
     if let Some(name) = form.new_name.as_ref().filter(|name| !name.trim().is_empty()) {
         let code = code_of(name, &shared.room.positions);
-        shared.guest.ask(Ask::Describe(Position { code: code.clone(), name: name.trim().to_string(), frequency: frequency.clone(), ..Position::default() }));
-        positions = vec![code];
-    } else if let Some(position) = positions.first().and_then(|code| shared.room.position(code)).filter(|position| position.frequency != frequency) {
-        shared.guest.ask(Ask::Describe(Position { frequency: frequency.clone(), ..position.clone() }));
+        shared.guest.ask(Ask::Describe(Position { code: code.clone(), name: name.trim().to_string(), frequency: typed("").unwrap_or_default(), ..Position::default() }));
+        positions.push(code);
     }
     shared.guest.ask(Ask::Work { positions: positions.clone(), then: Then::KeepThem });
-    let name = positions.first().map(|code| shared.room.position_name(code).to_string()).unwrap_or_default();
-    if form.tunes_radio && !frequency.is_empty() {
-        app.control.srs.tune_to(&frequency, form.new_name.as_deref().unwrap_or(&name));
-    }
+    app.shared.leaves_radio = !form.tunes_radio;
     let map = app.chart.name.clone();
     app.shared.settings.positions.retain(|(known, _)| *known != map);
     app.shared.settings.positions.insert(0, (map, positions));
