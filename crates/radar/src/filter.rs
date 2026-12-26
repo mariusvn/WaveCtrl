@@ -68,9 +68,10 @@ const CLIMB_MPS: f64 = 15.0;
 /// Sine of the elevation above which a radial speed is left out while the height is not known within that.
 const STEEP_RAY: f64 = 0.35;
 const KNOWN_ALTITUDE_ERROR_M: f64 = 1000.0;
-/// Nothing flies faster, and nobody holds more than so many g between two plots, errors aside.
+/// Nothing flies faster, and nobody holds more than so many g between two plots, that many standard deviations of the speed aside.
 const FASTEST_HELD_MPS: f64 = 850.0;
 const MOST_LOAD_G: f64 = 10.0;
+const HELD_ERRORS: f64 = 3.0;
 
 /// Altitude of an aircraft of which nothing says it, and its error: from the ground to where jets fly.
 const FIRST_ALTITUDE_M: f64 = 5000.0;
@@ -175,6 +176,8 @@ struct Surprise {
 pub(crate) struct Fit {
     /// In squared standard deviations, with room for a hard turn: to compare with `GATE`.
     pub squared: f64,
+    /// Same, for an aircraft that goes on as it does.
+    pub strain: f64,
     pub distance_m: f64,
     /// Minus twice the logarithm of the density of chance there, for each square metre: the smaller the better.
     pub cost: f64,
@@ -481,7 +484,7 @@ impl Movement {
                 likely.min(COST_OF_WRONG_SPEED)
             });
             let cost = surprise.squared + surprise.determinant.ln() + 2.0 * std::f64::consts::TAU.ln() + speed_cost;
-            Fit { squared: surprise.squared, distance_m: surprise.offset[0].hypot(surprise.offset[1]), cost }
+            Fit { squared: surprise.squared, strain: surprise.squared, distance_m: surprise.offset[0].hypot(surprise.offset[1]), cost }
         };
         let flight = self.flight();
         let as_expected = fit_of(flight.in_mood(elapsed_s, flight.restlessness).arrived(elapsed_s), 0.0);
@@ -611,7 +614,7 @@ impl Movement {
 fn is_held(before: &Flight, after: &Flight, elapsed_s: f64) -> bool {
     let change_mps = (after.state[2] - before.state[2]).hypot(after.state[3] - before.state[3]);
     let error_mps = (before.covariance[2][2] + before.covariance[3][3]).max(0.0).sqrt();
-    after.state[2].hypot(after.state[3]) < FASTEST_HELD_MPS && change_mps < MOST_LOAD_G * 9.81 * elapsed_s + 3.0 * error_mps
+    after.state[2].hypot(after.state[3]) < FASTEST_HELD_MPS && change_mps < MOST_LOAD_G * 9.81 * elapsed_s + HELD_ERRORS * error_mps
 }
 
 fn turn_allowance_m(elapsed_s: f64) -> f64 {
