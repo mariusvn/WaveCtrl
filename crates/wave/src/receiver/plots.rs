@@ -135,16 +135,10 @@ impl Receiver {
             peaks.iter().enumerate().all(|(other, that)| other == index || that.cell.abs_diff(peak.cell) > 2 || away(&peak) <= away(that))
         };
         let peak_beams = self.row_beams(map, peak.row);
-        let mut rows: Vec<(f64, usize, f64)> = Vec::with_capacity(map.rows);
-        for row in 0..map.rows {
-            let beams = self.row_beams(map, row);
-            if (beams - peak_beams).abs() <= 1.05 && own(row) {
-                let rate = if self.fits_each_rate { self.dwell.rate_of(map.first_row + row as i64) } else { 0 };
-                rows.push((beams - peak_beams, rate, self.whole_amplitude(map, row, peak.cell)));
-            }
-        }
+        let of_beam = |row: &usize| (self.row_beams(map, *row) - peak_beams).abs() <= 1.05 && own(*row);
+        let rows: Vec<RowOfBeam> = (0..map.rows).filter(of_beam).filter_map(|row| self.row_of_beam(map, row, peak.cell, peak_beams, &of_beam)).collect();
         let (away_beams, by_rate) = self.fit_beam(&rows);
-        let energy: f64 = rows.iter().map(|(_, _, amplitude)| amplitude * amplitude).sum::<f64>().max(1.0);
+        let energy: f64 = rows.iter().map(|row| row.amplitude * row.amplitude).sum::<f64>().max(1.0);
         let offset_cells = self.offset_cells(map, peak, &own);
 
         let place = [radar, DRAW_OF_ERROR, (map.first_row + peak.row as i64) as u64, (map.first_cell + peak.cell as i64) as u64];
@@ -154,8 +148,7 @@ impl Receiver {
 
         let response = cell_response(offset_cells.abs().min(0.5));
         let strongest = by_rate.iter().copied().fold(0.0, f64::max);
-        let level = map.level[map.at(peak.row, peak.cell)] as f64;
-        let strength = strongest * strongest * level / (response * response) / self.gain_of_processing;
+        let strength = strongest * strongest / (response * response) / self.gain_of_processing;
         let radial_speed_mps = if self.measures_speed { self.speed(map, peak, &own) } else { None };
         let best = (0..map.rows)
             .filter(|row| own(*row))
@@ -167,15 +160,37 @@ impl Receiver {
             Processing::Canceller(_) => (RANGE_ERROR_CELLS[1], BEARING_ERROR_BEAMS * (1.0 + 2.0 / self.dwell.rows_per_beam())),
         };
         let both = |fixed: f64, noise: f64| (fixed * fixed + noise * noise).sqrt();
+        let told = self.told_by_beam(&rows, away_beams, &by_rate);
+        let bearing_noise_beams = (bearing_error_beams / energy.sqrt()).max(ERROR_OF_TOLD / told.sqrt()).min(LOST_IN_BEAM);
         Detection {
             range_m,
             range_error_m: both(both(self.error_range_m, (LEAST_ERROR + range_error_cells / energy.sqrt()) * self.cell_m), self.half_width_cells(map, peak, &own, energy) * self.cell_m),
             bearing_deg: bearing_deg.rem_euclid(360.0),
-            bearing_error_deg: both(self.error_bearing_deg, (LEAST_ERROR + bearing_error_beams / energy.sqrt()) * self.beam_width_deg),
+            bearing_error_deg: both(self.error_bearing_deg, (LEAST_ERROR + bearing_noise_beams) * self.beam_width_deg),
             strength_db: to_db(strength),
             radial_speed_mps,
             over_threshold_db: to_db(map.score[map.at(best, peak.cell)] as f64),
         }
+    }
+
+    /// What a row says of an echo in that cell; none when the ground covers the filter where the other rows of its rate have it.
+    fn row_of_beam(&self, map: &Map, row: usize, cell: usize, peak_beams: f64, of_beam: &dyn Fn(&usize) -> bool) -> Option<RowOfBeam> {
+        let rate_of = |row: usize| self.dwell.rate_of(map.first_row + row as i64);
+        let rate = if self.fits_each_rate { rate_of(row) } else { 0 };
+        let at = self.row_beams(map, row) - peak_beams;
+        let count = self.dwell.row(map.first_row + row as i64).pulses;
+        if matches!(self.processing, Processing::Filters(_)) && map.has_filters() && count >= 4 {
+            let of_rate = (0..map.rows).filter(of_beam).filter(|other| rate_of(*other) == rate_of(row));
+            let strongest = of_rate.max_by(|a, b| map.power[map.at(*a, cell)].total_cmp(&map.power[map.at(*b, cell)])).unwrap_or(row);
+            let (wanted, found) = (map.filter[map.at(strongest, cell)] as usize, map.filter[map.at(row, cell)] as usize);
+            let apart = wanted.abs_diff(found);
+            if apart.min(count - apart.min(count)) > 1 {
+                let power = map.power_of_filter(row, cell, wanted);
+                return (power < COVERED).then(|| RowOfBeam { at, rate, amplitude: amplitude(power) as f64, gain: 1.0 });
+            }
+        }
+        let gain = 1.0 / (map.level[map.at(row, cell)].max(1.0) as f64).sqrt();
+        Some(RowOfBeam { at, rate, amplitude: self.whole_amplitude(map, row, cell), gain })
     }
 
     /// Amplitude of a row, with what the next filter holds of the echo when it lies between two.
@@ -202,17 +217,17 @@ impl Receiver {
 
     /// Place of the beam's middle among the rows, and the amplitude of each repetition rate there. Each rate has its own gain, since the
     /// filters do not lose the same: a single one would draw the bearing towards the better rate.
-    fn fit_beam(&self, rows: &[(f64, usize, f64)]) -> (f64, [f64; MOST_RATES]) {
+    fn fit_beam(&self, rows: &[RowOfBeam]) -> (f64, [f64; MOST_RATES]) {
         let fit = |beams: f64| {
             let (mut both, mut own) = ([0f64; MOST_RATES], [0f64; MOST_RATES]);
-            for &(at, rate, amplitude) in rows {
+            for &RowOfBeam { at, rate, amplitude, gain } in rows {
                 let away = at - beams;
-                let expected = exp(-self.fall_of_row * away * away);
+                let expected = gain * exp(-self.fall_of_row * away * away);
                 let rate = rate % MOST_RATES;
                 both[rate] += amplitude * expected;
                 own[rate] += expected * expected;
             }
-            let by_rate: [f64; MOST_RATES] = std::array::from_fn(|rate| both[rate] / own[rate].max(1e-3));
+            let by_rate: [f64; MOST_RATES] = std::array::from_fn(|rate| both[rate] / own[rate].max(1e-9));
             (both.iter().zip(&by_rate).map(|(both, amplitude)| both * amplitude).sum::<f64>(), by_rate)
         };
         let mut middle = 0.0;
@@ -228,6 +243,23 @@ impl Receiver {
             middle += (best as f64 - 4.0 + part) * step;
         }
         (middle, fit(middle).1)
+    }
+
+    /// What the amplitudes of the rows say of the middle of the beam, when that of each rate is not known: the inverse of its variance, for a
+    /// noise of 1. A rate that is nearly blind to that speed says little, and the other alone cannot tell a side from a weaker echo.
+    fn told_by_beam(&self, rows: &[RowOfBeam], middle: f64, by_rate: &[f64; MOST_RATES]) -> f64 {
+        let mut sums = [[0f64; 3]; MOST_RATES];
+        for &RowOfBeam { at, rate, gain, .. } in rows {
+            let away = at - middle;
+            let expected = gain * exp(-self.fall_of_row * away * away);
+            let slope = 2.0 * self.fall_of_row * away * expected;
+            let [own, mixed, steep] = &mut sums[rate % MOST_RATES];
+            *own += expected * expected;
+            *mixed += expected * slope;
+            *steep += slope * slope;
+        }
+        let of_rate = |([own, mixed, steep], amplitude): (&[f64; 3], &f64)| amplitude * amplitude * (steep - mixed * mixed / own.max(1e-9));
+        sums.iter().zip(by_rate).map(of_rate).sum::<f64>().max(1e-3)
     }
 
     /// Where the echo lies between the cells, from the strengths on both sides of the peak: the way back from `cell_response`.
@@ -366,11 +398,28 @@ impl Receiver {
     }
 }
 
+/// A row of the beam that passed over an echo.
+#[derive(Clone, Copy)]
+struct RowOfBeam {
+    /// From the peak, in beams.
+    at: f64,
+    rate: usize,
+    /// Over what is there without the echo.
+    amplitude: f64,
+    /// What the ground there leaves of the amplitude of an echo, once it is told so.
+    gain: f64,
+}
+
+/// Strength of a filter over the noise from which something is in it, though another one was found clearer.
+const COVERED: f32 = 6.0;
 /// Repetition rates that the fit of the beam tells apart.
 const MOST_RATES: usize = 4;
 /// Errors for an echo whose filtered strengths add up to 1, measured over many looks; in range, for filters and for a canceller.
 const BEARING_ERROR_BEAMS: f64 = 0.55;
 const RANGE_ERROR_CELLS: [f64; 2] = [1.3, 0.8];
+/// Same in bearing, for what the rows tell of it once the strength of each rate is to be found too, and the most there is: half a beam.
+const ERROR_OF_TOLD: f64 = 0.87;
+const LOST_IN_BEAM: f64 = 0.6;
 /// Mean square of the distance to its middle, in square cells, of the echo of one point: the most there is, right on a cell. By
 /// `cell_response`.
 const SPREAD_OF_ONE: f64 = 0.314;
