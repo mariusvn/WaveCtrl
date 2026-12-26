@@ -10,15 +10,19 @@ turn. And one can look at it happen, in the inspector (section 7).
 **What does not change.** Rule 1. The same recording gives the same picture, played or jumped to, on one core or eight. The seam for DCS's own detection.
 
 ## 1. The chain
-For each fixed radar, once: its **paths** and its **ground**. For each passage of a beam over a group of aircraft, a **look**:
+For each fixed radar, once: its **ground**. For each passage of a beam over a group of aircraft, a **look**:
 
 | Step | Module of `wave` | What it does | Cost |
 |---|---|---|---|
-| Path | `path` | strength of the wave at any place: relief, curve of the Earth, bent by the air, reflections, diffraction behind ridges. Read in a table along each bearing | under 1 µs a look |
+| Path | `path` | strength of the wave at any place: relief, curve of the Earth, bent by the air, reflections, diffraction behind ridges, in one walk over the ground | 2 µs at 60 NM **[M]** |
 | Body | `body` | 12 scattering centres for each type, computed offline from its shape; summed with their phases for the attitude of that moment (roll and pitch included). Fading and glint come out by themselves. Rotors flash, propellers and engines add lines | 0.17 µs **[M]** |
 | Ground | `ground` | what land and sea send back, cell by cell, from slopes, height and coast | 50 ms once **[M]** |
 | Signal | `receiver` | every pulse of the dwell, as complex samples, for 32 cells: echoes, ground, noise; then the true chain: canceller or filter bank, threshold that adapts to its surroundings, decision between intervals, centroid | 11 µs **[M]** |
 | Transponder | `answer` | way up at 1030 MHz, way down at 1090, lobes, belly antenna hidden in a bank, replies that overlap | 0.18 µs **[M]** |
+
+**The wave equation itself** (parabolic, over the relief) takes 31 ms for one bearing in S band and 131 in L **[M]**: too long to decide each look, and a table made of it
+would freeze a radar that appears in a live mission. It is the reference that `path` is tested against, and the inspector solves it for the bearing one looks at.
+Against it `path` is within 1.6 dB half of the time and 6 dB nine times in ten, at S band in clear or grazing view **[M]**.
 
 A look ends at the same seam as today: a **plot**, with only what that radar measures. Outside the looks, false plots are drawn from the chance that each cell
 of the ground has to pass the threshold.
