@@ -22,12 +22,12 @@ pub const TWICE_BENT_RADIUS_M: f64 = 2.0 * 8_494_667.0;
 
 /// Decibels of a ratio of powers.
 pub fn to_db(ratio: f64) -> f64 {
-    10.0 * ratio.max(1e-30).log10()
+    chance::ln(ratio.max(1e-30)) * (10.0 / std::f64::consts::LN_10)
 }
 
 /// Ratio of powers of decibels.
 pub fn from_db(db: f64) -> f64 {
-    10f64.powf(db / 10.0)
+    chance::exp(db * (std::f64::consts::LN_10 / 10.0))
 }
 
 /// How far the Earth's surface has dropped under the horizontal at that distance.
