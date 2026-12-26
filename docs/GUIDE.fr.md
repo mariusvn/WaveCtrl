@@ -53,7 +53,7 @@ Le programme contient douze théâtres de DCS : Caucase, golfe Persique, Nevada
 - **Les montagnes cachent les avions.** Ce sont les vraies, une hauteur tous les 500 à 800 m, pas celles de DCS : une crête peut cacher un peu plus ou un peu moins. Un fichier `.terrain` à côté de l'enregistrement passe avant ([format](FORMATS.md#terrain-file)). Hors de ces théâtres, la barre d'état indique « Pas de terrain : le relief ne cache rien », et les radars voient comme au-dessus d'une mer plate.
 - **Piste en service.** D'abord la plus longue, puis celle où les radars voient le trafic se poser, ou celle qui est face au vent quand un exercice le donne. Choisissez-en une autre dans la barre d'information ou dans les réglages d'Approche : elle reste.
 - **Radars d'aérodrome.** Un enregistrement ne dit pas quels aérodromes en ont un ; aucun n'en a donc. Dans les réglages d'Approche, **Radar** donne un radar d'approche de 60 NM à l'aérodrome affiché ; l'enregistrement est alors rouvert avec lui. Sans aucun radar dans votre camp, le scope reste vide.
-- Les vrais théâtres n'ont ni secteur, ni point, ni route : il n'y en a que dans l'exercice d'entraînement, sur la Géorgie de l'Ouest.
+- Les vrais théâtres ont leur espace aérien (panneau **Secteurs**), mais ni point ni route : ajoutez ceux de votre groupe avec [un fichier](#les-procédures-de-votre-groupe).
 
 ### Suivre une mission pendant qu'elle se joue
 
@@ -66,7 +66,7 @@ Tacview peut envoyer une mission pendant qu'elle se joue (sa *télémétrie en t
 - Le **Débriefing** reste fermé jusqu'à la fin de la mission, ou jusqu'à ce que vous la quittiez : il vous montrerait l'ennemi.
 - Ce que vous faites pendant une mission en direct n'est pas gardé.
 
-Tout ceci n'a été essayé qu'avec un serveur fabriqué pour l'occasion, pas encore avec un vrai Tacview. Si la liaison échoue, dites-le-nous.
+Tout ceci a été essayé avec DCS et Tacview sur le même ordinateur. Si la liaison échoue, dites-le-nous.
 
 ## Ce que l'écran montre, et ce qu'il ne montre pas
 
@@ -214,7 +214,7 @@ Les codes transpondeur 7500 (détournement), 7600 (panne radio) et 7700 (détres
 
 Les avions militaires arrivent souvent dans l'axe de la piste à 1 500 ft, virent serré au-dessus d'elle (le break), repartent le long de la piste (vent arrière), puis tournent pour se poser. Annoncez-le avec `BL` ou `BR`, avec **Arrive** dans le panneau Vol, ou dans les Réglages d'Approche. Un break que personne n'a annoncé est reconnu aussi.
 
-Approche montre alors le circuit vu de dessus, l'altitude à tenir et la phrase de chaque branche. Si quelqu'un d'autre est en finale, la bande du bas dit comment faire de la place : attendre à l'initial, allonger la vent arrière, remettre les gaz… Sur l'écran de Contrôle, le circuit est un ovale en tirets.
+Approche montre alors le circuit vu de dessus et l'altitude à tenir. Si quelqu'un d'autre est en finale, la bande du bas dit comment faire de la place : attendre à l'initial, allonger la vent arrière, remettre les gaz… Sur l'écran de Contrôle, le circuit est un ovale en tirets.
 
 ## Ce que vos radars couvrent
 

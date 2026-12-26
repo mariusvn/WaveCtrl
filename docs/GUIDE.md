@@ -51,7 +51,7 @@ The program holds twelve theatres of DCS: Caucasus, Persian Gulf, Nevada, Syria,
 - **Mountains hide aircraft.** They are the real ones, one height every 500 to 800 m, not those of DCS: a ridge may hide a little more or a little less. A `.terrain` file beside the recording comes first ([format](FORMATS.md#terrain-file)). Outside these theatres, the status bar says "No terrain: relief hides nothing", and the radars see as over a flat sea.
 - **Runway in use.** The longest one at first, then the one on which the radars see traffic land, or the one that faces the wind when an exercise gives it. Choose another in the information bar or in the settings of Approach: it then stays.
 - **Radars of airfields.** A recording does not say which airfields have one, so none has. In the settings of Approach, **Radar** gives an approach radar of 60 NM to the airfield shown; the recording is opened again with it. Without any radar on your side, the scope stays empty.
-- Real theatres have no sectors, points or airways: they exist only in the practice exercise, over western Georgia.
+- Real theatres come with their airspace (the **Sectors** panel), but without points nor airways: add those of your group from [a file](#the-procedures-of-your-group).
 
 ### Follow a mission while it is flown
 
@@ -64,7 +64,7 @@ Tacview can send a mission while it is flown (its *real-time telemetry*). Choose
 - **Debrief** stays closed until the mission is over, or until you leave it: it would show you the enemy.
 - What you do in a live mission is not saved.
 
-This was only tried with a server made for the purpose, not yet with a real Tacview. If the link fails, please tell us.
+It was tried with DCS and Tacview on the same computer. If the link fails, please tell us.
 
 ## What the scope shows, and what it does not
 
@@ -210,7 +210,7 @@ The transponder codes 7500 (hijack), 7600 (radio failure) and 7700 (emergency) h
 
 Military flights often arrive along the runway axis at 1,500 ft, turn hard over the runway (the break), fly back beside it (downwind), then turn to land. Announce it with `BL` or `BR`, with **Arrives** in the Flight panel, or in the Settings of Approach. A break that nobody announced is recognised too.
 
-Approach then shows the pattern from above, the altitude to hold and the sentence of each leg. When somebody else is on final, the band at the bottom says how to make room: hold at the initial, extend downwind, go around… On the scope of Control, the pattern is a dashed oval.
+Approach then shows the pattern from above and the altitude to hold. When somebody else is on final, the band at the bottom says how to make room: hold at the initial, extend downwind, go around… On the scope of Control, the pattern is a dashed oval.
 
 ## What your radars cover
 
