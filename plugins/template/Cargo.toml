@@ -1,0 +1,19 @@
+[package]
+name = "my-plugin"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+# makes the .wasm file
+crate-type = ["cdylib"]
+
+[dependencies]
+wavectrl-plugin = { git = "https://github.com/mariusvn/WaveCtrl" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+# it builds alone, even in the folder of another project
+[workspace]

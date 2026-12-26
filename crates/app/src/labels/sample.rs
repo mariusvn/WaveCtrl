@@ -153,6 +153,7 @@ pub fn example(kind: FieldKind) -> &'static str {
         FieldKind::IdentityBasis => "SA 09:41",
         FieldKind::DeclaredCount => "x2",
         FieldKind::DeclaredType => "SU27",
+        FieldKind::OfPlugin(_) => "PLUGIN",
     }
 }
 

@@ -2,7 +2,7 @@
 
 use crate::canvas::Canvas;
 use crate::label::layout::{Ground, Layout, Priority, Request, Shape, grown, part_inside, usual_offset};
-use crate::label::{ClickActions, Composed, FieldKind, Ink, LabelContext, LabelKind, LabelProfile, LabelSize, Look, compose_lines, is_about};
+use crate::label::{ClickActions, Composed, FieldKind, Ink, LabelContext, LabelKind, LabelProfile, LabelSize, Look, PluginTexts, compose_lines, is_about};
 use crate::symbol::contact_symbol;
 use crate::theme::at_brightness;
 use crate::{Theme, View, map};
@@ -10,6 +10,7 @@ use egui::{Color32, Pos2, Rect, Stroke, Vec2, vec2};
 use picture::identity::{self, Identity};
 use picture::{Chart, Conflict, Contact, ControlState, Flat, Subject, Track};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Between two graduations of a speed vector.
 const GRADUATION_S: f64 = 60.0;
@@ -99,6 +100,7 @@ pub fn shown_position(track: &Track, at_last_plot: bool) -> Flat {
 pub struct Traffic {
     /// Each track stays where its last plot put it until the next one.
     pub moves_at_turns: bool,
+    pub plugin_texts: Arc<PluginTexts>,
     flights: Vec<Flight>,
     layout: Layout,
     index_of: HashMap<Subject, usize>,
@@ -393,6 +395,7 @@ impl Traffic {
             bullseye: scene.bullseye,
             chart: scene.chart,
             shows_alternate: self.clock_s.rem_euclid(2.0 * ALTERNATION_S) >= ALTERNATION_S,
+            plugin_texts: &self.plugin_texts,
         };
         self.requests.clear();
         self.alternates = false;

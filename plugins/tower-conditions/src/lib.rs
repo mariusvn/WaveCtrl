@@ -131,6 +131,8 @@ impl TowerConditions {
     fn keep(&mut self, name: &str, value: String) {
         // more than 1 MB would be refused: a screen never holds that much
         let _ = store::set(name, &value);
+        // for the other plugins: "tower-conditions/altimeter"
+        let _ = messages::send(name, &value);
         self.kept.insert(name.to_string(), value);
     }
 
@@ -456,6 +458,9 @@ impl TowerConditions {
         for name in of_runways.chain(others).collect::<Vec<_>>() {
             if !self.kept.contains_key(&name) {
                 let value = store::get(&name).unwrap_or_default();
+                if !value.is_empty() {
+                    let _ = messages::send(&name, &value);
+                }
                 self.kept.insert(name, value);
             }
         }

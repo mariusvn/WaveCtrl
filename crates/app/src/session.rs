@@ -8,6 +8,7 @@ use crate::saved_session::{self, SavedSession};
 use crate::theatres;
 use i18n::tr;
 use picture::chart::AirfieldRadar;
+use picture::conflict::Minima;
 use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM, distance_m};
 use picture::surface::{self, Occupied, Plan, RunwayAxis};
 use picture::{Board, Chart, Command, Conflict, Contact, Exercise, Flat, FlightPlan, MapFile, Order, Picture, Placement, Procedures, Subject, Work};
@@ -127,6 +128,8 @@ pub struct Session {
     pub contacts: Vec<Contact>,
     /// The soonest first, those of flights the controller works on.
     pub conflicts: Vec<Conflict>,
+    /// Of the conflict alert: `use_minima` changes them.
+    pub minima: Minima,
     /// Pairs whose alert was acknowledged: still red on the scope, without the box.
     pub acknowledged: Vec<[Subject; 2]>,
     /// Runways where an aircraft is.
@@ -395,6 +398,7 @@ impl Session {
             works: HashMap::new(),
             contacts: Vec::new(),
             conflicts: Vec::new(),
+            minima: Minima::default(),
             acknowledged: Vec::new(),
             busy_runways: Vec::new(),
             occupied: Vec::new(),
@@ -430,7 +434,7 @@ impl Session {
         self.follow_runways();
         self.works = self.board.works_at(self.moment.picture.time_s);
         self.contacts = picture::flight::contacts(&self.moment.picture, &self.plans, &self.works);
-        self.conflicts = picture::conflict::find(&self.contacts, &self.chart.airfields);
+        self.conflicts = picture::conflict::find(&self.contacts, &self.chart.airfields, self.minima);
         let targets = &self.moment.picture.surface;
         self.occupied = surface::occupied(&self.chart, &self.plans_of_airports, targets, &self.contacts);
         self.busy_runways = surface::busy(&self.chart, &self.plans_of_airports, targets);
@@ -465,6 +469,13 @@ impl Session {
             self.decided_runways.push(airfield);
         }
         self.follow();
+    }
+
+    pub fn use_minima(&mut self, minima: Minima) {
+        if self.minima != minima {
+            self.minima = minima;
+            self.follow();
+        }
     }
 
     /// Same as `Opened::read_plans`, once DCS is elsewhere: a moment of the interface's thread, after a click.

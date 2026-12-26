@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/app", "crates/feed", "crates/picture", "crates/radar", "crates/scope", "crates/plugin", "crates/srs", "crates/wavectrl-plugin", "crates/world"]
 # each builds alone, for WebAssembly
-exclude = ["plugins", "crates/plugin/tests/unruly"]
+exclude = ["plugins", "crates/plugin/tests/intruder", "crates/plugin/tests/unruly"]
 
 # Shared with rosm and landleft, all pinned to the same commit (CLAUDE.md, "Casing")
 [workspace.dependencies]

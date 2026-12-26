@@ -98,11 +98,17 @@ The two cross-builds were made again with the live missions and the twelve theat
 
 The graphics card's own time was not measured: this machine has none.
 
+## Plugins, steps 2 to 4 (P3, P4)
+Works: drawings and tools on the scope; orders, alerts, fields of labels, words of the command line and minima of the conflict alert; messages between plugins, asked by the owner on the way; a guide for authors, a template, and a contract frozen as 1.0.0. Two more examples: `intercept-line` and `altitude-watch`.
+Chosen: what `docs/PLUGINS.md` proposed for the questions left open. Orders need a permission, the status bar names the plugin, Undo takes them back; minima only grow, and the level menu and the separation circle follow them. An end of a drawing is attached to a contact, so that a line does not lag behind the traffic between two events. A field of a label keeps its place in the profile when its plugin is away. `picture-changed` also comes after orders: in pause, a plugin did not see its own.
+Checked: in the window, an intercept followed while time ran, a level bust with its box, its label, its order and its undo. Tests: what was not asked for is refused, limits hold, a plugin built with 1.0.0 is kept and must still run, the contract is compared with the one of 1.0.0.
+Missing: the crate is ready and not published (it needs the account of the owner); nobody else wrote a plugin with the guide yet; Linux and macOS were not tried. Plugins built before 1.0.0 are refused: build them again.
+
 ## Plugins, step 1 (P3, P4)
 Works: `docs/PLUGINS.md`, step 1: one `.wasm` file each, on a thread of its own, that reads the picture and the chart, docks up to four panels and keeps its settings; the list of plugins; `--plugin` for who writes one. Two more things than planned. The network, allowed by the owner: the plugin names its hosts, the user reads them, all others are refused, redirections included. Screens that a plugin draws itself, with its colours, the fonts of the computer and fields to type in: the group wants the screen of the conditions of its tower as it is, in the look of Windows XP, in place of the shared sheet that did it until now. Its first version let every text be typed over, as a sheet does: the owner wanted an interface, so texts are fixed, switches switch, and only numbers are typed, in a dialog. Its layout follows a blurred photograph; what could not be read there (the equipment, "Dep Roll", the three blue boxes) was chosen.
 Checked: a plugin made for it panics, loops for ever, takes all the memory, forgets what it draws, talks abroad: each time it is stopped or refused, and another one goes on. No contact is given that the picture does not have, and the dependency test covers both crates. The network was also tried with a public page of Google.
 Cost: the program grows from 49 to 65 MB; the first build is some minutes longer.
-Missing: Linux and macOS were not tried; steps 2 to 4. `tower-conditions` is one for each controller: sharing it between them waits for the server.
+Missing: Linux and macOS were not tried. `tower-conditions` is one for each controller: sharing it between them waits for the server.
 
 ## Without DCS
 Asked by the owner, whose group will often control from a computer that does not have it.

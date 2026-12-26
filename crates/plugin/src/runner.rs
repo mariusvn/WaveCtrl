@@ -2,7 +2,8 @@
 
 use crate::network::Answer;
 use crate::sandbox::{self, State, subject_out};
-use crate::{About, Event, Fault, LONGEST_MS, Permission, Published, Refusal, Snapshot, Status};
+use crate::{About, Event, Fault, Gesture, LONGEST_MS, Letter, MOST_WAITING_LETTERS, Permission, Pointer, Published, Refusal, Shown, Snapshot, Status};
+use picture::Order;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +17,9 @@ pub enum Message {
     /// There is a new snapshot. Sent once however many come: a late plugin only reads the newest.
     Picture,
     Event(Event),
+    Letter(Letter),
+    /// The mouse moved, a tool in hand: as `Picture`.
+    Pointed,
     Turn { is_on: bool },
     /// Reads the file again.
     Reload,
@@ -29,7 +33,13 @@ pub struct Plugin {
     messages: Sender<Message>,
     snapshot: Arc<Mutex<Arc<Snapshot>>>,
     is_picture_waiting: Arc<AtomicBool>,
+    /// The newest move of the mouse that it has not been told yet.
+    move_waiting: Arc<Mutex<Option<Event>>>,
     published: Arc<Mutex<Published>>,
+    /// Given and not taken by the program yet.
+    gestures: Arc<Mutex<Vec<Gesture>>>,
+    /// Sent and not carried yet.
+    letters: Arc<Mutex<Vec<Letter>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -41,14 +51,17 @@ impl Plugin {
     /// called when there is something new to show.
     pub fn open(path: &Path, store: Option<PathBuf>, repaint: impl Fn() + Send + 'static) -> Plugin {
         let (messages, received) = channel();
-        let plugin = Plugin { path: path.to_path_buf(), messages: messages.clone(), snapshot: Arc::default(), is_picture_waiting: Arc::default(), published: Arc::default() };
+        let plugin = Plugin { path: path.to_path_buf(), messages: messages.clone(), snapshot: Arc::default(), is_picture_waiting: Arc::default(), move_waiting: Arc::default(), published: Arc::default(), gestures: Arc::default(), letters: Arc::default() };
         let runner = Runner {
             path: path.to_path_buf(),
             store_path: store,
             messages,
             snapshot: plugin.snapshot.clone(),
             is_picture_waiting: plugin.is_picture_waiting.clone(),
+            move_waiting: plugin.move_waiting.clone(),
             published: plugin.published.clone(),
+            gestures: plugin.gestures.clone(),
+            letters: plugin.letters.clone(),
             repaint: Box::new(repaint),
             component: None,
             running: None,
@@ -83,6 +96,28 @@ impl Plugin {
         self.send(Message::Event(event));
     }
 
+    /// As `tell`, for a mouse that moves more often than a plugin may answer.
+    pub fn point(&self, id: String, pointer: Pointer, snapshot: Arc<Snapshot>) {
+        *lock(&self.snapshot) = snapshot;
+        if lock(&self.move_waiting).replace(Event::ToolMoved { id, pointer }).is_none() {
+            self.send(Message::Pointed);
+        }
+    }
+
+    /// What it gave since the last time, the oldest first.
+    pub fn take_gestures(&self) -> Vec<Gesture> {
+        std::mem::take(&mut lock(&self.gestures))
+    }
+
+    pub(crate) fn take_letters(&self) -> Vec<Letter> {
+        std::mem::take(&mut lock(&self.letters))
+    }
+
+    /// Of another plugin.
+    pub(crate) fn hear(&self, letter: Letter) {
+        self.send(Message::Letter(letter));
+    }
+
     pub fn published(&self) -> Published {
         lock(&self.published).clone()
     }
@@ -115,7 +150,10 @@ struct Runner {
     messages: Sender<Message>,
     snapshot: Arc<Mutex<Arc<Snapshot>>>,
     is_picture_waiting: Arc<AtomicBool>,
+    move_waiting: Arc<Mutex<Option<Event>>>,
     published: Arc<Mutex<Published>>,
+    gestures: Arc<Mutex<Vec<Gesture>>>,
+    letters: Arc<Mutex<Vec<Letter>>>,
     repaint: Box<dyn Fn() + Send>,
     component: Option<(Component, About)>,
     running: Option<Running>,
@@ -168,16 +206,11 @@ impl Runner {
                     self.is_picture_waiting.store(false, Ordering::Release);
                     self.give("picture-changed", String::new(), None, String::new());
                 }
-                Message::Event(event) => {
-                    let (kind, id, subject, value) = match event {
-                        Event::Jumped => ("jumped", String::new(), None, String::new()),
-                        Event::SessionOpened => ("session-opened", String::new(), None, String::new()),
-                        Event::SessionClosed => ("session-closed", String::new(), None, String::new()),
-                        Event::Selected(subject) => ("selected", String::new(), subject, String::new()),
-                        Event::Clicked(id) => ("clicked", id, None, String::new()),
-                        Event::Changed { id, value } => ("changed", id, None, value),
-                    };
-                    self.give(kind, id, subject, value);
+                Message::Event(event) => self.tell(event),
+                Message::Letter(Letter { topic, text }) => self.give("message", topic, None, text),
+                Message::Pointed => {
+                    let moved = lock(&self.move_waiting).take();
+                    moved.into_iter().for_each(|event| self.tell(event));
                 }
                 Message::Answer { run, id, answer } => {
                     if let Some(running) = self.running.as_mut().filter(|_| run == self.run) {
@@ -213,11 +246,11 @@ impl Runner {
         let Some((component, about)) = &self.component else { return };
         self.run += 1;
         let stored = self.store_path.as_ref().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        let state = State::new(lock(&self.snapshot).clone(), &about.permissions, stored, self.messages.clone(), self.run);
+        let state = State::new(lock(&self.snapshot).clone(), &about.id, &about.permissions, stored, self.messages.clone(), self.run);
         match instantiate(component, state) {
             Ok((store, exported)) => {
                 self.running = Some(Running { store, exported });
-                self.publish(|published| (published.status, published.longest_ms) = (Status::Running, 0.0));
+                self.publish(|published| (published.status, published.longest_ms, published.run) = (Status::Running, 0.0, self.run));
                 self.call(|exported, store| exported.call_start(store));
             }
             Err(e) => self.publish(|published| published.status = Status::Stopped(Fault::Failed(e.root_cause().to_string()))),
@@ -226,8 +259,12 @@ impl Runner {
 
     fn stop(&mut self) {
         self.running = None;
+        // it is off: nothing more is given in its name
+        lock(&self.gestures).clear();
+        lock(&self.letters).clear();
         self.publish(|published| {
-            published.panels.clear();
+            published.shown = Shown::default();
+            published.revision += 1;
             // a refused file stays refused
             if matches!(published.status, Status::Running | Status::Stopped(_)) {
                 published.status = Status::Off;
@@ -235,8 +272,34 @@ impl Runner {
         });
     }
 
+    fn tell(&mut self, event: Event) {
+        let nothing = String::new;
+        match event {
+            Event::Jumped => self.give("jumped", nothing(), None, nothing()),
+            Event::SessionOpened => self.give("session-opened", nothing(), None, nothing()),
+            Event::SessionClosed => self.give("session-closed", nothing(), None, nothing()),
+            Event::Selected(subject) => self.give("selected", nothing(), subject, nothing()),
+            Event::Clicked(id) => self.give("clicked", id, None, nothing()),
+            Event::Changed { id, value } => self.give("changed", id, None, value),
+            Event::ToolStarted(id) => self.give("tool-started", id, None, nothing()),
+            Event::ToolMoved { id, pointer } => self.give_at("tool-moved", id, pointer.contact, Some(pointer.place), nothing()),
+            Event::ToolClicked { id, pointer, is_secondary } => self.give_at("tool-clicked", id, pointer.contact, Some(pointer.place), if is_secondary { "secondary".into() } else { nothing() }),
+            Event::ToolEnded(id) => self.give("tool-ended", id, None, nothing()),
+            Event::OrderGiven { about, order } => {
+                if let Some((kind, value)) = words_of(&order) {
+                    self.give("order-given", kind.into(), Some(about), value);
+                }
+            }
+            Event::Command { word, about, rest } => self.give("command", word, about, rest),
+        }
+    }
+
     fn give(&mut self, kind: &str, id: String, subject: Option<picture::Subject>, value: String) {
-        let event = sandbox::wavectrl::plugin::types::Event { kind: kind.into(), id, subject: subject.as_ref().map(subject_out), value };
+        self.give_at(kind, id, subject, None, value);
+    }
+
+    fn give_at(&mut self, kind: &str, id: String, subject: Option<picture::Subject>, place: Option<picture::Flat>, value: String) {
+        let event = sandbox::wavectrl::plugin::types::Event { kind: kind.into(), id, subject: subject.as_ref().map(subject_out), place: place.map(sandbox::place), value };
         self.call(|exported, store| exported.call_handle(store, &event));
     }
 
@@ -249,26 +312,35 @@ impl Runner {
         let result = within_time(&mut running.store, |store| work(&running.exported, store));
         let took_ms = start.elapsed().as_secs_f32() * 1000.0;
         let state = running.store.data_mut();
-        let (panels, log) = (state.panels.clone(), state.log.clone());
+        let (shown, log) = (state.shown.clone(), state.log.clone());
         if std::mem::take(&mut state.is_stored_changed) && let Some(path) = &self.store_path {
             keep(path, &state.stored);
         }
+        let (gestures, letters) = (std::mem::take(&mut state.gestures), std::mem::take(&mut state.letters));
         let fault = result.err().map(|error| fault_of(&error, state.last_words.take()));
+        let gives = fault.is_none() && !(gestures.is_empty() && letters.is_empty());
         if fault.is_some() {
             self.running = None;
+        } else {
+            lock(&self.gestures).extend(gestures);
+            let mut waiting = lock(&self.letters);
+            let room = MOST_WAITING_LETTERS.saturating_sub(waiting.len());
+            waiting.extend(letters.into_iter().take(room));
         }
         let is_new = {
             let mut published = lock(&self.published);
-            let is_new = fault.is_some() || published.panels != panels || published.log != log;
+            let is_shown_new = fault.is_some() || published.shown != shown;
+            published.revision += u64::from(is_shown_new);
+            let is_new = is_shown_new || gives || published.log != log;
             // forgets slowly the longest one
             published.longest_ms = took_ms.max(published.longest_ms * 0.98);
             published.log = log;
             match fault {
                 Some(fault) => {
-                    published.panels.clear();
+                    published.shown = Shown::default();
                     published.status = Status::Stopped(fault);
                 }
-                None => published.panels = panels,
+                None => published.shown = shown,
             }
             is_new
         };
@@ -276,6 +348,23 @@ impl Runner {
             (self.repaint)();
         }
     }
+}
+
+/// As the contract names the orders; none for those that it does not.
+fn words_of(order: &Order) -> Option<(&'static str, String)> {
+    let written = |number: &Option<u16>| number.map(|number| number.to_string()).unwrap_or_default();
+    Some(match order {
+        Order::Assume => ("assume", String::new()),
+        Order::Release => ("release", String::new()),
+        Order::Transfer(sector) => ("transfer", sector.clone()),
+        Order::Level(level) => ("level", level.to_string()),
+        Order::Heading(heading) => ("heading", written(heading)),
+        Order::Speed(speed) => ("speed", written(speed)),
+        Order::Direct(point) => ("direct", point.clone()),
+        Order::ExitLevel(level) => ("exit-level", level.to_string()),
+        Order::Note(text) => ("note", text.clone()),
+        _ => return None,
+    })
 }
 
 fn fault_of(error: &wasmtime::Error, last_words: Option<String>) -> Fault {
@@ -312,7 +401,7 @@ fn read(path: &Path, messages: Sender<Message>) -> Result<(Component, About), Re
     };
     let component = Component::from_binary(engine(), &bytes).map_err(|e| not_a_plugin(e.root_cause().to_string()))?;
     // it sees nothing and may do nothing yet
-    let state = State::new(Arc::default(), &[], BTreeMap::new(), messages, 0);
+    let state = State::new(Arc::default(), "", &[], BTreeMap::new(), messages, 0);
     let (mut store, exported) = instantiate(&component, state).map_err(|e| Refusal::NeedsNewer(e.root_cause().to_string()))?;
     let mut said = None;
     within_time(&mut store, |store| {

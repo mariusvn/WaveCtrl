@@ -4,6 +4,7 @@
 use crate::app::App;
 use egui::{Color32, FontId, Key, Ui};
 use i18n::tr;
+use plugin::CommandWord;
 use picture::{Approach, BreakSide, Chart, Contact, ControlState, Identity, Order, Subject};
 use ui::theme;
 
@@ -17,6 +18,14 @@ pub struct CommandLine {
     sent: Vec<String>,
     /// How many steps back in `sent`.
     recalled: usize,
+}
+
+impl CommandLine {
+    /// Kept for the up arrow, and the line is empty again.
+    fn sent(&mut self) {
+        self.sent.push(std::mem::take(&mut self.text));
+        self.recalled = 0;
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -131,6 +140,20 @@ pub fn parse(text: &str, contacts: &[Contact], selected: Option<&Subject>, chart
     Ok(Understood { subject: contact.subject(), name: contact.name(), orders })
 }
 
+/// `WATCH 300` or `ENFLD11 WATCH 300`, where a plugin added the word: its place in `words`, the flight, and what follows. The name of a flight
+/// and the words of the program come first.
+fn of_plugin<'a>(text: &'a str, contacts: &[Contact], selected: Option<&Subject>, words: &[CommandWord]) -> Option<(usize, Option<Subject>, &'a str)> {
+    let split = |text: &'a str| text.split_once(char::is_whitespace).map_or((text, ""), |(word, rest)| (word, rest.trim()));
+    let is_ours = |word: &str| declared(word).is_some() || ["COUNT", "TYPE"].contains(&word);
+    let place = |word: &str| words.iter().position(|one| one.word.eq_ignore_ascii_case(word)).filter(|_| !is_ours(&word.to_uppercase()));
+    let (first, rest) = split(text.trim());
+    if let Some(contact) = find(first, contacts) {
+        let (second, rest) = split(rest);
+        return place(second).map(|index| (index, Some(contact.subject()), rest));
+    }
+    place(first).map(|index| (index, selected.cloned(), rest))
+}
+
 /// Every word, for whoever types "?".
 fn all_words() -> [(&'static str, &'static str); 16] {
     [
@@ -154,14 +177,14 @@ fn all_words() -> [(&'static str, &'static str); 16] {
 }
 
 /// The list of the words, above the line.
-fn show_words(ui: &Ui, line: egui::Rect) {
+fn show_words(ui: &Ui, line: egui::Rect, of_plugins: &[CommandWord]) {
     let area = egui::Area::new(egui::Id::new("command-words")).order(egui::Order::Foreground).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(line.left_top() + egui::vec2(0.0, -8.0)).interactable(false);
     area.show(ui.ctx(), |ui| {
         ui::dialog::frame().corner_radius(3).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
             ui.label(egui::RichText::new(tr!("A callsign, or nothing for the selected flight, then one or several orders")).font(theme::semibold(12.0)));
             ui.add_space(4.0);
             egui::Grid::new("command-words-grid").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {
-                for (word, meaning) in all_words() {
+                for (word, meaning) in all_words().into_iter().chain(of_plugins.iter().map(|one| (one.word.as_str(), one.help.as_str()))) {
                     ui.label(egui::RichText::new(word).color(theme::SEL_TEXT));
                     ui.label(egui::RichText::new(meaning).color(theme::TEXT));
                     ui.end_row();
@@ -205,12 +228,22 @@ fn contents(app: &mut App, ui: &mut Ui) {
     // alone, or after a callsign: a note may end with one
     let mut words = app.work.command.text.split_whitespace();
     if matches!([words.next(), words.next(), words.next()], [Some("?"), None, None] | [Some(_), Some("?"), None]) {
-        show_words(ui, field.rect);
+        show_words(ui, field.rect, &app.plugins.words);
         return;
     }
     let is_sent = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
     let Some(session) = &app.session else { return };
     if app.work.command.text.trim().is_empty() {
+        return;
+    }
+    if let Some((index, about, rest)) = of_plugin(&app.work.command.text, &session.contacts, app.selected.as_ref(), &app.plugins.words) {
+        ui.label(egui::RichText::new(&app.plugins.words[index].help).color(theme::WEAK));
+        ui.label(egui::RichText::new(tr!("Enter to send")).color(Color32::from_rgb(0x6f, 0x76, 0x7f)));
+        if is_sent {
+            let rest = rest.to_string();
+            crate::plugins::command(app, index, about, rest);
+            app.work.command.sent();
+        }
         return;
     }
     let understood = parse(&app.work.command.text, &session.contacts, app.selected.as_ref(), &app.chart);
@@ -240,9 +273,7 @@ fn contents(app: &mut App, ui: &mut Ui) {
             if !understood.orders.is_empty() {
                 super::give_together(app, &understood.subject, understood.orders);
             }
-            let line = &mut app.work.command;
-            line.sent.push(std::mem::take(&mut line.text));
-            line.recalled = 0;
+            app.work.command.sent();
         }
         // kept, to be corrected
         Err(_) => app.work.command.asks_focus = true,
@@ -287,6 +318,17 @@ mod tests {
         assert_eq!(read("SI", Some("HAWG41")), read("HAWG41 SI", None));
         assert_eq!(read("HAWG41 SI", None), Ok(("HAWG41".into(), vec![Order::Approach(Approach::Straight)])));
         assert_eq!(read("HAWG41", None), Ok(("HAWG41".into(), vec![])));
+    }
+
+    #[test]
+    fn a_word_of_a_plugin_comes_after_those_of_the_program() {
+        let words = ["WATCH", "HOSTILE", "HERKY"].map(|word| CommandWord { word: word.into(), help: String::new() });
+        let selected = Subject::Callsign("HAWG41".into());
+        let read = |text| of_plugin(text, &contacts(), Some(&selected), &words);
+        assert_eq!(read("watch  300 ft"), Some((0, Some(selected.clone()), "300 ft")));
+        assert_eq!(read("ENFLD11 Watch"), Some((0, Some(Subject::Callsign("ENFLD11".into())), "")));
+        // an order, a flight that begins so, a level
+        assert_eq!(["P4033 hostile", "HERKY 3", "ENFLD11 C160", ""].map(read), [const { None }; 4]);
     }
 
     #[test]

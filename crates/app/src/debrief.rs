@@ -71,7 +71,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if contacts.is_some() {
         std::mem::swap(&mut app.traffic, &mut app.debrief.empty_traffic);
     }
-    let (response, click) = crate::scope_area::show(app, ui, contacts, |_, _| {}, |app, canvas| draw_hidden(app, canvas, &on_scope));
+    let (response, click) = crate::scope_area::show(app, ui, contacts, crate::plugins::on_scope::draw, |app, canvas| draw_hidden(app, canvas, &on_scope));
     if let Some(at) = click.as_ref().and(response.interact_pointer_pos())
         && let Some(unseen) = on_scope.iter().find(|unseen| unseen.is_at(at))
     {

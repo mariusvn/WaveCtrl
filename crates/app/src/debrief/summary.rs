@@ -51,7 +51,7 @@ impl Summary {
                     return;
                 }
                 let contacts = picture::flight::contacts(&replay.picture_at(time_s), &plans, &board.works_at(time_s));
-                if picture::conflict::find(&contacts, &chart.airfields).is_empty() {
+                if picture::conflict::find(&contacts, &chart.airfields, picture::conflict::Minima::default()).is_empty() {
                     continue;
                 }
                 match found.conflicts.last_mut().filter(|last| time_s - last.1 <= STEP_S) {

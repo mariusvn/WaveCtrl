@@ -3,7 +3,7 @@
 use crate::app::App;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Ui, Vec2};
 use i18n::tr;
-use picture::conflict::{LevelProbe, Near};
+use picture::conflict::{LevelProbe, Minima, Near};
 use picture::{Contact, Identity, Order, Subject, geometry};
 use ui::theme;
 
@@ -92,14 +92,14 @@ fn title(kind: MenuKind) -> &'static str {
     }
 }
 
-fn level_rows(contact: &Contact, contacts: &[Contact], is_exit: bool) -> Vec<Row> {
+fn level_rows(contact: &Contact, contacts: &[Contact], minima: Minima, is_exit: bool) -> Vec<Row> {
     // around the middle of the list when nobody ever gave it a level
     const USUAL_LEVEL: u16 = 100;
     let measured = contact.track.flight_level().filter(|_| contact.track.coasting_s.is_none()).map(|level| level.clamp(0, 600) as u16 / 10 * 10);
     let current = if is_exit { contact.exit_level() } else { contact.work.cleared_level }.or(measured);
     let centre = current.unwrap_or(USUAL_LEVEL) / 10;
     let levels = (centre.saturating_sub(10).max(1)..=(centre + 10).min(60)).rev().map(|tens| tens * 10);
-    let probe = LevelProbe::new(contact, contacts);
+    let probe = LevelProbe::new(contact, contacts, minima);
     let row = |level: u16| {
         let is_current = current == Some(level);
         let row = Row::plain(format!("{level:03}"), if is_exit { Order::ExitLevel(level) } else { Order::Level(level) }).current(is_current);
@@ -208,8 +208,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // lost by the radars meanwhile: nothing can be given any more
     let Some(contact) = session.contact(&menu.subject) else { return app.work.menu = None };
     let rows = match menu.kind {
-        MenuKind::Level => level_rows(contact, &session.contacts, false),
-        MenuKind::ExitLevel => level_rows(contact, &session.contacts, true),
+        MenuKind::Level => level_rows(contact, &session.contacts, session.minima, false),
+        MenuKind::ExitLevel => level_rows(contact, &session.contacts, session.minima, true),
         MenuKind::Heading => heading_rows(contact, app.chart.variation_deg),
         MenuKind::Speed => speed_rows(contact),
         MenuKind::Direct => direct_rows(contact, &app.chart),

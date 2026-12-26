@@ -1,11 +1,13 @@
 [package]
 name = "wavectrl-plugin"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 description = "Write a plugin for WaveCtrl, air traffic control for DCS World"
 repository = "https://github.com/mariusvn/WaveCtrl"
-publish = false
+readme = "README.md"
+keywords = ["dcs", "atc", "wavectrl", "plugin", "wasm"]
+categories = ["wasm", "simulation"]
 
 [dependencies]
 wit-bindgen = "0.64.1"

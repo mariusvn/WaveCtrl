@@ -254,9 +254,11 @@ The program alone never says more than friend. Suspect and hostile are always yo
 
 ## Plugins
 
-A plugin adds panels to WaveCtrl. It is one `.wasm` file. **Tools > Plugins… > Add a Plugin…** takes it, then **Turn On** starts it: read first, in yellow, which sites it talks to. A plugin sees what you see, never what your radars do not; it cannot touch your files, and if it fails, it is stopped and the radar goes on. Up to four of their panels are shown at once, in Control and Approach. They move, close and leave for another screen as the others do.
+A plugin adds panels, tools, alerts, fields of labels or words of the command line to WaveCtrl. It is one `.wasm` file. **Tools > Plugins… > Add a Plugin…** takes it, then **Turn On** starts it: read first, in yellow, what it asks: to talk to a site, to raise alerts, to give orders in your name. Ctrl+Z takes its orders back as yours. A plugin sees what you see, never what your radars do not; it cannot touch your files, and if it fails, it is stopped and the radar goes on. Up to four of their panels are shown at once, in Control and Approach. They move, close and leave for another screen as the others do.
 
-Two come with the source code: `plugins/closest-pairs`, and `plugins/tower-conditions`, the screen of an old military tower. On that one, a click on a wind, the altimeter, the ceiling or the visibility opens a dialog to set it; a click on a runway, a pattern, the departures or a piece of equipment switches it; the arrows change the letter of the ATIS, and **Runway** at the top follows the radar or chooses an end. How to build them, and to write yours: [PLUGINS.md](PLUGINS.md).
+Its tools are in the strip on the left of the scope, its fields in the view Labels, its words in the list that `?` opens.
+
+Four come with the source code. `closest-pairs` lists the aircraft that are the closest to each other. `intercept-line` is a tool: click a fighter, then its target, and read the heading, the distance and the time to meet it; right click to start again. `altitude-watch` warns when a flight leaves the level you cleared it to, and one click clears it to where it is; `BUST 400` in the command line warns at 400 feet. `tower-conditions` is the screen of an old military tower. On that one, a click on a wind, the altimeter, the ceiling or the visibility opens a dialog to set it; a click on a runway, a pattern, the departures or a piece of equipment switches it; the arrows change the letter of the ATIS, and **Runway** at the top follows the radar or chooses an end. How to build them, and to write yours: [WRITING_PLUGINS.md](WRITING_PLUGINS.md).
 
 ## Views and keys
 

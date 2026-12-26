@@ -1,0 +1,316 @@
+package wavectrl:plugin@1.0.0;
+
+/// Frozen since 1.0: nothing is taken out or changed before a 2.0, and records, enums and variants never grow. Whatever comes later is a new
+/// function or a new interface, so that a plugin built today still runs. `crates/plugin/tests/frozen` holds what was promised.
+///
+/// What the other interfaces share.
+interface types {
+  /// Metres east and north on the simulator's flat map.
+  record place { east-m: f64, north-m: f64 }
+
+  /// A flight by its callsign, an echo without a plan by its track.
+  variant subject { callsign(string), track(u32) }
+
+  enum control-state { not-concerned, announced, assumed, concerned }
+
+  enum identity { pending, unknown, assumed-friend, friend, neutral, suspect, hostile }
+
+  /// Never a colour: themes and colour-blind palettes decide. `alert` is for what needs action now.
+  enum tone { normal, weak, accent, good, caution, alert }
+
+  /// What the scope shows of an aircraft. `none`: no radar nor controller gave it.
+  record contact {
+    subject: subject,
+    name: string,
+    position: place,
+    speed-kt: option<f64>,
+    /// From true north.
+    course-deg: option<f64>,
+    altitude-ft: option<f64>,
+    climb-fpm: option<f64>,
+    /// Digits as written: 4201.
+    code: option<u16>,
+    /// Seconds since the last plot, when no radar refreshes it any more.
+    coasting-s: option<f64>,
+    state: control-state,
+    identity: identity,
+  }
+
+  /// `kind` is a word, so that new ones break nobody: the crate turns it into an enum.
+  record event {
+    kind: string,
+    /// Of the button, field or request that it is about.
+    id: string,
+    subject: option<subject>,
+    /// Under the mouse, for a tool.
+    place: option<place>,
+    value: string,
+  }
+}
+
+/// What the controller sees, and nothing else.
+interface picture {
+  use types.{contact, place, subject};
+
+  record flight-plan {
+    callsign: string,
+    /// "Enfield 1-1".
+    spoken: string,
+    aircraft-type: string,
+    aircraft-count: u8,
+    code: option<u16>,
+    origin: string,
+    destination: string,
+    entry-point: string,
+    /// Hundreds of feet, as every level.
+    entry-level: option<u16>,
+    exit-point: string,
+    exit-level: option<u16>,
+  }
+
+  /// What the controller told a flight.
+  record flight-clearance {
+    level: option<u16>,
+    /// Magnetic degrees.
+    heading: option<u16>,
+    /// Knots.
+    speed: option<u16>,
+    direct: option<string>,
+    exit-level: option<u16>,
+    note: option<string>,
+  }
+
+  record radar { name: string, kind: string, position: place, is-working: bool, contacts: u32, range-m: f64 }
+
+  record conflict { one: subject, other: subject, in-s: f64, closest-nm: f64, vertical-ft: f64 }
+
+  /// Since the start of the recording or of the mission.
+  time-s: func() -> f64;
+  /// Whether a mission is being followed while it is flown.
+  is-live: func() -> bool;
+  contacts: func() -> list<contact>;
+  selected: func() -> option<subject>;
+  /// Former positions, the newest first, one every 12 seconds.
+  history: func(about: subject) -> list<place>;
+  plan: func(about: subject) -> option<flight-plan>;
+  clearance: func(about: subject) -> option<flight-clearance>;
+  radars: func() -> list<radar>;
+  conflicts: func() -> list<conflict>;
+}
+
+interface chart {
+  use types.{place};
+
+  record airfield { code: string, name: string, position: place, elevation-ft: f64, runway: string, runway-heading-deg: f64 }
+  record point { name: string, position: place }
+  record sector { code: string, name: string, frequency: string, limits: list<place> }
+
+  name: func() -> string;
+  airfields: func() -> list<airfield>;
+  points: func() -> list<point>;
+  sectors: func() -> list<sector>;
+  own-sector: func() -> string;
+  bullseye: func() -> option<place>;
+  magnetic-variation-deg: func() -> f64;
+  latitude-longitude: func(of: place) -> tuple<f64, f64>;
+}
+
+interface panels {
+  use types.{subject, tone};
+
+  /// Filled, then shown in one go in place of the former one.
+  resource panel {
+    constructor(id: string, title: string);
+    heading: func(text: string);
+    text: func(text: string, tone: tone);
+    pair: func(label: string, value: string, tone: tone);
+    button: func(id: string, label: string);
+    toggle: func(id: string, label: string, is-on: bool);
+    slider: func(id: string, label: string, value: f64, minimum: f64, maximum: f64);
+    field: func(id: string, label: string, value: string);
+    /// A click on a row selects its subject.
+    table: func(columns: list<string>, rows: list<tuple<option<subject>, list<string>>>);
+    show: func();
+  }
+
+  hide: func(id: string);
+}
+
+/// A panel that the plugin draws itself, down to its colours: the screen of another machine, for instance. Everything else is better as a
+/// panel, which follows the theme of the user. Lengths are in units of the screen, which grows with its panel and keeps its proportions.
+interface screens {
+  record color { red: u8, green: u8, blue: u8 }
+  enum side { left, middle, right }
+
+  resource screen {
+    constructor(id: string, title: string, width: f32, height: f32);
+    /// Filled, `radius` rounding its corners.
+    rectangle: func(x: f32, y: f32, width: f32, height: f32, radius: f32, fill: color);
+    /// Filled from one colour at the top to another at the bottom.
+    gradient: func(x: f32, y: f32, width: f32, height: f32, top: color, bottom: color);
+    line: func(from-x: f32, from-y: f32, to-x: f32, to-y: f32, width: f32, color: color);
+    /// Of the texts that follow: "Tahoma", "Verdana", "Arial", "Courier New", when the computer has it.
+    font: func(name: string, is-bold: bool);
+    /// `x`: of its left end, of its middle or of its right end. `y`: of its middle.
+    text: func(x: f32, y: f32, text: string, size: f32, side: side, color: color);
+    /// A click there gives an event `clicked` with this id.
+    button: func(id: string, x: f32, y: f32, width: f32, height: f32);
+    /// A click there lets the user type over it, in the last font and at this size, then gives an event `changed` with this id. The plugin draws
+    /// the value itself.
+    field: func(id: string, x: f32, y: f32, width: f32, height: f32, value: string, size: f32, side: side);
+    show: func();
+  }
+}
+
+/// Drawings on the scope, over the map and under the traffic. They stay on the map when it moves.
+interface scope {
+  use types.{place, subject, tone};
+
+  /// What is attached to a contact follows it from one picture to the next, and is not drawn once it is lost.
+  variant spot { place(place), contact(subject) }
+
+  /// Filled, then shown in one go in place of the former one.
+  resource drawing {
+    constructor(id: string);
+    line: func(start: spot, end: spot, tone: tone);
+    dashed-line: func(start: spot, end: spot, tone: tone);
+    circle: func(centre: spot, radius-m: f64, tone: tone);
+    /// Its outline: the last place is joined to the first one.
+    area: func(limits: list<place>, tone: tone);
+    /// Beside its spot.
+    text: func(at: spot, text: string, tone: tone);
+    show: func();
+  }
+
+  hide: func(id: string);
+}
+
+/// Tools of the strip on the left of the scope. While one is in hand, the mouse is told by the events `tool-started`, `tool-moved`,
+/// `tool-clicked` (value "secondary" for the right button) and `tool-ended`, with the place and the contact under it.
+interface tools {
+  /// `icon`: one of "area", "conflict", "fuel", "locate", "measure", "node", "note", "pin", "route", "warning"; any other is that of plugins.
+  add: func(id: string, name: string, icon: string, hint: string);
+}
+
+/// What the user would do by hand, with the permission `orders`. They take a gesture back with Undo, as their own.
+interface orders {
+  use types.{subject};
+
+  /// Orders to one flight, given and taken back together. One to the pilot of a flight that nobody assumed assumes it.
+  resource gesture {
+    constructor(about: subject);
+    assume: func();
+    release: func();
+    /// To the sector with this code.
+    transfer: func(sector: string);
+    /// Hundreds of feet.
+    level: func(level: u16);
+    /// Magnetic degrees; none: own navigation.
+    heading: func(heading: option<u16>);
+    /// Knots; none: free.
+    speed: func(speed: option<u16>);
+    /// A point or an airfield of the chart.
+    direct: func(point: string);
+    exit-level: func(level: u16);
+    note: func(text: string);
+    /// Nothing is given when one of them has no meaning, or beyond 20 gestures a second.
+    give: func() -> result<_, string>;
+  }
+}
+
+/// Fields that the user may place in the labels, in the view Labels.
+interface labels {
+  use types.{subject, tone};
+
+  add-field: func(id: string, name: string);
+  /// 24 letters at most; an empty text takes it out.
+  set: func(id: string, about: subject, text: string, tone: tone);
+}
+
+/// With the permission `alerts`.
+interface alerts {
+  use types.{subject};
+
+  /// Waits until the user acknowledges it. Raised again under the same id, it is the same one. `about`: whom it is about, at least one.
+  raise: func(id: string, title: string, text: string, about: list<subject>) -> result<_, string>;
+  clear: func(id: string);
+  /// Those of the conflict alert, out of finals and patterns. They only grow: less than those of the program changes nothing.
+  conflict-minima: func(distance-nm: f64, height-ft: f64) -> result<_, string>;
+}
+
+/// Words of the command line: `WORD …`, or `ENFLD11 WORD …`. The event `command` has the word, the flight, and what follows.
+interface commands {
+  /// 3 to 12 letters. A word of the program, or the name of a flight, comes first.
+  add: func(word: string, help: string) -> result<_, string>;
+}
+
+/// Between plugins that run at the same time. What one does for another, it does in its own name: with its own permissions.
+interface messages {
+  /// To those that listen. Others hear it under the id of this plugin: "altimeter" becomes "tower-conditions/altimeter". 64 KB, and 100 a
+  /// second.
+  send: func(topic: string, text: string) -> result<_, string>;
+  /// From now on, an event `message` comes for each one: its id is the topic, its value the text. "tower-conditions/altimeter", or
+  /// "*/altimeter" for that of any plugin. The last one of each topic comes first, if its sender still runs. A plugin never hears itself.
+  listen: func(topic: string);
+}
+
+interface clock {
+  /// Seconds since 1970, of the computer.
+  unix-s: func() -> f64;
+}
+
+/// Shown in the list of plugins.
+interface log {
+  write: func(text: string);
+  /// The last words of a plugin that panics.
+  failed: func(text: string);
+}
+
+/// Kept from one start to the next, 1 MB for each plugin.
+interface store {
+  get: func(key: string) -> option<string>;
+  /// Refused when there is too much.
+  set: func(key: string, value: string) -> result<_, string>;
+}
+
+interface language {
+  /// "en", "fr".
+  current: func() -> string;
+}
+
+/// Only to the hosts of the permissions `network:host`, redirections included; `network:*.example.org` is for all those under it. Nothing waits: an event `answered` says when an answer is there.
+interface network {
+  record request { method: string, url: string, headers: list<tuple<string, string>>, body: list<u8> }
+  record answer { status: u16, body: list<u8> }
+
+  send: func(id: string, request: request) -> result<_, string>;
+  /// Once for each answer.
+  take-answer: func(id: string) -> option<result<answer, string>>;
+}
+
+world plugin {
+  import picture;
+  import chart;
+  import panels;
+  import screens;
+  import scope;
+  import tools;
+  import orders;
+  import labels;
+  import alerts;
+  import commands;
+  import messages;
+  import clock;
+  import log;
+  import store;
+  import language;
+  import network;
+  use types.{event};
+
+  record description { id: string, name: string, version: string, author: string, summary: string, permissions: list<string> }
+
+  /// Called before anything is allowed.
+  export describe: func() -> description;
+  export start: func();
+  export handle: func(event: event);
+}

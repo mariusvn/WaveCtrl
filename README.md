@@ -66,9 +66,9 @@ the moment a conflict began.
 ![Debrief: a helicopter that hovered, too slow to be seen, and the list of what was done](docs/debrief.webp)
 
 ## Add what your squadron needs
-A plugin is one file that adds its own panels, written in Rust. It sees what you see and nothing more, tells you which sites it talks to before you
-turn it on, and if it crashes, the radar does not notice. [Write one](docs/PLUGINS.md), or start with those of the `plugins` folder: one of them brings
-back the screen of an old military tower, that you fill by clicking on it.
+A plugin is one file, written in Rust, that adds its own panels, tools, alerts or orders. It sees what you see and nothing more, tells you what it asks
+before you turn it on, and if it crashes, the radar does not notice. [Write one](docs/WRITING_PLUGINS.md), or start with those of the `plugins` folder:
+one draws the way to an intercept, one warns when a flight leaves its level, one brings back the screen of an old military tower.
 
 ![The screen of a tower as in the days of Windows XP: runways, winds, altimeter](docs/tower-conditions.webp)
 

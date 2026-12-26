@@ -14,7 +14,8 @@ use picture::identity::{self, Basis, Identity};
 use picture::{Chart, Contact, ControlState, Flat, Source, Subject};
 use serde::{Deserialize, Serialize};
 use std::fmt::{Arguments, Write};
-use std::sync::OnceLock;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 pub mod layout;
 
@@ -144,9 +145,57 @@ pub enum FieldKind {
     IdentityBasis,
     DeclaredCount,
     DeclaredType,
+    OfPlugin(PluginField),
 }
 
+/// A field that a plugin fills: "altitude-watch/deviation". A saved profile keeps it while its plugin is away.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PluginField(&'static str);
+
+/// Of the fields of plugins that this program ever heard of, by their keys. Fields are copied at each frame: these texts stay for its life.
+static PLUGIN_FIELDS: Mutex<BTreeMap<&'static str, Option<&'static str>>> = Mutex::new(BTreeMap::new());
+/// A plugin whose fields have other names each time would fill the memory.
+const MOST_PLUGIN_FIELDS: usize = 500;
+
+impl PluginField {
+    /// `name`: none when only a saved profile speaks of it. The first name given stays.
+    pub fn new(key: &str, name: Option<&str>) -> PluginField {
+        let for_ever = |text: &str| -> &'static str { Box::leak(text.to_string().into_boxed_str()) };
+        let mut known = PLUGIN_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = match known.get_key_value(key) {
+            Some((key, _)) => *key,
+            None if known.len() < MOST_PLUGIN_FIELDS => for_ever(key),
+            None => "?",
+        };
+        let kept = known.entry(key).or_default();
+        if kept.is_none() {
+            *kept = name.map(for_ever);
+        }
+        PluginField(key)
+    }
+
+    pub fn name(self) -> &'static str {
+        PLUGIN_FIELDS.lock().unwrap_or_else(PoisonError::into_inner).get(self.0).copied().flatten().unwrap_or(self.0)
+    }
+}
+
+impl Serialize for PluginField {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for PluginField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<PluginField, D::Error> {
+        String::deserialize(deserializer).map(|key| PluginField::new(&key, None))
+    }
+}
+
+/// What plugins write in their fields, by the number of the track.
+pub type PluginTexts = HashMap<PluginField, HashMap<u32, (String, FieldColor)>>;
+
 impl FieldKind {
+    /// Those of the program.
     pub const ALL: [FieldKind; 26] = [
         FieldKind::Callsign,
         FieldKind::NextSector,
@@ -204,6 +253,7 @@ impl FieldKind {
             FieldKind::IdentityBasis => tr!("Source of the identity"),
             FieldKind::DeclaredCount => tr!("Declared number"),
             FieldKind::DeclaredType => tr!("Declared type"),
+            FieldKind::OfPlugin(field) => field.name(),
         }
     }
 
@@ -813,6 +863,13 @@ pub struct LabelContext<'a> {
     pub chart: &'a Chart,
     /// The other half of the time: fields show what they alternate with.
     pub shows_alternate: bool,
+    pub plugin_texts: &'a PluginTexts,
+}
+
+impl LabelContext<'_> {
+    fn of_plugin(&self, field: PluginField, contact: &Contact) -> Option<&(String, FieldColor)> {
+        self.plugin_texts.get(&field)?.get(&contact.track.number)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1032,6 +1089,11 @@ fn compose_field(composed: &mut Composed, field: &Field, contact: &Contact, cont
         end = text[start..end].char_indices().nth(columns).map_or(end, |(cut, _)| start + cut);
     }
     let color = field.rules.iter().find(|rule| rule.when.holds(contact, context.time_s)).map_or(field.color, |rule| rule.color);
+    // a plugin says how much its words matter
+    let color = match shows {
+        FieldKind::OfPlugin(its) if color == FieldColor::OfState => context.of_plugin(its, contact).map_or(color, |(_, color)| *color),
+        _ => color,
+    };
     Some(Cell { style_line: 0, style_field: 0, shows, clicks: field.clicks, column: 0, columns, arrow, color, is_bold: field.is_bold, start, end })
 }
 
@@ -1156,6 +1218,7 @@ fn write_value(text: &mut String, kind: FieldKind, format: Format, contact: &Con
             }
         }
         FieldKind::DeclaredType => text.push_str(work.declared_type.as_deref().unwrap_or_default()),
+        FieldKind::OfPlugin(field) => text.push_str(context.of_plugin(field, contact).map_or("", |(text, _)| text)),
     }
 }
 
@@ -1298,7 +1361,7 @@ mod tests {
     }
 
     fn written(profile: &LabelProfile, contact: &Contact, size: LabelSize, shows_alternate: bool) -> Vec<String> {
-        let context = LabelContext { time_s: 300.0, variation_deg: 6.0, day_start_s: 0.0, bullseye: Some([0.0, 0.0]), chart: &Chart::default(), shows_alternate };
+        let context = LabelContext { time_s: 300.0, variation_deg: 6.0, day_start_s: 0.0, bullseye: Some([0.0, 0.0]), chart: &Chart::default(), shows_alternate, plugin_texts: &PluginTexts::new() };
         let composed = compose(profile, contact, size, &context);
         let line = |cells: &[Cell]| {
             let mut line = String::new();
@@ -1354,7 +1417,7 @@ mod tests {
         sting.track.coasting_s = Some(22.0);
         sting.work.name = Some("STING61".into());
         assert_eq!(night(&sting, Normal), ["STING61", "CST 22s"]);
-        let context = LabelContext { time_s: 0.0, variation_deg: 0.0, day_start_s: 0.0, bullseye: None, chart: &Chart::default(), shows_alternate: false };
+        let context = LabelContext { time_s: 0.0, variation_deg: 0.0, day_start_s: 0.0, bullseye: None, chart: &Chart::default(), shows_alternate: false, plugin_texts: &PluginTexts::new() };
         assert_eq!(compose(&LabelProfile::night(), &sting, Normal, &context).line(1)[0].color, FieldColor::Yellow);
     }
 
@@ -1404,7 +1467,7 @@ mod tests {
         assert_eq!(night(&dodge, Normal).len(), 2);
         dodge.work.ask = Some(picture::flight::Ask { sector: "KC".into(), level: 110, since_s: 280.0 });
         assert_eq!(night(&dodge, Normal)[2], "140 110");
-        let context = LabelContext { time_s: 300.0, variation_deg: 0.0, day_start_s: 0.0, bullseye: None, chart: &Chart::default(), shows_alternate: false };
+        let context = LabelContext { time_s: 300.0, variation_deg: 0.0, day_start_s: 0.0, bullseye: None, chart: &Chart::default(), shows_alternate: false, plugin_texts: &PluginTexts::new() };
         let composed = compose(&LabelProfile::night(), &dodge, Normal, &context);
         assert_eq!(composed.line(2)[1].color, FieldColor::Pink);
         let (cell, rect) = composed.cell_at(Pos2::new(40.0, 42.0), Pos2::ZERO, 12.5).unwrap();
@@ -1472,5 +1535,22 @@ mod tests {
         let note = Field { width: 3, ..Field::new(FieldKind::FreeText) };
         profile.style_mut(LabelKind::Concerned).normal = vec![vec![note, Field::new(FieldKind::Level)], vec![Field::new(FieldKind::FuelState)]];
         assert_eq!(written(&profile, &flight, Normal, false), ["low 210"]);
+    }
+
+    #[test]
+    fn a_field_of_a_plugin_is_written_in_its_colour_and_kept_without_it() {
+        let field = PluginField::new("watch/deviation", Some("Deviation"));
+        let line = vec![Field::new(FieldKind::OfPlugin(field))];
+        assert_eq!((PluginField::new("watch/deviation", None), line[0].shows.label()), (field, "Deviation"));
+        let contact = Contact { track: picture::Track { number: 7, ..Default::default() }, ..Contact::default() };
+        let texts = PluginTexts::from([(field, HashMap::from([(7, ("+4".to_string(), FieldColor::Red))]))]);
+        let context = LabelContext { time_s: 0.0, variation_deg: 0.0, day_start_s: 0.0, bullseye: None, chart: &Chart::default(), shows_alternate: false, plugin_texts: &texts };
+        let mut composed = Composed::default();
+        compose_lines(&mut composed, &[line.clone()], &contact, &context);
+        let cell = composed.line(0)[0];
+        assert_eq!((composed.text(&cell), cell.color), ("+4", FieldColor::Red));
+        // the plugin is away: no hole
+        compose_lines(&mut composed, &[line], &contact, &LabelContext { plugin_texts: &PluginTexts::new(), ..context });
+        assert_eq!(composed.line_count(), 0);
     }
 }

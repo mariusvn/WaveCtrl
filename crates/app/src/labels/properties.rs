@@ -28,9 +28,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         };
         let Some(mut field) = edit::field(app.profile.style(kind).lines(size), spot).cloned() else { return };
         let of_state = sample::color_now(app);
+        let offered = super::offered(app);
         let folded = &mut app.labels.folded;
         if pieces::section(ui, tr!("Field"), field.shows.label(), &mut folded[Section::Field as usize]).1 {
-            content(ui, &mut field);
+            content(ui, &mut field, &offered);
         }
         if pieces::section(ui, tr!("When"), "", &mut folded[Section::When as usize]).1 {
             when(ui, &mut field, &app.theme, of_state);
@@ -49,11 +50,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
 }
 
-fn content(ui: &mut Ui, field: &mut Field) {
+fn content(ui: &mut Ui, field: &mut Field, offered: &[FieldKind]) {
     ui.add_space(8.0);
     let former = field.shows;
     let place = named(ui, tr!("Shows"));
-    if select(ui, place, tr!("Shows"), &mut field.shows, &FieldKind::ALL, |kind| kind.label().into()) && field.clicks == ClickActions::usual(former) {
+    if select(ui, place, tr!("Shows"), &mut field.shows, offered, |kind| kind.label().into()) && field.clicks == ClickActions::usual(former) {
         field.clicks = ClickActions::usual(field.shows);
     }
     let place = named(ui, tr!("Prefix"));
@@ -78,8 +79,7 @@ fn content(ui: &mut Ui, field: &mut Field) {
         ui::dialog::segmented_switch(&mut bar, &mut field.format.has_unit, [tr!("Without"), tr!("With: F180, N430")]);
     }
     let place = named(ui, tr!("Alternates with"));
-    let mut others = [None; FieldKind::ALL.len() + 1];
-    others.iter_mut().skip(1).zip(FieldKind::ALL).for_each(|(other, kind)| *other = Some(kind));
+    let others: Vec<Option<FieldKind>> = std::iter::once(None).chain(offered.iter().copied().map(Some)).collect();
     select(ui, place, tr!("Alternates with"), &mut field.alternates_with, &others, |kind| kind.map_or(tr!("Nothing"), FieldKind::label).into());
     ui.add_space(3.0);
 }

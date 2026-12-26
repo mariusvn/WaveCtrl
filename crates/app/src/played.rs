@@ -34,7 +34,7 @@ fn labels_of_the_sample_neither_overlap_nor_jump() {
         let time_s = second as f64;
         let picture = replay.picture_at(time_s);
         let contacts = picture::flight::contacts(&picture, &plans, &board.works_at(time_s));
-        let conflicts = picture::conflict::find(&contacts, &chart.airfields);
+        let conflicts = picture::conflict::find(&contacts, &chart.airfields, picture::conflict::Minima::default());
         let scene = |delta_s| Scene {
             view: &view,
             theme: &theme,

@@ -17,7 +17,7 @@ impl Unruly {
 }
 
 impl Plugin for Unruly {
-    const ABOUT: About = About::new("unruly", "Unruly").permissions(&["network:localhost"]);
+    const ABOUT: About = About::new("unruly", "Unruly").permissions(&["network:localhost", "alerts", "orders"]);
 
     fn start(&mut self) {
         self.say(&format!("started, {} kept", store::get("kept").unwrap_or("nothing".into())));
@@ -62,12 +62,53 @@ impl Plugin for Unruly {
                     screen.field("wind", [0.0, 40.0, 90.0, 20.0], "174/06", 12.0, Side::Right);
                     screen.show();
                 }
+                "draw" => {
+                    let place = |east_m| Place { east_m, north_m: 0.0 };
+                    let mut drawing = Drawing::new("lines");
+                    drawing.line(place(f64::INFINITY), Subject::Track(4001), Tone::Alert);
+                    drawing.circle(place(5.0), f64::NAN, Tone::Weak);
+                    drawing.area(&[place(1.0), place(2.0), place(3.0)], Tone::Good);
+                    drawing.show();
+                    (0..9).for_each(|index| tools::add(&format!("tool-{index}"), "Tool", "route", ""));
+                }
+                "work" => {
+                    let flight = || Subject::Track(4001);
+                    labels::add_field("note", "Note");
+                    labels::set("note", &flight(), &format!("a\n{}", "b".repeat(50)), Tone::Alert);
+                    alerts::raise("one", "Title", "Text", &[flight()]).unwrap();
+                    alerts::conflict_minima(8.0, f64::NAN).unwrap_err();
+                    alerts::conflict_minima(8.0, 0.0).unwrap();
+                    commands::add("watch", "Watches").unwrap();
+                    commands::add("C160", "").unwrap_err();
+                    Gesture::new(flight()).level(160).heading(None).give().unwrap();
+                    let refusals = [Gesture::new(flight()), Gesture::new(flight()).level(0), Gesture::new(flight()).direct("NOWHERE"), Gesture::new(Subject::Track(9)).assume()].map(|gesture| gesture.give().unwrap_err());
+                    // this one was the first of the second
+                    let given = (0..100).filter(|_| Gesture::new(flight()).assume().give().is_ok()).count();
+                    self.say(&format!("{} {given}", refusals.join(", ")));
+                }
+                "listen" => {
+                    messages::listen("unruly/news");
+                    self.say("listens");
+                }
+                "tell" => {
+                    messages::send("news", &"x".repeat(100_000)).unwrap_err();
+                    messages::send("news", "old").unwrap();
+                    messages::send("else", "nothing").unwrap();
+                    messages::send("news", "new").unwrap();
+                }
                 "abroad" => self.say(&network::get("far", "https://example.org/").unwrap_err()),
                 address => match network::post_json("home", address, "{}") {
                     Ok(()) => self.say("sent"),
                     Err(refusal) => self.say(&refusal),
                 },
             },
+            Event::ToolMoved { at, .. } => self.say(&format!("moved to {}", at.east_m)),
+            Event::ToolClicked { id, on, is_secondary, .. } => self.say(&format!("{id} on {on:?}, secondary {is_secondary}")),
+            Event::ToolStarted { id } => self.say(&format!("{id} in hand")),
+            Event::ToolEnded { id } => self.say(&format!("{id} put back")),
+            Event::OrderGiven { about, order, value } => self.say(&format!("{order} {} to {about:?}", value.text())),
+            Event::Message { from, topic, text } => self.say(&format!("{from} says {text} of {topic}, after {}", self.event_count)),
+            Event::Command { word, about, rest } => self.say(&format!("{word} {rest:?} {about:?}")),
             Event::Answered { id } => {
                 let answer = network::take_answer(&id).unwrap();
                 self.say(&answer.map(|answer| format!("{} {}", answer.status, String::from_utf8_lossy(&answer.body))).unwrap_or_else(|problem| format!("no answer: {problem}")));

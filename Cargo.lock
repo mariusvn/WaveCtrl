@@ -5165,7 +5165,7 @@ dependencies = [
 
 [[package]]
 name = "wavectrl-plugin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "wit-bindgen 0.64.1",
 ]

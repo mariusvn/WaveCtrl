@@ -2,12 +2,16 @@
 
 use crate::network::{self, Answer, Request};
 use crate::runner::Message;
-use crate::{Font, Host, MOST_COLUMNS, MOST_LETTERS, MOST_LOG_LINES, MOST_MEMORY_BYTES, MOST_PANELS, MOST_ROWS, MOST_SHAPES, MOST_STORED_BYTES, MOST_WIDGETS, Panel, Permission, Screen, Shape, Snapshot, TextSide, Tone, Widget};
+use crate::{
+    Alert, CommandWord, Drawing, Font, Gesture, Host, LabelField, MOST_ALERTS, MOST_COLUMNS, MOST_COMMANDS, MOST_DRAWINGS, MOST_GESTURES_A_SECOND, MOST_LABEL_FIELDS, MOST_LABEL_LETTERS, MOST_LABEL_TEXTS, MOST_LETTERS, MOST_LOG_LINES, MOST_MEMORY_BYTES, MOST_MESSAGE_BYTES, MOST_MESSAGES_A_SECOND, MOST_TOPICS, Letter, MOST_PANELS, MOST_ROWS, MOST_SHAPES, MOST_STORED_BYTES, MOST_TOOLS, MOST_WIDGETS, Mark, Panel, Permission, Screen, Shape, Shown,
+    Snapshot, Spot, TextSide, Tone, Tool, Widget,
+};
 use picture::geometry::METRES_PER_NM;
-use picture::{Contact, RadarState};
+use picture::{Contact, Order, RadarState};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 use wasmtime::component::{Resource, ResourceTable};
 use wasmtime::{Result, StoreLimits, StoreLimitsBuilder};
 
@@ -15,10 +19,10 @@ wasmtime::component::bindgen!({
     world: "plugin",
     path: "../wavectrl-plugin/wit",
     imports: { default: trappable },
-    with: { "wavectrl:plugin/panels.panel": crate::Panel, "wavectrl:plugin/screens.screen": crate::sandbox::ScreenDraft },
+    with: { "wavectrl:plugin/panels.panel": crate::Panel, "wavectrl:plugin/screens.screen": crate::sandbox::ScreenDraft, "wavectrl:plugin/scope.drawing": crate::Drawing, "wavectrl:plugin/orders.gesture": crate::sandbox::GestureDraft },
 });
 
-use wavectrl::plugin::{chart, clock, language, log, network as net, panels, picture as seen, screens, store, types};
+use wavectrl::plugin::{alerts, chart, clock, commands, labels, language, log, messages, network as net, orders, panels, picture as seen, scope, screens, store, tools, types};
 
 /// A screen that a plugin is drawing.
 pub struct ScreenDraft {
@@ -30,6 +34,32 @@ pub struct ScreenDraft {
 }
 
 
+/// How many times it did something in the second that began then.
+#[derive(Default)]
+struct Recent {
+    since: Option<Instant>,
+    count: u32,
+}
+
+impl Recent {
+    /// Counts one more, unless there were as many already.
+    fn has_room(&mut self, most: u32) -> bool {
+        if self.since.is_none_or(|since| since.elapsed() >= Duration::from_secs(1)) {
+            (self.since, self.count) = (Some(Instant::now()), 0);
+        }
+        let has_room = self.count < most;
+        self.count += u32::from(has_room);
+        has_room
+    }
+}
+
+/// Orders that a plugin is about to give.
+pub struct GestureDraft {
+    gesture: Gesture,
+    /// Why they cannot be given.
+    problem: Option<String>,
+}
+
 /// Requests that a plugin may have under way.
 const MOST_REQUESTS: usize = 4;
 /// Panels it is filling: one that forgets to show them is stopped.
@@ -39,12 +69,20 @@ const MOST_DRAFTS: usize = 64;
 pub struct State {
     pub limits: StoreLimits,
     pub snapshot: Arc<Snapshot>,
-    pub panels: Vec<Panel>,
+    pub shown: Shown,
     pub log: Vec<String>,
     /// What it said when it panicked.
     pub last_words: Option<String>,
     pub stored: BTreeMap<String, String>,
     pub is_stored_changed: bool,
+    /// Given since the start of this event.
+    pub gestures: Vec<Gesture>,
+    /// Sent since the start of this event.
+    pub letters: Vec<Letter>,
+    recent_gestures: Recent,
+    recent_letters: Recent,
+    id: String,
+    permissions: Vec<Permission>,
     pub answers: HashMap<String, Result<Answer, String>>,
     drafts: ResourceTable,
     hosts: Vec<Host>,
@@ -55,20 +93,26 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(snapshot: Arc<Snapshot>, permissions: &[Permission], stored: BTreeMap<String, String>, messages: Sender<Message>, run: u32) -> State {
+    pub fn new(snapshot: Arc<Snapshot>, id: &str, permissions: &[Permission], stored: BTreeMap<String, String>, messages: Sender<Message>, run: u32) -> State {
         let mut drafts = ResourceTable::new();
         drafts.set_max_capacity(MOST_DRAFTS);
         State {
             limits: StoreLimitsBuilder::new().memory_size(MOST_MEMORY_BYTES).trap_on_grow_failure(true).build(),
             snapshot,
-            panels: Vec::new(),
+            shown: Shown::default(),
             log: Vec::new(),
             last_words: None,
             stored,
             is_stored_changed: false,
+            gestures: Vec::new(),
+            letters: Vec::new(),
+            recent_gestures: Recent::default(),
+            recent_letters: Recent::default(),
+            id: id.to_string(),
+            permissions: permissions.to_vec(),
             answers: HashMap::new(),
             drafts,
-            hosts: permissions.iter().map(|Permission::Network(host)| host.clone()).collect(),
+            hosts: permissions.iter().filter_map(|permission| if let Permission::Network(host) = permission { Some(host.clone()) } else { None }).collect(),
             under_way: HashSet::new(),
             messages,
             run,
@@ -80,6 +124,10 @@ impl State {
         self.answers.insert(id.to_string(), answer);
     }
 
+    fn asks_for(&self, permission: &Permission) -> Result<(), String> {
+        if self.permissions.contains(permission) { Ok(()) } else { Err(format!("the permission {} is missing", permission.word())) }
+    }
+
     fn contact(&self, about: &types::Subject) -> Option<&Contact> {
         let about = subject_in(about);
         self.snapshot.contacts.iter().find(|contact| contact.subject() == about)
@@ -87,11 +135,7 @@ impl State {
 
     /// In place of the one with the same id.
     fn put(&mut self, panel: Panel) {
-        if let Some(shown) = self.panels.iter_mut().find(|shown| shown.id == panel.id) {
-            *shown = panel;
-        } else if self.panels.len() < MOST_PANELS {
-            self.panels.push(panel);
-        }
+        put(&mut self.shown.panels, panel, MOST_PANELS, |panel| &panel.id);
     }
 
     fn add(&mut self, draft: &Resource<Panel>, widget: Widget) -> Result<()> {
@@ -103,6 +147,15 @@ impl State {
     }
 }
 
+/// In place of the one with the same id, or after the others while there is room.
+fn put<T>(all: &mut Vec<T>, one: T, most: usize, id: impl Fn(&T) -> &str) {
+    match all.iter().position(|other| id(other) == id(&one)) {
+        Some(index) => all[index] = one,
+        None if all.len() < most => all.push(one),
+        None => {}
+    }
+}
+
 /// Cut where it would fill the window.
 pub fn short(mut text: String) -> String {
     if let Some((end, _)) = text.char_indices().nth(MOST_LETTERS) {
@@ -111,7 +164,7 @@ pub fn short(mut text: String) -> String {
     text
 }
 
-fn place([east_m, north_m]: picture::Flat) -> types::Place {
+pub fn place([east_m, north_m]: picture::Flat) -> types::Place {
     types::Place { east_m, north_m }
 }
 
@@ -127,6 +180,13 @@ fn subject_in(subject: &types::Subject) -> picture::Subject {
         types::Subject::Callsign(callsign) => picture::Subject::Callsign(callsign.clone()),
         types::Subject::Track(number) => picture::Subject::Track(*number),
     }
+}
+
+/// Farther, no flat map means anything.
+const FARTHEST_M: f64 = 3000.0 * METRES_PER_NM;
+
+fn flat(place: types::Place) -> picture::Flat {
+    [place.east_m, place.north_m].map(|metres| if metres.is_finite() { metres.clamp(-FARTHEST_M, FARTHEST_M) } else { 0.0 })
 }
 
 fn tone(tone: types::Tone) -> Tone {
@@ -276,17 +336,15 @@ impl chart::Host for State {
         Ok(self.snapshot.chart.variation_deg)
     }
     fn latitude_longitude(&mut self, of: types::Place) -> Result<(f64, f64)> {
-        // farther, no flat map means anything, and the way back may never end
-        let limit_m = 3000.0 * METRES_PER_NM;
-        let within = |metres: f64| if metres.is_finite() { metres.clamp(-limit_m, limit_m) } else { 0.0 };
-        let [latitude, longitude] = self.snapshot.chart.latitude_longitude([within(of.east_m), within(of.north_m)]);
+        // farther, the way back may never end
+        let [latitude, longitude] = self.snapshot.chart.latitude_longitude(flat(of));
         Ok((latitude, longitude))
     }
 }
 
 impl panels::Host for State {
     fn hide(&mut self, id: String) -> Result<()> {
-        self.panels.retain(|panel| panel.id != id);
+        self.shown.panels.retain(|panel| panel.id != id);
         Ok(())
     }
 }
@@ -410,6 +468,239 @@ impl screens::HostScreen for State {
     }
     fn drop(&mut self, draft: Resource<ScreenDraft>) -> Result<()> {
         self.drafts.delete(draft)?;
+        Ok(())
+    }
+}
+
+fn spot(spot: scope::Spot) -> Spot {
+    match spot {
+        scope::Spot::Place(place) => Spot::Place(flat(place)),
+        scope::Spot::Contact(subject) => Spot::Contact(subject_in(&subject)),
+    }
+}
+
+impl State {
+    fn mark(&mut self, draft: &Resource<Drawing>, mark: Mark) -> Result<()> {
+        let drawing = self.drafts.get_mut(draft)?;
+        if drawing.marks.len() < MOST_SHAPES {
+            drawing.marks.push(mark);
+        }
+        Ok(())
+    }
+}
+
+impl scope::Host for State {
+    fn hide(&mut self, id: String) -> Result<()> {
+        self.shown.drawings.retain(|drawing| drawing.id != id);
+        Ok(())
+    }
+}
+
+impl scope::HostDrawing for State {
+    fn new(&mut self, id: String) -> Result<Resource<Drawing>> {
+        Ok(self.drafts.push(Drawing { id: short(id), marks: Vec::new() })?)
+    }
+    fn line(&mut self, draft: Resource<Drawing>, start: scope::Spot, end: scope::Spot, its: types::Tone) -> Result<()> {
+        self.mark(&draft, Mark::Line { ends: [spot(start), spot(end)], is_dashed: false, tone: tone(its) })
+    }
+    fn dashed_line(&mut self, draft: Resource<Drawing>, start: scope::Spot, end: scope::Spot, its: types::Tone) -> Result<()> {
+        self.mark(&draft, Mark::Line { ends: [spot(start), spot(end)], is_dashed: true, tone: tone(its) })
+    }
+    fn circle(&mut self, draft: Resource<Drawing>, centre: scope::Spot, radius_m: f64, its: types::Tone) -> Result<()> {
+        if !(radius_m > 0.0 && radius_m <= FARTHEST_M) {
+            return Ok(());
+        }
+        self.mark(&draft, Mark::Circle { centre: spot(centre), radius_m, tone: tone(its) })
+    }
+    fn area(&mut self, draft: Resource<Drawing>, limits: Vec<types::Place>, its: types::Tone) -> Result<()> {
+        self.mark(&draft, Mark::Area { limits: limits.into_iter().take(MOST_SHAPES).map(flat).collect(), tone: tone(its) })
+    }
+    fn text(&mut self, draft: Resource<Drawing>, at: scope::Spot, text: String, its: types::Tone) -> Result<()> {
+        self.mark(&draft, Mark::Text { at: spot(at), text: short(text), tone: tone(its) })
+    }
+    fn show(&mut self, draft: Resource<Drawing>) -> Result<()> {
+        let drawing = self.drafts.get(&draft)?.clone();
+        put(&mut self.shown.drawings, drawing, MOST_DRAWINGS, |drawing| &drawing.id);
+        Ok(())
+    }
+    fn drop(&mut self, draft: Resource<Drawing>) -> Result<()> {
+        self.drafts.delete(draft)?;
+        Ok(())
+    }
+}
+
+impl tools::Host for State {
+    fn add(&mut self, id: String, name: String, icon: String, hint: String) -> Result<()> {
+        let [id, name, icon, hint] = [id, name, icon, hint].map(short);
+        put(&mut self.shown.tools, Tool { id, name, icon, hint }, MOST_TOOLS, |tool| &tool.id);
+        Ok(())
+    }
+}
+
+impl State {
+    /// `order`: none when it has no meaning here.
+    fn order(&mut self, draft: &Resource<GestureDraft>, order: Option<Order>, problem: impl FnOnce() -> String) -> Result<()> {
+        let draft = self.drafts.get_mut(draft)?;
+        match order {
+            Some(order) if draft.gesture.orders.len() < MOST_ORDERS => draft.gesture.orders.push(order),
+            Some(_) => {}
+            None => drop(draft.problem.get_or_insert_with(problem)),
+        }
+        Ok(())
+    }
+}
+
+/// Of one gesture: there are fewer kinds of them.
+const MOST_ORDERS: usize = 20;
+/// Hundreds of feet.
+const HIGHEST_LEVEL: u16 = 600;
+
+fn level_of(level: u16) -> Option<u16> {
+    (1..=HIGHEST_LEVEL).contains(&level).then_some(level)
+}
+
+impl orders::Host for State {}
+
+impl orders::HostGesture for State {
+    fn new(&mut self, about: types::Subject) -> Result<Resource<GestureDraft>> {
+        Ok(self.drafts.push(GestureDraft { gesture: Gesture { about: subject_in(&about), orders: Vec::new() }, problem: None })?)
+    }
+    fn assume(&mut self, draft: Resource<GestureDraft>) -> Result<()> {
+        self.order(&draft, Some(Order::Assume), String::new)
+    }
+    fn release(&mut self, draft: Resource<GestureDraft>) -> Result<()> {
+        self.order(&draft, Some(Order::Release), String::new)
+    }
+    fn transfer(&mut self, draft: Resource<GestureDraft>, sector: String) -> Result<()> {
+        let order = self.snapshot.chart.sector(&sector).map(|sector| Order::Transfer(sector.code.clone()));
+        self.order(&draft, order, || format!("no sector {}", short(sector)))
+    }
+    fn level(&mut self, draft: Resource<GestureDraft>, level: u16) -> Result<()> {
+        self.order(&draft, level_of(level).map(Order::Level), || format!("no level {level}"))
+    }
+    fn heading(&mut self, draft: Resource<GestureDraft>, heading: Option<u16>) -> Result<()> {
+        let is_known = heading.is_none_or(|heading| (1..=360).contains(&heading));
+        self.order(&draft, is_known.then_some(Order::Heading(heading)), || "a heading goes from 1 to 360".into())
+    }
+    fn speed(&mut self, draft: Resource<GestureDraft>, speed: Option<u16>) -> Result<()> {
+        let is_known = speed.is_none_or(|speed| (60..=1500).contains(&speed));
+        self.order(&draft, is_known.then_some(Order::Speed(speed)), || "a speed goes from 60 to 1500 knots".into())
+    }
+    fn direct(&mut self, draft: Resource<GestureDraft>, point: String) -> Result<()> {
+        let is_known = self.snapshot.chart.point(&point).is_some();
+        self.order(&draft, is_known.then(|| Order::Direct(point.clone())), || format!("no point {}", short(point)))
+    }
+    fn exit_level(&mut self, draft: Resource<GestureDraft>, level: u16) -> Result<()> {
+        self.order(&draft, level_of(level).map(Order::ExitLevel), || format!("no level {level}"))
+    }
+    fn note(&mut self, draft: Resource<GestureDraft>, text: String) -> Result<()> {
+        self.order(&draft, Some(Order::Note(one_line(&text, MOST_LETTERS))), String::new)
+    }
+    fn give(&mut self, draft: Resource<GestureDraft>) -> Result<Result<(), String>> {
+        if let Err(refusal) = self.asks_for(&Permission::Orders) {
+            return Ok(Err(refusal));
+        }
+        let GestureDraft { gesture, problem } = self.drafts.get(&draft)?;
+        if let Some(problem) = problem {
+            return Ok(Err(problem.clone()));
+        }
+        if gesture.orders.is_empty() {
+            return Ok(Err("it holds no order".into()));
+        }
+        if !self.snapshot.contacts.iter().any(|contact| contact.subject() == gesture.about) {
+            return Ok(Err("no radar sees this flight".into()));
+        }
+        let gesture = gesture.clone();
+        if !self.recent_gestures.has_room(MOST_GESTURES_A_SECOND) {
+            return Ok(Err(format!("more than {MOST_GESTURES_A_SECOND} gestures in a second")));
+        }
+        self.gestures.push(gesture);
+        Ok(Ok(()))
+    }
+    fn drop(&mut self, draft: Resource<GestureDraft>) -> Result<()> {
+        self.drafts.delete(draft)?;
+        Ok(())
+    }
+}
+
+/// Without what would break the line, and cut.
+fn one_line(text: &str, most_letters: usize) -> String {
+    text.chars().map(|letter| if letter.is_control() { ' ' } else { letter }).take(most_letters).collect()
+}
+
+impl labels::Host for State {
+    fn add_field(&mut self, id: String, name: String) -> Result<()> {
+        let (id, name) = (short(id), one_line(&name, MOST_LABEL_LETTERS));
+        match self.shown.label_fields.iter_mut().find(|field| field.id == id) {
+            Some(field) => field.name = name,
+            None => put(&mut self.shown.label_fields, LabelField { id, name, ..LabelField::default() }, MOST_LABEL_FIELDS, |field| &field.id),
+        }
+        Ok(())
+    }
+    fn set(&mut self, id: String, about: types::Subject, text: String, its: types::Tone) -> Result<()> {
+        let Some(field) = self.shown.label_fields.iter_mut().find(|field| field.id == id) else { return Ok(()) };
+        let about = subject_in(&about);
+        if text.is_empty() {
+            field.texts.remove(&about);
+        } else if field.texts.len() < MOST_LABEL_TEXTS || field.texts.contains_key(&about) {
+            field.texts.insert(about, (one_line(&text, MOST_LABEL_LETTERS), tone(its)));
+        }
+        Ok(())
+    }
+}
+
+impl alerts::Host for State {
+    fn raise(&mut self, id: String, title: String, text: String, about: Vec<types::Subject>) -> Result<Result<(), String>> {
+        if let Err(refusal) = self.asks_for(&Permission::Alerts) {
+            return Ok(Err(refusal));
+        }
+        if about.is_empty() {
+            return Ok(Err("an alert is about somebody".into()));
+        }
+        let alert = Alert { id: short(id), title: one_line(&title, MOST_LETTERS), text: one_line(&text, MOST_LETTERS), about: about.iter().take(2).map(subject_in).collect() };
+        put(&mut self.shown.alerts, alert, MOST_ALERTS, |alert| &alert.id);
+        Ok(Ok(()))
+    }
+    fn clear(&mut self, id: String) -> Result<()> {
+        self.shown.alerts.retain(|alert| alert.id != id);
+        Ok(())
+    }
+    fn conflict_minima(&mut self, distance_nm: f64, height_ft: f64) -> Result<Result<(), String>> {
+        if let Err(refusal) = self.asks_for(&Permission::Alerts) {
+            return Ok(Err(refusal));
+        }
+        if !(distance_nm.is_finite() && height_ft.is_finite()) {
+            return Ok(Err("these are no numbers".into()));
+        }
+        self.shown.conflict_minima = Some([distance_nm, height_ft]);
+        Ok(Ok(()))
+    }
+}
+
+impl commands::Host for State {
+    fn add(&mut self, word: String, help: String) -> Result<Result<(), String>> {
+        // the short ones are those of the program, and digits are values
+        if !(3..=12).contains(&word.len()) || !word.bytes().all(|letter| letter.is_ascii_alphabetic()) {
+            return Ok(Err("a word has 3 to 12 letters".into()));
+        }
+        put(&mut self.shown.commands, CommandWord { word: word.to_ascii_uppercase(), help: one_line(&help, MOST_LETTERS) }, MOST_COMMANDS, |command| &command.word);
+        Ok(Ok(()))
+    }
+}
+
+impl messages::Host for State {
+    fn send(&mut self, topic: String, text: String) -> Result<Result<(), String>> {
+        if text.len() > MOST_MESSAGE_BYTES {
+            return Ok(Err("more than 64 KB".into()));
+        }
+        if !self.recent_letters.has_room(MOST_MESSAGES_A_SECOND) {
+            return Ok(Err(format!("more than {MOST_MESSAGES_A_SECOND} messages in a second")));
+        }
+        self.letters.push(Letter { topic: format!("{}/{}", self.id, short(topic)), text });
+        Ok(Ok(()))
+    }
+    fn listen(&mut self, topic: String) -> Result<()> {
+        put(&mut self.shown.topics, short(topic), MOST_TOPICS, |topic| topic);
         Ok(())
     }
 }

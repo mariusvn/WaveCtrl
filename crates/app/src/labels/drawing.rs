@@ -269,6 +269,7 @@ pub fn context(app: &App, shows_alternate: bool) -> LabelContext<'_> {
         bullseye: app.chart.bullseye,
         chart: &app.chart,
         shows_alternate,
+        plugin_texts: &app.traffic.plugin_texts,
     }
 }
 

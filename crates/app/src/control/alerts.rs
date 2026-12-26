@@ -26,6 +26,8 @@ enum Key {
     Occupied { track: u32, airfield: String, runway: String },
     Emergency { track: u32, code: u16 },
     SameCode(u16),
+    /// Its plugin, and how the plugin calls it.
+    OfPlugin(String, String),
 }
 
 /// An alert as one picture shows it.
@@ -35,6 +37,8 @@ struct Seen {
     aircraft: Vec<(Subject, String)>,
     /// Of a conflict.
     closest_nm: f64,
+    /// Its title and its text, when a plugin wrote them.
+    said: [String; 2],
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -49,7 +53,7 @@ struct Alert {
 
 impl Alert {
     fn is_waiting(&self) -> bool {
-        self.is_on && !self.is_acknowledged && matches!(self.seen.key, Key::Occupied { .. } | Key::Emergency { .. })
+        self.is_on && !self.is_acknowledged && matches!(self.seen.key, Key::Occupied { .. } | Key::Emergency { .. } | Key::OfPlugin(..))
     }
 }
 
@@ -64,8 +68,9 @@ fn emergency_text(code: u16) -> Option<&'static str> {
 }
 
 /// What a box says of an alert that waits to be acknowledged; the conflicts have one of their own.
-fn waiting_title(key: &Key) -> Option<String> {
-    match key {
+fn waiting_title(seen: &Seen) -> Option<String> {
+    match &seen.key {
+        Key::OfPlugin(..) => Some(seen.said[0].clone()),
         Key::Emergency { code, .. } => emergency_text(*code).map(str::to_string),
         Key::Occupied { runway, .. } => Some(tr!("Runway {runway} occupied", runway = runway)),
         Key::Conflict(_) | Key::SameCode(_) => None,
@@ -78,6 +83,7 @@ fn find(contacts: &[Contact], conflicts: &[Conflict], occupied: &[Occupied]) -> 
         key: Key::Occupied { track: occupied.track, airfield: occupied.airfield.clone(), runway: occupied.runway.clone() },
         aircraft: vec![(occupied.subject.clone(), occupied.name.clone())],
         closest_nm: 0.0,
+        said: Default::default(),
     };
     let mut found: Vec<Seen> = occupied.iter().map(landing).collect();
     if !conflicts.is_empty() {
@@ -90,6 +96,7 @@ fn find(contacts: &[Contact], conflicts: &[Conflict], occupied: &[Occupied]) -> 
             key: Key::Conflict(conflict.between.clone()),
             aircraft: conflict.between.iter().map(|subject| (subject.clone(), name(subject))).collect(),
             closest_nm: conflict.closest_nm,
+            said: Default::default(),
         };
         found.extend(conflicts.iter().map(conflict));
     }
@@ -97,14 +104,14 @@ fn find(contacts: &[Contact], conflicts: &[Conflict], occupied: &[Occupied]) -> 
     for contact in contacts {
         let Some(code) = contact.track.code else { continue };
         if emergency_text(code).is_some() {
-            found.push(Seen { key: Key::Emergency { track: contact.track.number, code }, aircraft: vec![(contact.subject(), contact.name())], closest_nm: 0.0 });
+            found.push(Seen { key: Key::Emergency { track: contact.track.number, code }, aircraft: vec![(contact.subject(), contact.name())], closest_nm: 0.0, said: Default::default() });
         } else if contact.track.coasting_s.is_none() && !SHARED_CODES.contains(&code) {
             // a track that nobody hears any more may be the same aircraft
             with_code.entry(code).or_default().push(contact);
         }
     }
     for (code, contacts) in with_code.into_iter().filter(|(_, contacts)| contacts.len() > 1) {
-        found.push(Seen { key: Key::SameCode(code), aircraft: contacts.iter().map(|contact| (contact.subject(), contact.name())).collect(), closest_nm: 0.0 });
+        found.push(Seen { key: Key::SameCode(code), aircraft: contacts.iter().map(|contact| (contact.subject(), contact.name())).collect(), closest_nm: 0.0, said: Default::default() });
     }
     found
 }
@@ -160,8 +167,28 @@ impl History {
     }
 }
 
-/// What the pictures brought before the interface: the picture's number, that of the orders given, that of the conflicts acknowledged.
-type PictureKey = (u64, u64, usize);
+/// What the pictures brought before the interface: the picture's number, that of the orders given, that of the conflicts acknowledged, that of
+/// the alerts of plugins.
+type PictureKey = (u64, u64, usize, u64);
+
+/// Those that plugins raise now, with the names of their plugins.
+#[derive(Default)]
+pub struct OfPlugins {
+    /// Another number each time they change.
+    pub revision: u64,
+    pub raised: Vec<(String, plugin::Alert)>,
+}
+
+impl OfPlugins {
+    /// Those about somebody that the radars see.
+    fn seen<'a>(&'a self, contacts: &'a [Contact]) -> impl Iterator<Item = Seen> + 'a {
+        self.raised.iter().filter_map(|(plugin, alert)| {
+            let name = |subject: &Subject| super::find_contact(contacts, subject).map(|contact| (subject.clone(), contact.name()));
+            let aircraft: Vec<(Subject, String)> = alert.about.iter().filter_map(name).collect();
+            (!aircraft.is_empty()).then(|| Seen { key: Key::OfPlugin(plugin.clone(), alert.id.clone()), aircraft, closest_nm: 0.0, said: [alert.title.clone(), alert.text.clone()] })
+        })
+    }
+}
 
 /// What nobody acknowledged yet, in a few words: for the views that do not show the boxes.
 #[derive(Clone, PartialEq, Debug)]
@@ -188,8 +215,8 @@ impl Alerts {
     }
 
     /// Reads the traffic again if the picture or the work changed. Call it at each frame, whatever is shown.
-    pub fn follow(&mut self, session: &Session) {
-        let key = (session.moment.number, session.change_number, session.acknowledged.len());
+    pub fn follow(&mut self, session: &Session, of_plugins: &OfPlugins) {
+        let key = (session.moment.number, session.change_number, session.acknowledged.len(), of_plugins.revision);
         if self.key == Some(key) {
             return;
         }
@@ -204,7 +231,9 @@ impl Alerts {
                 self.callsigns.insert(contact.track.number, (plan.callsign.clone(), now_s));
             }
         }
-        self.history.follow(session.time_s(), find(&session.contacts, &session.conflicts, &session.occupied));
+        let mut found = find(&session.contacts, &session.conflicts, &session.occupied);
+        found.extend(of_plugins.seen(&session.contacts));
+        self.history.follow(session.time_s(), found);
         for alert in &mut self.history.alerts {
             if let Key::Conflict(between) = &alert.seen.key {
                 alert.is_acknowledged = session.acknowledged.contains(between);
@@ -229,8 +258,8 @@ impl Alerts {
         let (first, subject) = match (session.alert(), self.history.emergency()) {
             (Some(conflict), _) => (conflict_title(conflict), conflict.between[0].clone()),
             (None, Some(index)) => {
-                let Seen { key, aircraft, .. } = &self.history.alerts[index].seen;
-                (waiting_title(key)?, aircraft.first()?.0.clone())
+                let seen = &self.history.alerts[index].seen;
+                (waiting_title(seen)?, seen.aircraft.first()?.0.clone())
             }
             (None, None) => return None,
         };
@@ -279,6 +308,7 @@ fn cells(alert: &Alert, clock: impl Fn(f64) -> String) -> Vec<Cell> {
         Key::Conflict(_) => tr!("Conflict, {distance} NM", distance = i18n::format_decimal(alert.seen.closest_nm, 1)),
         Key::Emergency { code, .. } => emergency_text(*code).unwrap_or_default().to_string(),
         Key::SameCode(code) => tr!("Code {code} used twice", code = format!("{code:04}")),
+        Key::OfPlugin(..) => alert.seen.said[0].clone(),
     };
     let names: Vec<&str> = alert.seen.aircraft.iter().map(|(_, name)| name.as_str()).collect();
     let color = match (alert.is_on, &alert.seen.key) {
@@ -337,7 +367,12 @@ pub fn conflict_box(ctx: &egui::Context, scope: Rect, corner: Pos2, session: &Se
 /// The first occupied runway or emergency code nobody acknowledged.
 pub fn emergency_box(ctx: &egui::Context, scope: Rect, corner: Pos2, alerts: &Alerts, theme: &Theme) -> Option<Answer> {
     let alert = &alerts.history.alerts[alerts.history.emergency()?];
-    let title = waiting_title(&alert.seen.key)?;
+    let title = waiting_title(&alert.seen)?;
+    if let Key::OfPlugin(plugin, _) = &alert.seen.key {
+        // who says it: it is not the program
+        let text = if alert.seen.said[1].is_empty() { plugin.clone() } else { format!("{} ({plugin})", alert.seen.said[1]) };
+        return Some(message_box(ctx, scope, corner, theme, &Message { id: "emergency-alert", title: &title, aircraft: &alert.seen.aircraft, text: &text }));
+    }
     if let Key::Occupied { airfield, .. } = &alert.seen.key {
         let text = tr!("About to land at {airfield}: send it around", airfield = airfield);
         return Some(message_box(ctx, scope, corner, theme, &Message { id: "emergency-alert", title: &title, aircraft: &alert.seen.aircraft, text: &text }));
@@ -415,7 +450,7 @@ mod tests {
     use picture::Track;
 
     fn emergency(track: u32) -> Seen {
-        Seen { key: Key::Emergency { track, code: 7700 }, aircraft: vec![(Subject::Track(track), format!("P{track}"))], closest_nm: 0.0 }
+        Seen { key: Key::Emergency { track, code: 7700 }, aircraft: vec![(Subject::Track(track), format!("P{track}"))], closest_nm: 0.0, said: Default::default() }
     }
 
     fn times(history: &History) -> Vec<(f64, f64, bool)> {
@@ -461,6 +496,20 @@ mod tests {
         assert_eq!(alerts.history.emergency(), Some(1));
         alerts.acknowledge();
         assert_eq!(alerts.history.emergency(), Some(0));
+    }
+
+    #[test]
+    fn an_alert_of_a_plugin_is_about_somebody_on_the_radar() {
+        let contacts = [Contact { track: Track { number: 3, ..Track::default() }, ..Contact::default() }];
+        let raise = |id: &str, track| ("Watch".to_string(), plugin::Alert { id: id.into(), title: "Level bust".into(), text: String::new(), about: vec![Subject::Track(track)] });
+        let of_plugins = OfPlugins { revision: 1, raised: vec![raise("a", 3), raise("b", 9)] };
+        let mut alerts = Alerts::default();
+        alerts.history.follow(10.0, of_plugins.seen(&contacts).collect());
+        assert_eq!((alerts.history.alerts.len(), alerts.history.emergency()), (1, Some(0)));
+        assert_eq!(waiting_title(&alerts.history.alerts[0].seen).as_deref(), Some("Level bust"));
+        alerts.acknowledge();
+        alerts.history.follow(11.0, of_plugins.seen(&contacts).collect());
+        assert_eq!(alerts.history.emergency(), None);
     }
 
     #[test]

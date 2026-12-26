@@ -1,6 +1,9 @@
-package wavectrl:plugin@0.1.0;
+package wavectrl:plugin@1.0.0;
 
-/// What never changes within a major version. Records and enums are frozen: whatever comes later is a new function.
+/// Frozen since 1.0: nothing is taken out or changed before a 2.0, and records, enums and variants never grow. Whatever comes later is a new
+/// function or a new interface, so that a plugin built today still runs. `crates/plugin/tests/frozen` holds what was promised.
+///
+/// What the other interfaces share.
 interface types {
   /// Metres east and north on the simulator's flat map.
   record place { east-m: f64, north-m: f64 }
@@ -39,6 +42,8 @@ interface types {
     /// Of the button, field or request that it is about.
     id: string,
     subject: option<subject>,
+    /// Under the mouse, for a tool.
+    place: option<place>,
     value: string,
   }
 }
@@ -157,6 +162,98 @@ interface screens {
   }
 }
 
+/// Drawings on the scope, over the map and under the traffic. They stay on the map when it moves.
+interface scope {
+  use types.{place, subject, tone};
+
+  /// What is attached to a contact follows it from one picture to the next, and is not drawn once it is lost.
+  variant spot { place(place), contact(subject) }
+
+  /// Filled, then shown in one go in place of the former one.
+  resource drawing {
+    constructor(id: string);
+    line: func(start: spot, end: spot, tone: tone);
+    dashed-line: func(start: spot, end: spot, tone: tone);
+    circle: func(centre: spot, radius-m: f64, tone: tone);
+    /// Its outline: the last place is joined to the first one.
+    area: func(limits: list<place>, tone: tone);
+    /// Beside its spot.
+    text: func(at: spot, text: string, tone: tone);
+    show: func();
+  }
+
+  hide: func(id: string);
+}
+
+/// Tools of the strip on the left of the scope. While one is in hand, the mouse is told by the events `tool-started`, `tool-moved`,
+/// `tool-clicked` (value "secondary" for the right button) and `tool-ended`, with the place and the contact under it.
+interface tools {
+  /// `icon`: one of "area", "conflict", "fuel", "locate", "measure", "node", "note", "pin", "route", "warning"; any other is that of plugins.
+  add: func(id: string, name: string, icon: string, hint: string);
+}
+
+/// What the user would do by hand, with the permission `orders`. They take a gesture back with Undo, as their own.
+interface orders {
+  use types.{subject};
+
+  /// Orders to one flight, given and taken back together. One to the pilot of a flight that nobody assumed assumes it.
+  resource gesture {
+    constructor(about: subject);
+    assume: func();
+    release: func();
+    /// To the sector with this code.
+    transfer: func(sector: string);
+    /// Hundreds of feet.
+    level: func(level: u16);
+    /// Magnetic degrees; none: own navigation.
+    heading: func(heading: option<u16>);
+    /// Knots; none: free.
+    speed: func(speed: option<u16>);
+    /// A point or an airfield of the chart.
+    direct: func(point: string);
+    exit-level: func(level: u16);
+    note: func(text: string);
+    /// Nothing is given when one of them has no meaning, or beyond 20 gestures a second.
+    give: func() -> result<_, string>;
+  }
+}
+
+/// Fields that the user may place in the labels, in the view Labels.
+interface labels {
+  use types.{subject, tone};
+
+  add-field: func(id: string, name: string);
+  /// 24 letters at most; an empty text takes it out.
+  set: func(id: string, about: subject, text: string, tone: tone);
+}
+
+/// With the permission `alerts`.
+interface alerts {
+  use types.{subject};
+
+  /// Waits until the user acknowledges it. Raised again under the same id, it is the same one. `about`: whom it is about, at least one.
+  raise: func(id: string, title: string, text: string, about: list<subject>) -> result<_, string>;
+  clear: func(id: string);
+  /// Those of the conflict alert, out of finals and patterns. They only grow: less than those of the program changes nothing.
+  conflict-minima: func(distance-nm: f64, height-ft: f64) -> result<_, string>;
+}
+
+/// Words of the command line: `WORD …`, or `ENFLD11 WORD …`. The event `command` has the word, the flight, and what follows.
+interface commands {
+  /// 3 to 12 letters. A word of the program, or the name of a flight, comes first.
+  add: func(word: string, help: string) -> result<_, string>;
+}
+
+/// Between plugins that run at the same time. What one does for another, it does in its own name: with its own permissions.
+interface messages {
+  /// To those that listen. Others hear it under the id of this plugin: "altimeter" becomes "tower-conditions/altimeter". 64 KB, and 100 a
+  /// second.
+  send: func(topic: string, text: string) -> result<_, string>;
+  /// From now on, an event `message` comes for each one: its id is the topic, its value the text. "tower-conditions/altimeter", or
+  /// "*/altimeter" for that of any plugin. The last one of each topic comes first, if its sender still runs. A plugin never hears itself.
+  listen: func(topic: string);
+}
+
 interface clock {
   /// Seconds since 1970, of the computer.
   unix-s: func() -> f64;
@@ -196,6 +293,13 @@ world plugin {
   import chart;
   import panels;
   import screens;
+  import scope;
+  import tools;
+  import orders;
+  import labels;
+  import alerts;
+  import commands;
+  import messages;
   import clock;
   import log;
   import store;

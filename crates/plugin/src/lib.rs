@@ -3,13 +3,16 @@
 //! the mission: this crate depends on `picture`, never on `world`, `feed` or `radar`.
 
 mod network;
+mod post;
 mod runner;
 mod sandbox;
 
 pub use network::Host;
+pub use post::{Letter, Post};
 pub use runner::Plugin;
 
-use picture::{Chart, Conflict, Contact, FlightPlan, RadarStatus, Subject};
+use picture::{Chart, Conflict, Contact, Flat, FlightPlan, Order, RadarStatus, Subject};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// What the controller sees at one moment, never changed once made.
@@ -44,17 +47,27 @@ pub struct About {
 pub enum Permission {
     /// Talks to this host, and could send it anything that the plugin sees.
     Network(Host),
+    /// Gives orders in the name of the user.
+    Orders,
+    /// Raises alerts, and makes the conflict alert ring earlier.
+    Alerts,
 }
 
 impl Permission {
     /// As the plugin writes it: "network:example.org". None: this program does not know it.
     pub fn read(word: &str) -> Option<Permission> {
-        word.strip_prefix("network:").and_then(Host::read).map(Permission::Network)
+        match word {
+            "orders" => Some(Permission::Orders),
+            "alerts" => Some(Permission::Alerts),
+            _ => word.strip_prefix("network:").and_then(Host::read).map(Permission::Network),
+        }
     }
 
     pub fn word(&self) -> String {
         match self {
             Permission::Network(host) => format!("network:{host}"),
+            Permission::Orders => "orders".into(),
+            Permission::Alerts => "alerts".into(),
         }
     }
 }
@@ -169,6 +182,45 @@ impl Font {
     }
 }
 
+/// Where a drawing begins: a contact takes it along.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Spot {
+    Place(Flat),
+    Contact(Subject),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mark {
+    Line { ends: [Spot; 2], is_dashed: bool, tone: Tone },
+    Circle { centre: Spot, radius_m: f64, tone: Tone },
+    /// Its outline.
+    Area { limits: Vec<Flat>, tone: Tone },
+    Text { at: Spot, text: String, tone: Tone },
+}
+
+/// On the scope, as the plugin showed it last.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drawing {
+    pub id: String,
+    pub marks: Vec<Mark>,
+}
+
+/// In the strip on the left of the scope.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tool {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    pub hint: String,
+}
+
+/// What the mouse meets while a tool is in hand.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pointer {
+    pub place: Flat,
+    pub contact: Option<Subject>,
+}
+
 /// What happens to a plugin, beside the picture that changes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -178,6 +230,62 @@ pub enum Event {
     Selected(Option<Subject>),
     Clicked(String),
     Changed { id: String, value: String },
+    ToolStarted(String),
+    /// Only the newest is told to a plugin that is late: `Plugin::point`.
+    ToolMoved { id: String, pointer: Pointer },
+    ToolClicked { id: String, pointer: Pointer, is_secondary: bool },
+    ToolEnded(String),
+    /// By the user, or by another plugin.
+    OrderGiven { about: Subject, order: Order },
+    /// `rest`: what was typed after the word.
+    Command { word: String, about: Option<Subject>, rest: String },
+}
+
+/// Orders to one flight that a plugin gives in the name of the user.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gesture {
+    pub about: Subject,
+    pub orders: Vec<Order>,
+}
+
+/// A field that the user may place in the labels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LabelField {
+    pub id: String,
+    pub name: String,
+    pub texts: HashMap<Subject, (String, Tone)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Alert {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    /// One at least.
+    pub about: Vec<Subject>,
+}
+
+/// Of the command line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandWord {
+    /// In capitals.
+    pub word: String,
+    pub help: String,
+}
+
+/// What a plugin put in the window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shown {
+    pub panels: Vec<Panel>,
+    pub drawings: Vec<Drawing>,
+    pub tools: Vec<Tool>,
+    pub label_fields: Vec<LabelField>,
+    pub alerts: Vec<Alert>,
+    /// Wanted by the conflict alert: NM, feet.
+    pub conflict_minima: Option<[f64; 2]>,
+    pub commands: Vec<CommandWord>,
+    /// Of the messages of other plugins that it wants to hear.
+    pub topics: Vec<String>,
 }
 
 /// What a plugin shows and says, for the window to read.
@@ -185,11 +293,21 @@ pub enum Event {
 pub struct Published {
     pub about: Option<About>,
     pub status: Status,
-    pub panels: Vec<Panel>,
+    pub shown: Shown,
+    /// Another number each time `shown` changes.
+    pub revision: u64,
+    /// Another number each time it is started.
+    pub run: u32,
     /// The newest last.
     pub log: Vec<String>,
     /// Of the longest of its last events.
     pub longest_ms: f32,
+}
+
+impl Published {
+    pub fn is_running(&self) -> bool {
+        self.status == Status::Running
+    }
 }
 
 /// A second for one event.
@@ -199,6 +317,21 @@ const MOST_PANELS: usize = 4;
 const MOST_WIDGETS: usize = 100;
 const MOST_ROWS: usize = 300;
 const MOST_SHAPES: usize = 2000;
+const MOST_DRAWINGS: usize = 8;
+const MOST_TOOLS: usize = 4;
+const MOST_LABEL_FIELDS: usize = 4;
+const MOST_LABEL_TEXTS: usize = 1000;
+const MOST_LABEL_LETTERS: usize = 24;
+const MOST_ALERTS: usize = 20;
+const MOST_COMMANDS: usize = 8;
+/// Two plugins that answer each other would never end.
+const MOST_GESTURES_A_SECOND: u32 = 20;
+const MOST_TOPICS: usize = 32;
+const MOST_MESSAGES_A_SECOND: u32 = 100;
+const MOST_MESSAGE_BYTES: usize = 64 << 10;
+/// Sent and not carried yet: nobody carries them while the window is hidden.
+const MOST_WAITING_LETTERS: usize = 1000;
+const MOST_KEPT_MESSAGES: usize = 500;
 const MOST_COLUMNS: usize = 12;
 const MOST_LETTERS: usize = 1000;
 const MOST_LOG_LINES: usize = 100;

@@ -2,13 +2,17 @@
 //! each on a thread of its own: nothing here waits for them.
 
 mod draw_panel;
+pub mod on_scope;
 
 use crate::app::App;
+use crate::control::alerts::OfPlugins;
 use crate::preferences::section;
 use egui::{Align, Layout, RichText, Ui};
 use i18n::tr;
-use picture::Subject;
-use plugin::{Event, Fault, Panel, Permission, Plugin, Refusal, Snapshot, Status};
+use picture::conflict::Minima;
+use picture::{Order, Subject};
+use plugin::{CommandWord, Event, Fault, Panel, Permission, Plugin, Pointer, Post, Refusal, Snapshot, Status, Tone};
+use scope::label::{FieldColor, FieldKind, PluginField, PluginTexts};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -45,6 +49,12 @@ struct Installed {
     is_settled: bool,
 }
 
+impl Installed {
+    fn name(&self) -> String {
+        self.plugin.read(|published| published.about.as_ref().map(|about| about.name.clone())).unwrap_or_else(|| self.file.clone())
+    }
+}
+
 #[derive(Default)]
 pub struct State {
     pub is_open: bool,
@@ -57,8 +67,25 @@ pub struct State {
     told_session: Option<String>,
     told_selection: Option<Subject>,
     told_time_s: f64,
+    /// Orders given or taken back until then: `Session::change_number`.
+    told_change: u64,
     told_at: Option<Instant>,
     looked_at: Option<Instant>,
+    /// The one in the hand of the user, by the index of its plugin, and where the mouse was.
+    told_tool: Option<(usize, String)>,
+    told_pointer: Option<Pointer>,
+    /// What the rest of the window takes from them together, gathered again when one of these numbers changes: of what each shows, of the
+    /// picture, of the orders.
+    gathered: Vec<u64>,
+    pub alerts: OfPlugins,
+    /// Of the command line; `words_of`: the plugin of each.
+    pub words: Vec<CommandWord>,
+    words_of: Vec<usize>,
+    /// Those that the label editor offers.
+    pub label_fields: Vec<FieldKind>,
+    label_texts: Arc<PluginTexts>,
+    minima: Minima,
+    post: Post,
     /// Those that plugins may dock now, in the order of the slots.
     slots: Vec<Slot>,
     pub(self) drawing: draw_panel::State,
@@ -106,6 +133,13 @@ fn open(app: &mut App, ctx: &egui::Context, path: PathBuf, is_being_written: boo
     let ctx = ctx.clone();
     let plugin = Plugin::open(&path, store, move || ctx.request_repaint());
     app.plugins.installed.retain(|installed| installed.file != file);
+    // tools are known by the index of their plugin
+    if matches!(app.work.tool, crate::work::Tool::OfPlugin(..)) {
+        app.work.set_tool(crate::work::Tool::Select);
+    }
+    app.plugins.told_tool = None;
+    app.plugins.gathered.clear();
+    app.plugins.post.forget_listeners();
     app.plugins.installed.push(Installed { file, modified: modified(&path), plugin, is_being_written, is_on: false, is_settled: false });
 }
 
@@ -116,6 +150,10 @@ fn permission_words(permissions: &[Permission]) -> Vec<String> {
 impl State {
     pub fn title(&self, slot: usize) -> &'static str {
         self.slots.get(slot).map_or(tr!("Plugin"), |slot| slot.title)
+    }
+
+    pub fn name(&self, plugin: usize) -> String {
+        self.installed.get(plugin).map_or_else(String::new, Installed::name)
     }
 
     pub fn has(&self, slot: usize) -> bool {
@@ -157,7 +195,95 @@ pub fn follow(app: &mut App) {
         }
     }
     tell(app, now);
+    on_scope::follow_tool(app);
     take_panels(app);
+    give_orders(app);
+    gather(app);
+    let State { post, installed, .. } = &mut app.plugins;
+    post.carry(&installed.iter().map(|installed| &installed.plugin).collect::<Vec<_>>());
+}
+
+/// Those that plugins gave since the last frame, as if by the hand of the user.
+fn give_orders(app: &mut App) {
+    for index in 0..app.plugins.installed.len() {
+        for gesture in app.plugins.installed[index].plugin.take_gestures() {
+            // it may be lost since the plugin saw it
+            if app.session.as_ref().is_some_and(|session| session.contact(&gesture.about).is_some()) {
+                crate::work::give_as(app, &gesture.about, gesture.orders, Some(index));
+            }
+        }
+    }
+}
+
+/// Their alerts, their words, their fields of labels and the minima they want.
+fn gather(app: &mut App) {
+    let App { plugins: state, session, traffic, .. } = app;
+    let of_session = session.as_ref().map_or([0, 0], |session| [session.moment.number, session.change_number]);
+    let numbers = || state.installed.iter().map(|installed| installed.plugin.read(|published| published.revision)).chain(of_session);
+    if !numbers().eq(state.gathered.iter().copied()) {
+        let numbers: Vec<u64> = numbers().collect();
+        (state.words, state.words_of, state.label_fields, state.minima) = Default::default();
+        state.alerts.raised.clear();
+        let mut texts = PluginTexts::new();
+        for (index, installed) in state.installed.iter().enumerate() {
+            installed.plugin.read(|published| {
+                let (Some(about), shown) = (&published.about, &published.shown) else { return };
+                state.alerts.raised.extend(shown.alerts.iter().map(|alert| (about.name.clone(), alert.clone())));
+                // the first to take a word keeps it
+                for command in shown.commands.iter().filter(|command| !state.words.iter().any(|other| other.word == command.word)).cloned().collect::<Vec<_>>() {
+                    state.words.push(command);
+                    state.words_of.push(index);
+                }
+                if let Some([distance_nm, height_ft]) = shown.conflict_minima {
+                    state.minima = state.minima.tightened(distance_nm, height_ft);
+                }
+                for field in &shown.label_fields {
+                    let its = PluginField::new(&format!("{}/{}", about.id, field.id), Some(&field.name));
+                    state.label_fields.push(FieldKind::OfPlugin(its));
+                    let by_track = |(subject, (text, tone)): (&Subject, &(String, Tone))| Some((session.as_ref()?.contact(subject)?.track.number, (text.clone(), field_color(*tone))));
+                    texts.insert(its, field.texts.iter().filter_map(by_track).collect());
+                }
+            });
+        }
+        state.alerts.revision += 1;
+        state.label_texts = Arc::new(texts);
+        state.gathered = numbers;
+    }
+    // another recording may have come meanwhile
+    traffic.plugin_texts = state.label_texts.clone();
+    if let Some(session) = session {
+        session.use_minima(state.minima);
+    }
+}
+
+/// Labels have no other: the colour of the state says who works on the flight.
+fn field_color(tone: Tone) -> FieldColor {
+    match tone {
+        Tone::Caution => FieldColor::Yellow,
+        Tone::Alert => FieldColor::Red,
+        Tone::Accent => FieldColor::Pink,
+        Tone::Normal | Tone::Weak | Tone::Good => FieldColor::OfState,
+    }
+}
+
+/// To those that run, but for the one that gave them.
+pub fn tell_orders(app: &App, about: &Subject, orders: Vec<Order>, author: Option<usize>) {
+    let listeners: Vec<&Installed> = app.plugins.installed.iter().enumerate().filter(|(index, installed)| installed.is_on && Some(*index) != author).map(|(_, installed)| installed).collect();
+    if listeners.is_empty() {
+        return;
+    }
+    let snapshot = Arc::new(snapshot(app));
+    for order in orders {
+        listeners.iter().for_each(|installed| installed.plugin.tell(Event::OrderGiven { about: about.clone(), order: order.clone() }, snapshot.clone()));
+    }
+}
+
+/// One of `State::words` was typed.
+pub fn command(app: &App, index: usize, about: Option<Subject>, rest: String) {
+    let state = &app.plugins;
+    if let (Some(command), Some(&plugin)) = (state.words.get(index), state.words_of.get(index)) {
+        state.installed[plugin].plugin.tell(Event::Command { word: command.word.clone(), about, rest }, Arc::new(snapshot(app)));
+    }
 }
 
 /// Changes since the last time, for those that run.
@@ -180,7 +306,9 @@ fn tell(app: &mut App, now: Instant) {
         events.push(Event::Selected(app.selected.clone()));
     }
     let is_time = state.told_at.is_none_or(|told_at| now - told_at >= BETWEEN_PICTURES);
-    let has_moved = session.is_some() && is_time && (time_s != state.told_time_s || state.told_at.is_none());
+    // an order changes what one sees, even while the time stands still
+    let change = app.session.as_ref().map_or(0, |session| session.change_number);
+    let has_moved = session.is_some() && (change != state.told_change || is_time && (time_s != state.told_time_s || state.told_at.is_none()));
     if events.is_empty() && !has_moved {
         return;
     }
@@ -192,7 +320,7 @@ fn tell(app: &mut App, now: Instant) {
             installed.plugin.see(snapshot.clone());
         }
     }
-    (state.told_session, state.told_selection, state.told_time_s) = (session, app.selected.clone(), time_s);
+    (state.told_session, state.told_selection, state.told_time_s, state.told_change) = (session, app.selected.clone(), time_s, change);
     if has_moved {
         state.told_at = Some(now);
     }
@@ -220,7 +348,7 @@ fn take_panels(app: &mut App) {
     let mut slots = Vec::with_capacity(SLOTS);
     for (index, installed) in state.installed.iter().enumerate() {
         installed.plugin.read(|published| {
-            for panel in published.panels.iter().take(SLOTS - slots.len()) {
+            for panel in published.shown.panels.iter().take(SLOTS - slots.len()) {
                 // most frames change nothing
                 let former = state.slots.iter().find(|slot| slot.installed == index && *slot.panel == *panel);
                 slots.push(former.map_or_else(|| Slot { installed: index, title: title_for_ever(&panel.title), panel: Arc::new(panel.clone()) }, |former| Slot { installed: index, title: former.title, panel: former.panel.clone() }));
@@ -251,6 +379,8 @@ fn permission_text(permission: &Permission) -> String {
     match permission {
         Permission::Network(host) if host.is_anywhere() => tr!("Talks to any site on the Internet, and could send it all that it sees").to_string(),
         Permission::Network(host) => tr!("Talks to {host}, and could send it all that it sees", host = host),
+        Permission::Orders => tr!("Gives orders to flights in your name; Undo takes them back").to_string(),
+        Permission::Alerts => tr!("Raises alerts, and may make the conflict alert ring earlier").to_string(),
     }
 }
 
@@ -348,7 +478,7 @@ fn one(ui: &mut Ui, installed: &Installed) -> Option<bool> {
         for permission in &about.permissions {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
-                ui::icons::paint(ui, icon!("cloud-sync"), rect.center(), 14.0, theme::WARN);
+                ui::icons::paint(ui, if matches!(permission, Permission::Network(_)) { icon!("cloud-sync") } else { icon!("warning") }, rect.center(), 14.0, theme::WARN);
                 ui.add(egui::Label::new(RichText::new(permission_text(permission)).color(theme::WARN)).wrap());
             });
         }

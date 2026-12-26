@@ -55,8 +55,8 @@ impl State {
     }
 
     /// Lets the pilots answer to the orders given since the last frame, and keeps the alerts. Whatever the view, at each frame.
-    pub fn follow(&mut self, session: &Session) {
-        self.alerts.follow(session);
+    pub fn follow(&mut self, session: &Session, of_plugins: &alerts::OfPlugins) {
+        self.alerts.follow(session, of_plugins);
         let was_talk_row_shown = std::mem::take(&mut self.is_talk_row_shown);
         if let Some(radio) = self.radio_mut() {
             radio.follow(session.board.all());
@@ -113,6 +113,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     crate::work::command_line(app, ui);
     // before the scope, whose labels avoid them; they are in layers above it, so they are drawn over it and take the mouse first
     floating::show(app, ui.ctx(), ui.available_rect_before_wrap());
-    let (response, click) = crate::scope_area::show(app, ui, None, crate::approach::draw_pattern, crate::work::draw_tools);
+    let (response, click) = crate::scope_area::show(app, ui, None, |app, canvas| {
+        crate::approach::draw_pattern(app, canvas);
+        crate::plugins::on_scope::draw(app, canvas);
+    }, crate::work::draw_tools);
     crate::work::follow(app, ui, &response, click);
 }

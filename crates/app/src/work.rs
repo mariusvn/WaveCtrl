@@ -32,6 +32,8 @@ pub enum Tool {
     Separation,
     /// The separation minimum around a flight.
     Circle,
+    /// That of a plugin: which one, and which of its tools.
+    OfPlugin(usize, usize),
 }
 
 #[derive(Default)]
@@ -145,7 +147,7 @@ pub fn draw_tools(app: &App, canvas: &mut Canvas) {
     }
     for subject in &app.work.circles {
         if let Some(contact) = session.contact(subject) {
-            let radius = picture::conflict::MINIMUM_NM as f32 * view.points_per_nm();
+            let radius = session.minima.distance_nm as f32 * view.points_per_nm();
             canvas.large_ring(view.to_screen(shown_position(app, &contact.track)), radius, 1.2, theme.caution, view.rect);
         }
     }
@@ -195,9 +197,20 @@ pub fn follow(app: &mut App, ui: &mut Ui, response: &egui::Response, click: Opti
         Tool::Select => {}
         Tool::Measure => measure::follow(app, ui, response),
         Tool::Separation | Tool::Circle => {}
+        Tool::OfPlugin(..) => {
+            if let Some(at) = response.hover_pos() {
+                crate::plugins::on_scope::point(app, at, None);
+            }
+        }
     }
     if let Some(click) = click {
         app.work.menu = None;
+        if matches!(app.work.tool, Tool::OfPlugin(..)) {
+            if let Some(at) = response.interact_pointer_pos() {
+                crate::plugins::on_scope::point(app, at, Some(response.secondary_clicked()));
+            }
+            return;
+        }
         let on_measure = matches!(click, Click::Map { is_secondary: true }).then(|| response.interact_pointer_pos().and_then(|at| measure::under(app, at))).flatten();
         match on_measure {
             Some(index) => {
@@ -256,7 +269,7 @@ fn take_click(app: &mut App, click: Click) {
             }
             return;
         }
-        Tool::Select | Tool::Measure => {}
+        Tool::Select | Tool::Measure | Tool::OfPlugin(..) => {}
     }
     app.selected = Some(subject.clone());
     let has_plan = matches!(subject, Subject::Callsign(_));
@@ -366,7 +379,12 @@ pub fn words_of<'a>(name: &str, orders: impl Iterator<Item = &'a Order>) -> Stri
 }
 
 /// The orders of one gesture: they are said and taken back together.
-pub fn give_together(app: &mut App, subject: &Subject, mut orders: Vec<Order>) {
+pub fn give_together(app: &mut App, subject: &Subject, orders: Vec<Order>) {
+    give_as(app, subject, orders, None);
+}
+
+/// `plugin`: the one that gives them in the name of the user, by its index.
+pub fn give_as(app: &mut App, subject: &Subject, mut orders: Vec<Order>, plugin: Option<usize>) {
     // a recording of elsewhere has no position, only a dash in its place
     let author: String = app.own_sector().chars().filter(|letter| letter.is_alphanumeric()).collect();
     for order in &mut orders {
@@ -378,10 +396,15 @@ pub fn give_together(app: &mut App, subject: &Subject, mut orders: Vec<Order>) {
     let state = session.contact(subject).map_or(ControlState::NotConcerned, |contact| contact.work.state);
     let orders = with_assume(orders, state);
     let words = words_of(&name_of(session, subject), orders.iter());
+    let words = match plugin {
+        Some(plugin) => tr!("{plugin}: {orders}", plugin = app.plugins.name(plugin), orders = words),
+        None => words,
+    };
     // the neighbour is not a person yet
     let is_to_be_asked = orders.iter().any(|order| matches!(order, Order::ExitLevel(_)));
     app.status = Some((if is_to_be_asked { tr!("{orders}: nobody is there to be asked, it is agreed at once", orders = words) } else { words }, false));
-    session.give_together(subject, orders);
+    session.give_together(subject, orders.clone());
+    crate::plugins::tell_orders(app, subject, orders, plugin);
 }
 
 /// "Clear ENFLD11 to flight level 160": what Undo takes back, or Redo gives again.

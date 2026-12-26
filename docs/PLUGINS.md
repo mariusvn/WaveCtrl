@@ -1,31 +1,10 @@
 # Plugins
 
-Proposed on 2026-12-25. **Step 1 is built**, with two things that were not in the plan: the network, and screens that a plugin draws itself. Answers `FEATURES.fr.md` P3 (isolated plugins) and P4 (fields, lists, tools and drawings).
+Proposed on 2026-12-25, built since: how plugins work inside, and why. **To write one, read [WRITING_PLUGINS.md](WRITING_PLUGINS.md).** Answers
+`FEATURES.fr.md` P3 (isolated plugins) and P4 (fields, lists, tools and drawings).
 
-**Proposal.** A plugin is written in Rust, compiled to WebAssembly, and dropped as one `.wasm` file in a folder. WaveCtrl runs it with
+A plugin is written in Rust, compiled to WebAssembly, and dropped as one `.wasm` file in a folder. WaveCtrl runs it with
 [Wasmtime](https://wasmtime.dev), on a thread of its own. It sees the controller's picture, never the truth.
-
-## Writing one
-`rustup target add wasm32-unknown-unknown` once, then a crate like [`plugins/closest-pairs`](../plugins/closest-pairs/src/lib.rs):
-
-```toml
-[lib]
-crate-type = ["cdylib"]
-
-[dependencies]
-wavectrl-plugin = { path = "…/crates/wavectrl-plugin" }
-```
-
-```bash
-cargo build --release --target wasm32-unknown-unknown
-wavectrl --plugin target/wasm32-unknown-unknown/release/closest_pairs.wasm
-```
-
-`--plugin` turns it on at once, whatever it asks, and reads it again each time the file changes. To give it to somebody: the `.wasm` file alone,
-which **Tools > Plugins… > Add a Plugin…** copies into their folder. It is off until they turn it on, and they read before what it may do.
-
-[`plugins/tower-conditions`](../plugins/tower-conditions/src/lib.rs) is the other example: it draws a
-whole screen, with its buttons, switches and dialogs.
 
 ## 1. Feasibility
 Measured with a throwaway program and plugin, on the owner's Windows PC while it was busy with something else; Wasmtime 52.0.1, Rust 1.101.
@@ -62,13 +41,14 @@ P2, the local API, still wanted for other languages.
 |---|---|
 | Read contacts, plans, radars, alerts, chart, time | Read the truth, Debrief's hidden aircraft included, or learn that something is hidden |
 | Add docked panels | Draw with egui, or change our panels |
-| Add tools to the tool bar, and draw on the scope in map coordinates | Change the renderer, our symbols, or hide a contact |
+| Add tools to the strip on the left, and draw on the scope in map coordinates | Change the renderer, our symbols, or hide a contact |
 | Add fields to labels, which the user places in the label editor | Place them itself |
 | Give orders, taken back with Ctrl+Z like any other, and marked with its name | Undo or prevent the user's orders |
-| Raise its own alerts, change the minima of the conflict alert | Change detection or tracking |
+| Raise its own alerts, tighten the minima of the conflict alert | Change detection or tracking |
 | Add words to the command line | Replace ours |
-| Keep its settings | Touch files, or another plugin |
+| Keep its settings | Touch files |
 | Talk to the hosts of its permissions | Talk to any other |
+| Send messages to other plugins | See or change what they hold |
 | Draw a screen of its own, with its own colours | Draw outside its panels |
 
 **Nothing waits for a plugin.** It receives events and publishes results; the window draws the last ones. So there is no "before this order" hook: a
@@ -94,11 +74,12 @@ Hence:
    look like another machine.
 7. **Units in every name**, `none` for what no sensor gave, as everywhere else in WaveCtrl.
 
-**Versions.** `0.x` until three different plugins were written with it, and may break. From `1.0`, a break is a new major version, and the program keeps
-serving the former one through an adapter. A refused plugin says which side is too old.
+**Versions.** Frozen as **1.0.0**: nothing is taken out or changed, records, enums and variants never grow. A break would be a 2.0, and the program would
+keep serving 1 through an adapter. Two tests hold the promise: a plugin built with 1.0.0 is kept in `crates/plugin/tests/frozen` and must run, and the
+contract is compared with the one of 1.0.0, line by line. A plugin that needs a function this program does not have is refused, and says so.
 
 ## 4. The API
-Two layers: the contract, in WIT (`crates/plugin/wit/plugin.wit`), and the crate `wavectrl-plugin`, which is what authors see.
+Two layers: the contract, in WIT (`crates/wavectrl-plugin/wit/plugin.wit`), and the crate `wavectrl-plugin`, which is what authors see.
 
 ```rust
 use wavectrl_plugin::prelude::*;
@@ -134,25 +115,32 @@ wavectrl_plugin::export!(ClosestPairs);
 | `screens` | `screen`: `rectangle`, `gradient`, `line`, `font`, `text`, `button`, `field`, `show` | | 1 |
 | `log`, `store`, `language`, `clock` | `write`; `get`, `set` (text, 1 MB for each plugin); `current`; `unix-s` | | 1 |
 | `network` | `send`, `take-answer` | `network:host` | 1 |
-| `scope` | `drawing`: `line`, `dashed-line`, `circle`, `area`, `text`, `follow` (attached to a contact), `show` | | 2 |
+| `scope` | `drawing`: `line`, `dashed-line`, `circle`, `area`, `text`, `show`; each end is a place or a contact, which takes it along | | 2 |
 | `tools` | `add` (name, icon of ours, hint) | | 2 |
 | `orders` | `gesture` on a subject: one method for each order, then `give`: one step of undo | `orders` | 3 |
 | `labels` | `add-field`, `set` (subject, text, tone) | | 3 |
 | `alerts` | `raise`, `clear`, `conflict-minima` | `alerts` | 3 |
 | `commands` | `add` (word, help) | | 3 |
+| `messages` | `send` (topic, text), `listen` (topic): between plugins | | 3 |
 
 | Event | When |
 |---|---|
-| `picture-changed` | about once a second; only the newest one if the plugin is late |
+| `picture-changed` | about once a second, and after orders; only the newest one if the plugin is late |
 | `jumped`, `session-opened`, `session-closed` | time may go backwards: forget what was computed |
 | `selected`, `order-given` | never `order-given` for its own orders: two plugins could still answer each other, hence a limit of 20 gestures a second |
 | `clicked`, `changed` | a button or a field of its panel |
 | `answered` | what it asked of the network is there |
 | `tick` | each second, whatever the traffic does |
-| `tool-started`, `tool-moved`, `tool-clicked`, `tool-ended` | with the place and the contact under the mouse; moves are grouped |
+| `tool-started`, `tool-moved`, `tool-clicked`, `tool-ended` | with the place and the contact under the mouse; only the newest move if the plugin is late |
 | `command` | its word was typed |
+| `message` | another plugin sent one on a topic that it listens to |
 
-The contract is `crates/wavectrl-plugin/wit/plugin.wit`. What is marked 1 is built; the rest is a design.
+**Messages.** Asked by the owner. The program carries them (`plugin/src/post.rs`): two plugins never touch. A topic begins with the id of its sender, written by
+the program, so nobody speaks for another. The last of each topic is kept while its sender runs, for those that start later. A plugin that has no permission can
+ask one that has it, which then answers for what it does.
+
+Differences with the first design: a drawing has no `follow`, since a line between two aircraft must follow both; the fields of a label are known by the `id` of
+the plugin and theirs, so that a saved profile keeps them while the plugin is away.
 
 **Network.** HTTPS only, but for this computer (`network:localhost`); `*.example.org` is for the hosts under a name. A redirection is followed when it
 leads to an allowed host. 20 s, 4 MB for an answer, four requests at once. The user reads "Talks to example.org, and could send it all that it
@@ -170,29 +158,30 @@ sees" before turning the plugin on.
 `crates/plugin` depends on `picture` and `wasmtime`, **never on `world`, `feed` or `radar`**; the dependency test of PLAN 3 covers it. `app` hands it
 immutable snapshots and reads back what was published.
 
-| Place | Change |
+| Place | What it does |
 |---|---|
-| `app/src/session.rs`, `follow` | sends a snapshot after each new picture or order; `give_together` receives the gestures |
-| `app/src/mode.rs`, `panels.rs` | `Panel` is a fixed list, and Casing wants `&'static str` titles: panels of plugins come after ours, with a few places reserved |
-| `app/src/scope_area.rs` | drawings go to `Canvas`, under the labels |
-| `app/src/work.rs` | `Tool::OfPlugin`, step 2 |
-| `scope/src/label.rs` | `FieldKind::OfPlugin`, step 3; saved profiles keep it when the plugin is absent |
+| `plugin/src/sandbox.rs` | what a plugin may call, and the limits of what it gives |
+| `plugin/src/runner.rs` | its thread: events, time, faults |
+| `app/src/plugins.rs` | tells them what changes; gathers their alerts, words, label fields and minima; gives their orders; the list |
+| `app/src/plugins/draw_panel.rs`, `on_scope.rs` | panels and screens; drawings and tools |
+| `scope/src/label.rs` | `FieldKind::OfPlugin` |
+| `app/src/control/alerts.rs`, `work/command_line.rs` | their alerts beside ours, their words after ours |
+| `picture/src/conflict.rs` | `Minima::tightened` |
 
 ## 7. Steps
 | Step | Content | Done when |
 |---|---|---|
 | ✓ **1** | `crates/plugin`, the crate for authors, `picture`, `chart`, `panels`, `store`, `--plugin`, list of plugins, example *closest pairs* | the example shows its panel on the sample; tests stop a panic, a loop and a memory hog while another plugin goes on; no contact is given that the picture does not have; run on Linux too |
-| **2** | `scope`, `tools`, example *intercept line* | a tool of a plugin measures between two flights with the mouse |
-| **3** | `orders`, `labels`, `alerts`, `commands`, permissions, example *altitude watch* | the example warns of a level bust; its orders are undone with Ctrl+Z |
-| **4** | Template, guide for authors, contract frozen as 1.0, crate published | someone else writes a plugin with the guide alone |
+| ✓ **2** | `scope`, `tools`, example *intercept line* | a tool of a plugin measures between two flights with the mouse |
+| ✓ **3** | `orders`, `labels`, `alerts`, `commands`, permissions, example *altitude watch* | the example warns of a level bust; its orders are undone with Ctrl+Z |
+| **4** | ✓ Template, ✓ guide for authors, ✓ contract frozen as 1.0; crate ready, not published yet | someone else writes a plugin with the guide alone |
 
-Each step can be used and stopped at. Step 1 is the largest: it carries all the foundations.
+Left: publish the crate; run on Linux and macOS; a plugin written by somebody else with the guide alone.
 
-## 8. Decided by the owner
-- **Network**: allowed, with a permission for each host.
-
-Still open, for step 3:
-1. **Orders**: may a plugin give them at all? Proposed: yes, with a permission.
-2. **Conflict minima**: may a plugin loosen them, or only tighten them? Proposed: only tighten; loosening stays in Preferences.
-3. **Multiplayer**: may a server refuse plugins, or list those it accepts? Proposed: decided with the server, not before.
-4. **Name of the crate**: `wavectrl-plugin` on crates.io, MIT like the rest?
+## 8. Decisions
+- **Network**: allowed by the owner, with a permission for each host.
+- **Orders**: a plugin may give them, with a permission. The status bar says which plugin did.
+- **Conflict minima**: a plugin only tightens them, out of finals and patterns. When it stops, they go back.
+- **Multiplayer**: whether a server may refuse plugins is decided with the server.
+- **Crate**: `wavectrl-plugin`, MIT. Its name was free on crates.io on 2026-12-26. `cargo publish` in `crates/wavectrl-plugin` needs the account of the
+  owner, and cannot be undone.

@@ -342,6 +342,11 @@ fn origin(app: &App) -> &LabelProfile {
     if app.profile.symbols == SymbolSet::Identity { &built_in[built_in.len() - 1] } else { &built_in[app.profile.theme as usize] }
 }
 
+/// What a field may show: ours, then those of the plugins that run.
+fn offered(app: &App) -> Vec<FieldKind> {
+    FieldKind::ALL.into_iter().chain(app.plugins.label_fields.iter().copied()).collect()
+}
+
 /// A field as the built-in profile writes it, with its prefix and its rules.
 fn usual_field(app: &App, shows: FieldKind) -> Field {
     let built_in = origin(app);

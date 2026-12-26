@@ -60,7 +60,7 @@ impl Cells {
 
 pub fn information(app: &mut App, ui: &mut Ui) {
     if let Some(session) = &app.session {
-        app.control.follow(session);
+        app.control.follow(session, &app.plugins.alerts);
     }
     let bar = ui.max_rect();
     draw::underline(ui, bar);
@@ -416,6 +416,11 @@ pub fn tool_palette(app: &mut App, ui: &mut Ui) {
         let tools = [(Action::ToolSelect, icon!("select")), (Action::ToolMeasure, icon!("measure")), (Action::ToolSeparation, own_icon!("separation")), (Action::ToolCircle, own_icon!("circle"))];
         for (tool, icon) in tools {
             tool_button(app, ui, place(), tool, icon);
+        }
+        for (tool, icon, hint) in crate::plugins::on_scope::tools(app) {
+            if icons::button_at(ui, place(), ui.id().with(("tool-of-plugin", &hint)), icon, &hint, true, app.work.tool == tool).clicked() {
+                app.work.set_tool(tool);
+            }
         }
         // a line between the tools and the rest
         let separator = place();

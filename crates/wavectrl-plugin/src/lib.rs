@@ -30,11 +30,14 @@ pub mod bindings {
 }
 
 pub use bindings::wavectrl::plugin::types::{Contact, ControlState, Identity, Place, Subject, Tone};
+pub use bindings::wavectrl::plugin::scope::Spot;
 pub use bindings::wavectrl::plugin::screens::Side;
 pub use bindings::wavectrl::plugin::{chart, clock, picture};
 
 pub mod prelude {
-    pub use crate::{About, Contact, ControlState, Event, Identity, Panel, Place, Plugin, Row, Screen, Side, Subject, Tone, Value, bearing_deg, chart, clock, distance_nm, language, log, network, picture, store};
+    pub use crate::{
+        About, Contact, ControlState, Drawing, Event, Gesture, Identity, Panel, Place, Plugin, Row, Screen, Side, Spot, Subject, Tone, Value, ahead, alerts, bearing_deg, chart, clock, commands, distance_nm, labels, language, log, messages, network, picture, store, tools,
+    };
 }
 
 /// What the list of plugins says of it.
@@ -45,7 +48,7 @@ pub struct About {
     pub version: &'static str,
     pub author: &'static str,
     pub summary: &'static str,
-    /// Words that the user reads before turning it on: `network:example.org`.
+    /// Words that the user reads before turning it on: `network:example.org`, `orders`, `alerts`.
     pub permissions: &'static [&'static str],
 }
 
@@ -83,7 +86,7 @@ pub trait Plugin: Default + 'static {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Event {
-    /// About once a second while time goes on.
+    /// About once a second while time goes on, and after orders.
     PictureChanged,
     /// Time went back, or far ahead: what was computed until then may be wrong.
     Jumped,
@@ -97,6 +100,21 @@ pub enum Event {
     Changed { id: String, value: Value },
     /// `network::take_answer` gives what came for this request.
     Answered { id: String },
+    /// The user took one of its tools in hand.
+    ToolStarted { id: String },
+    /// The mouse moved over the scope with it. A plugin that is late only hears of the last move.
+    ToolMoved { id: String, at: Place, on: Option<Subject> },
+    /// `on`: the contact under the mouse, by its symbol or its label.
+    ToolClicked { id: String, at: Place, on: Option<Subject>, is_secondary: bool },
+    /// Another tool was taken, or Escape was pressed.
+    ToolEnded { id: String },
+    /// By the user or another plugin, never by this one. `order`: "level", "heading", "speed", "direct", "exit-level", "assume", "release",
+    /// "transfer" or "note"; `value` is empty for own navigation or a free speed.
+    OrderGiven { about: Subject, order: String, value: Value },
+    /// One of its words was typed. `about`: the flight before it, else the selected one.
+    Command { word: String, about: Option<Subject>, rest: String },
+    /// Of another plugin, `from` its id, on a topic that this one listens to.
+    Message { from: String, topic: String, text: String },
     /// Once a second, whatever the traffic does: for a clock, or a page to read again.
     Tick,
 }
@@ -131,7 +149,17 @@ impl Event {
             "clicked" => Event::Clicked { id: event.id },
             "changed" => Event::Changed { id: event.id, value: Value(event.value) },
             "answered" => Event::Answered { id: event.id },
+            "tool-started" => Event::ToolStarted { id: event.id },
+            "tool-moved" => Event::ToolMoved { id: event.id, at: event.place?, on: event.subject },
+            "tool-clicked" => Event::ToolClicked { id: event.id, at: event.place?, on: event.subject, is_secondary: event.value == "secondary" },
+            "tool-ended" => Event::ToolEnded { id: event.id },
+            "order-given" => Event::OrderGiven { about: event.subject?, order: event.id, value: Value(event.value) },
+            "command" => Event::Command { word: event.id, about: event.subject, rest: event.value },
             "tick" => Event::Tick,
+            "message" => {
+                let (from, topic) = event.id.split_once('/')?;
+                Event::Message { from: from.into(), topic: topic.into(), text: event.value }
+            }
             _ => return None,
         })
     }
@@ -226,6 +254,148 @@ impl Screen {
     }
 }
 
+impl Eq for Subject {}
+
+/// So that a plugin can keep something of each flight in a `HashMap`.
+impl std::hash::Hash for Subject {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            Subject::Callsign(callsign) => callsign.hash(state),
+            Subject::Track(number) => number.hash(state),
+        }
+    }
+}
+
+impl From<Place> for Spot {
+    fn from(place: Place) -> Spot {
+        Spot::Place(place)
+    }
+}
+
+/// It follows the contact.
+impl From<Subject> for Spot {
+    fn from(subject: Subject) -> Spot {
+        Spot::Contact(subject)
+    }
+}
+
+/// On the scope, over the map and under the traffic. It is made again each time it changes, as a panel. Each end is a `Place`, which stays on
+/// the map, or a `Subject`, which takes it along.
+pub struct Drawing(bindings::wavectrl::plugin::scope::Drawing);
+
+impl Drawing {
+    pub fn new(id: &str) -> Drawing {
+        Drawing(bindings::wavectrl::plugin::scope::Drawing::new(id))
+    }
+    pub fn line(&mut self, start: impl Into<Spot>, end: impl Into<Spot>, tone: Tone) {
+        self.0.line(&start.into(), &end.into(), tone);
+    }
+    pub fn dashed_line(&mut self, start: impl Into<Spot>, end: impl Into<Spot>, tone: Tone) {
+        self.0.dashed_line(&start.into(), &end.into(), tone);
+    }
+    pub fn circle(&mut self, centre: impl Into<Spot>, radius_nm: f64, tone: Tone) {
+        self.0.circle(&centre.into(), radius_nm * METRES_PER_NM, tone);
+    }
+    /// The outline of a zone.
+    pub fn area(&mut self, limits: &[Place], tone: Tone) {
+        self.0.area(limits, tone);
+    }
+    /// Beside its spot.
+    pub fn text(&mut self, at: impl Into<Spot>, text: &str, tone: Tone) {
+        self.0.text(&at.into(), text, tone);
+    }
+    pub fn show(self) {
+        self.0.show();
+    }
+    pub fn hide(id: &str) {
+        bindings::wavectrl::plugin::scope::hide(id);
+    }
+}
+
+/// Orders to one flight, that the user takes back together with Undo. With the permission `orders`. An order to the pilot assumes the flight.
+///
+/// ```ignore
+/// Gesture::new(subject).level(160).heading(Some(90)).give()?;
+/// ```
+pub struct Gesture(bindings::wavectrl::plugin::orders::Gesture);
+
+impl Gesture {
+    pub fn new(about: Subject) -> Gesture {
+        Gesture(bindings::wavectrl::plugin::orders::Gesture::new(&about))
+    }
+    pub fn assume(self) -> Gesture {
+        self.0.assume();
+        self
+    }
+    pub fn release(self) -> Gesture {
+        self.0.release();
+        self
+    }
+    /// To the sector with this code.
+    pub fn transfer(self, sector: &str) -> Gesture {
+        self.0.transfer(sector);
+        self
+    }
+    /// Hundreds of feet.
+    pub fn level(self, level: u16) -> Gesture {
+        self.0.level(level);
+        self
+    }
+    /// Magnetic degrees; none: own navigation.
+    pub fn heading(self, heading: Option<u16>) -> Gesture {
+        self.0.heading(heading);
+        self
+    }
+    /// Knots; none: free.
+    pub fn speed(self, speed: Option<u16>) -> Gesture {
+        self.0.speed(speed);
+        self
+    }
+    /// A point or an airfield of the chart.
+    pub fn direct(self, point: &str) -> Gesture {
+        self.0.direct(point);
+        self
+    }
+    pub fn exit_level(self, level: u16) -> Gesture {
+        self.0.exit_level(level);
+        self
+    }
+    pub fn note(self, text: &str) -> Gesture {
+        self.0.note(text);
+        self
+    }
+    /// All of them, or none and why.
+    pub fn give(self) -> Result<(), String> {
+        self.0.give()
+    }
+}
+
+/// Fields that the user may place in the labels, in the view Labels. An empty text takes it out of the label.
+pub mod labels {
+    pub use crate::bindings::wavectrl::plugin::labels::{add_field, set};
+}
+
+/// With the permission `alerts`.
+pub mod alerts {
+    pub use crate::bindings::wavectrl::plugin::alerts::{clear, conflict_minima, raise};
+}
+
+/// Between plugins that run at the same time. `send("altimeter", "29.97")` reaches those that called `listen("tower-conditions/altimeter")`, or
+/// `listen("*/altimeter")` for that of any plugin, as an `Event::Message`. Whoever listens later first hears the last one.
+pub mod messages {
+    pub use crate::bindings::wavectrl::plugin::messages::{listen, send};
+}
+
+/// Words of the command line, heard by `Event::Command`.
+pub mod commands {
+    pub use crate::bindings::wavectrl::plugin::commands::add;
+}
+
+/// For the strip on the left of the scope. While the user has one in hand, `Event::ToolMoved` and `ToolClicked` tell what the mouse does.
+pub mod tools {
+    pub use crate::bindings::wavectrl::plugin::tools::add;
+}
+
 /// Of a table.
 pub struct Row {
     cells: Vec<String>,
@@ -270,10 +440,18 @@ pub mod network {
     }
 }
 
+const METRES_PER_NM: f64 = 1852.0;
+
 /// `f64::hypot` is 25 times slower in WebAssembly.
 pub fn distance_nm(one: Place, other: Place) -> f64 {
     let (east_m, north_m) = (other.east_m - one.east_m, other.north_m - one.north_m);
-    (east_m * east_m + north_m * north_m).sqrt() / 1852.0
+    (east_m * east_m + north_m * north_m).sqrt() / METRES_PER_NM
+}
+
+/// That far from there, on this course from the north of the flat map: that of `Contact::course_deg`.
+pub fn ahead(from: Place, course_deg: f64, nm: f64) -> Place {
+    let (sine, cosine) = course_deg.to_radians().sin_cos();
+    Place { east_m: from.east_m + sine * nm * METRES_PER_NM, north_m: from.north_m + cosine * nm * METRES_PER_NM }
 }
 
 /// From the north of the flat map, 0 to 360.
@@ -330,11 +508,13 @@ mod tests {
         let place = |east_m, north_m| Place { east_m, north_m };
         assert_eq!(distance_nm(place(0.0, 0.0), place(1852.0 * 3.0, 1852.0 * 4.0)), 5.0);
         assert_eq!([bearing_deg(place(0.0, 0.0), place(0.0, 9.0)), bearing_deg(place(0.0, 0.0), place(-9.0, 0.0))], [0.0, 270.0]);
+        let there = ahead(place(100.0, 0.0), 30.0, 7.0);
+        assert!((distance_nm(place(100.0, 0.0), there) - 7.0).abs() < 1e-9 && (bearing_deg(place(100.0, 0.0), there) - 30.0).abs() < 1e-9);
     }
 
     #[test]
     fn an_event_of_a_newer_program_is_skipped() {
-        let event = |kind: &str| Event::read(bindings::wavectrl::plugin::types::Event { kind: kind.into(), id: "far".into(), subject: None, value: "12.5".into() });
+        let event = |kind: &str| Event::read(bindings::wavectrl::plugin::types::Event { kind: kind.into(), id: "far".into(), subject: None, place: None, value: "12.5".into() });
         assert_eq!(event("weather-changed"), None);
         let Some(Event::Changed { value, .. }) = event("changed") else { panic!() };
         assert_eq!((value.number(), value.is_on()), (12.5, false));
