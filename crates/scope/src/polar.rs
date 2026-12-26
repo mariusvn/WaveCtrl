@@ -28,12 +28,18 @@ pub(crate) struct PolarData {
 impl PolarImage {
     /// Bearing after bearing, clockwise from north, each from the antenna outwards. `before` is the turn before: the same when nothing turns.
     pub fn new(cells: usize, bearings: usize, now: &[u8], before: &[u8]) -> PolarImage {
+        PolarImage::with_peaks(cells, bearings, now, before, 0.0)
+    }
+
+    /// Same, for echoes: smaller than a pixel, they would melt into the mean of what surrounds them. `peaks`: how much of the strongest of
+    /// four cells their smaller copy keeps instead of their mean, 0 to 1.
+    pub fn with_peaks(cells: usize, bearings: usize, now: &[u8], before: &[u8], peaks: f32) -> PolarImage {
         assert!(cells > 0 && bearings > 0 && now.len() == cells * bearings && before.len() == now.len(), "{cells} by {bearings} cells expected, not {}", now.len());
         assert!(cells <= LARGEST_SIDE && bearings <= LARGEST_SIDE, "{cells} by {bearings} cells are too many");
         let whole: Vec<u8> = now.iter().zip(before).flat_map(|(&now, &before)| [now, before]).collect();
         let mut levels = vec![(cells as u32, bearings as u32, whole)];
         while let Some((width, height, texels)) = levels.last().filter(|(width, height, _)| *width > 1 || *height > 1) {
-            let next = half(*width as usize, *height as usize, texels);
+            let next = half(*width as usize, *height as usize, texels, (peaks * 256.0) as u32);
             levels.push(next);
         }
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -45,8 +51,8 @@ impl PolarImage {
     }
 }
 
-/// The mean of each two by two; an odd last one stands for two.
-fn half(width: usize, height: usize, texels: &[u8]) -> (u32, u32, Vec<u8>) {
+/// The mean of each two by two, or between it and the strongest as `peaks` says, out of 256; an odd last one stands for two.
+fn half(width: usize, height: usize, texels: &[u8], peaks: u32) -> (u32, u32, Vec<u8>) {
     let (half_width, half_height) = ((width / 2).max(1), (height / 2).max(1));
     let mut smaller = Vec::with_capacity(half_width * half_height * BYTES_PER_TEXEL);
     for row in 0..half_height {
@@ -54,8 +60,13 @@ fn half(width: usize, height: usize, texels: &[u8]) -> (u32, u32, Vec<u8>) {
         for column in 0..half_width {
             let columns = [2 * column, 2 * column + 1].map(|column| column.min(width - 1));
             for channel in 0..BYTES_PER_TEXEL {
-                let sum: u32 = rows.iter().flat_map(|row| columns.map(|column| texels[(row + column) * BYTES_PER_TEXEL + channel] as u32)).sum();
-                smaller.push(((sum + 2) / 4) as u8);
+                let (mut sum, mut strongest) = (0, 0);
+                for texel in rows.iter().flat_map(|row| columns.map(|column| texels[(row + column) * BYTES_PER_TEXEL + channel] as u32)) {
+                    sum += texel;
+                    strongest = strongest.max(texel);
+                }
+                let mean = (sum + 2) / 4;
+                smaller.push((mean + (strongest - mean.min(strongest)) * peaks / 256) as u8);
             }
         }
     }
@@ -75,7 +86,7 @@ pub enum PolarLook {
         /// What is left of an echo after a whole turn, 0 to 1.
         afterglow: f32,
     },
-    /// Filled as much as the chance is high, with a line at one half and a fainter one at nine tenths.
+    /// Filled as much as the chance is high, with a line at one half.
     Chance { fill: Color32, line: Color32 },
 }
 
@@ -152,6 +163,9 @@ mod tests {
         assert_eq!(levels.iter().map(|(width, height, _)| (*width, *height)).collect::<Vec<_>>(), [(4, 2), (2, 1), (1, 1)]);
         assert_eq!(levels[1].2, [100, 10, 100, 10]);
         assert_eq!(levels[2].2, [100, 10]);
+        // an echo alone among nothing stays
+        let echo = PolarImage::with_peaks(4, 2, &[0, 0, 200, 0, 0, 0, 0, 0], &[0; 8], 0.5);
+        assert_eq!(echo.data().levels[1].2, [0, 0, 125, 0]);
     }
 
     #[test]

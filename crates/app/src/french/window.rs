@@ -24,7 +24,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Detection", "Détection"),
     ("Chosen point", "Point choisi"),
     ("What an answer tells you", "Ce que dit une réponse"),
-    ("Line of sight", "Ligne de vue"),
+    ("Seen above the terrain", "Vu au-dessus du terrain"),
     ("Say now", "À dire maintenant"),
     ("Sequence", "Séquence"),
     ("Settings", "Réglages"),

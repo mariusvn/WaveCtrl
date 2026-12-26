@@ -86,6 +86,11 @@ impl RadarModel {
     }
 }
 
+fn radar_table() -> &'static [RadarModel] {
+    static TABLE: OnceLock<Vec<RadarModel>> = OnceLock::new();
+    TABLE.get_or_init(|| wave::Radar::all().iter().map(RadarModel::of).collect())
+}
+
 /// The main radar that stands for a DCS type, or for "Approach".
 pub fn radar_model(kind: &str) -> Option<&'static RadarModel> {
     radar_models(kind).next()
@@ -93,9 +98,7 @@ pub fn radar_model(kind: &str) -> Option<&'static RadarModel> {
 
 /// All of them: a ship carries several.
 pub(crate) fn radar_models(kind: &str) -> impl Iterator<Item = &'static RadarModel> {
-    static TABLE: OnceLock<Vec<RadarModel>> = OnceLock::new();
-    let table = TABLE.get_or_init(|| wave::Radar::all().iter().map(RadarModel::of).collect());
-    table.iter().filter(move |model| model.radar.kinds.iter().any(|known| known == kind))
+    radar_table().iter().filter(move |model| model.radar.kinds.iter().any(|known| known == kind))
 }
 
 /// Why a radar does not see an aircraft, in the order in which the model looks (PLAN.md, 4).

@@ -58,17 +58,6 @@ pub fn cause(reason: &Reason, clock: impl Fn(f64) -> String) -> String {
     }
 }
 
-/// What it would take to be seen by that radar.
-pub fn needed(reason: &Reason) -> String {
-    match reason {
-        Reason::Hidden { lowest_visible_m, .. } => feet_of_metres(*lowest_visible_m),
-        Reason::OutOfRange { range_m, .. } | Reason::WeakEcho { range_m } => miles(*range_m),
-        Reason::TooSlow { needed_kt, .. } => tr!("{speed} kt", speed = needed_kt.round()),
-        Reason::AboveCeiling { ceiling_m } => tr!("under {height}", height = feet_of_metres(*ceiling_m)),
-        Reason::Off { .. } | Reason::Destroyed { .. } | Reason::AboveBeam | Reason::BelowBeam => String::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,7 +66,7 @@ mod tests {
     fn reasons_are_said_with_their_numbers() {
         let hidden = Reason::Hidden { ridge_distance_m: 31.2 * 1852.0, lowest_visible_m: 1341.0, too_low_m: 122.0, is_horizon: false };
         assert_eq!(sentence(&hidden, "Senaki"), "In a valley, 400 ft too low");
-        assert_eq!((cause(&hidden, |_| String::new()), needed(&hidden)), ("Ridge at 31 NM".to_string(), "4,400 ft".to_string()));
+        assert_eq!(cause(&hidden, |_| String::new()), "Ridge at 31 NM");
         let crossing = Reason::TooSlow { radial_kt: 12.0, needed_kt: 60.0, is_hovering: false, is_crossing: true };
         assert_eq!(sentence(&crossing, "MAGIC11"), "Flying across the beam of MAGIC11");
         assert_eq!(cause(&Reason::Destroyed { since_s: 42.0 }, |_| "09:38".into()), "Destroyed at 09:38");

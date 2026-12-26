@@ -2,7 +2,7 @@
 
 use crate::dcs_pavement::Pavements;
 use crate::missing;
-use crate::player::{Mission, Moment, Player};
+use crate::player::{LIVE_DELAY_S, Mission, Moment, Player, VideoPicture, Wishes};
 use crate::practice;
 use crate::saved_session::{self, SavedSession};
 use crate::theatres;
@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 use world::{Airport, Recording, Side, Terrain, World};
 
 /// The position held where the chart has no sector to give: it is shown as it is, and no sector has this code.
@@ -122,6 +123,10 @@ pub struct Session {
 
     /// Debrief was last asked for what no radar sees.
     explains: bool,
+    /// What was last asked of the radars.
+    wishes: Wishes,
+    beam_clock: BeamClock,
+    picture_came_at: Instant,
     /// The last moment the player gave, and what follows from it.
     pub moment: Moment,
     pub works: HashMap<Subject, Work>,
@@ -136,6 +141,34 @@ pub struct Session {
     pub busy_runways: Vec<RunwayAxis>,
     /// Those where another one is about to land.
     pub occupied: Vec<Occupied>,
+}
+
+/// The time between two pictures, for what turns without a jerk: pictures only come once a second.
+#[derive(Clone, Copy, Debug)]
+struct BeamClock {
+    shown_s: f64,
+    read_at: Instant,
+}
+
+impl BeamClock {
+    /// Farther than this from the picture, one jumped.
+    const LONGEST_GAP_S: f64 = 1.5;
+    /// A picture may come a little early or late: what is shown follows without a jerk.
+    const CATCH_UP_S: f64 = 0.4;
+
+    /// `picture_s`: time of the picture, which came `age_s` seconds ago.
+    fn advance(&mut self, picture_s: f64, age_s: f64, speed: Option<u32>, delta_s: f64) -> f64 {
+        let Some(speed) = speed.map(f64::from) else {
+            self.shown_s = picture_s;
+            return picture_s;
+        };
+        // no farther than the next picture: the radars' thread may be late
+        let target_s = picture_s + (age_s * speed).min(1.2);
+        let walked_s = self.shown_s + delta_s * speed;
+        let gap_s = target_s - walked_s;
+        self.shown_s = if gap_s.abs() > Self::LONGEST_GAP_S * speed.max(1.0) { target_s } else { walked_s + gap_s * (delta_s / Self::CATCH_UP_S).min(1.0) };
+        self.shown_s
+    }
 }
 
 /// The files beside a recording: `senaki.terrain`, `senaki.exercise.ron`.
@@ -346,7 +379,7 @@ fn second_of_day(start_unix_s: i64, time_s: f64) -> u32 {
 
 impl Session {
     /// Computes the first picture: too long for the interface's thread.
-    pub fn new(opened: Opened, start_s: f64, repaint: impl Fn() + Send + 'static) -> Session {
+    pub fn new(opened: Opened, start_s: f64, repaint: impl Fn() + Send + Sync + 'static) -> Session {
         let recording = &opened.world.recording;
         let file_stem = opened.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let title = [&opened.exercise.title, &recording.title].into_iter().find(|title| !title.is_empty()).cloned().unwrap_or(file_stem);
@@ -383,6 +416,9 @@ impl Session {
             pavements: opened.pavements,
             decided_runways: opened.decided_runways,
             explains: false,
+            wishes: Wishes::default(),
+            beam_clock: BeamClock { shown_s: start_s, read_at: Instant::now() },
+            picture_came_at: Instant::now(),
             plans: opened.exercise.plans.iter().cloned().map(Arc::new).collect(),
             board,
             steps: given.iter().map(|command| vec![command.clone()]).collect(),
@@ -410,11 +446,56 @@ impl Session {
     /// Takes the last picture, if it is new. Call it at the start of each frame.
     pub fn update(&mut self) {
         if self.player.moment_number() != self.moment.number {
-            self.moment = self.player.moment();
+            let former = std::mem::replace(&mut self.moment, self.player.moment());
+            // pictures of a radar come between two of the traffic, which then stays as it is
+            if Arc::ptr_eq(&former.picture, &self.moment.picture) {
+                return;
+            }
+            self.picture_came_at = Instant::now();
             self.player.reveal();
             self.duration_s = self.moment.duration_s;
             self.follow();
         }
+    }
+
+    /// What the views want of the radars: it is worked out while they show it, and at no other time. Call it at each frame.
+    pub fn wish(&mut self, wishes: Wishes) {
+        if wishes.watched != self.wishes.watched {
+            self.player.watch(wishes.watched);
+        }
+        if wishes.inspected != self.wishes.inspected {
+            self.player.inspect(wishes.inspected.clone());
+        }
+        if wishes.explained != self.wishes.explained {
+            self.player.ask_attempts(wishes.explained.clone());
+        }
+        self.wishes = wishes;
+    }
+
+    /// Everything that was wished for a working radar is there.
+    pub fn is_answered(&self) -> bool {
+        let is_working = |radar: usize| self.picture().radars.get(radar).is_some_and(|radar| radar.state == picture::RadarState::Working);
+        let is_video_missing = self.wishes.watched.is_some_and(is_working) && self.moment.video.is_empty();
+        let is_beam_missing = self.wishes.inspected.as_ref().is_some_and(|(radar, _)| is_working(*radar)) && self.moment.beam.is_none();
+        let is_explanation_missing = self.wishes.explained.is_some() && self.moment.attempts.is_empty();
+        self.moment.wishes == self.wishes && !is_video_missing && !is_beam_missing && !is_explanation_missing
+    }
+
+    /// Seconds since the start, between two pictures as well, for the beam of a radar. Call it once a frame.
+    pub fn follow_beam(&mut self) -> f64 {
+        let now = Instant::now();
+        let delta_s = (now - self.beam_clock.read_at).as_secs_f64().min(0.1);
+        self.beam_clock.read_at = now;
+        let speed = self.moment.is_playing.then_some(self.moment.speed);
+        let delay_s = if self.is_live() { LIVE_DELAY_S } else { 0.0 };
+        self.beam_clock.advance(self.time_s() - delay_s, (now - self.picture_came_at).as_secs_f64(), speed, delta_s)
+    }
+
+    /// The video to draw at that time of `follow_beam`, and where the beam is, in degrees from true north.
+    pub fn video_at(&self, beam_s: f64) -> Option<(&Arc<VideoPicture>, f64)> {
+        let pictures = &self.moment.video;
+        let picture = pictures.iter().rev().find(|picture| picture.video.north_s <= beam_s).or(pictures.first())?;
+        Some((picture, ((beam_s - picture.video.north_s) / picture.video.turn_s * 360.0).rem_euclid(360.0)))
     }
 
     /// A mission that goes on: Debrief stays closed.
@@ -760,6 +841,25 @@ mod tests {
         assert_eq!(session.exercise_now().position, "");
     }
 
+    #[test]
+    fn the_beam_turns_without_a_jerk() {
+        let mut clock = BeamClock { shown_s: 10.0, read_at: Instant::now() };
+        // sixty frames a second, and pictures that come up to 40 ms late
+        let (mut last_s, mut picture_s, mut came_at_s) = (10.0, 10.0, 0.0);
+        for frame in 1..600 {
+            let now_s = f64::from(frame) / 60.0;
+            if now_s >= picture_s - 9.0 + if picture_s as u32 % 2 == 0 { 0.04 } else { 0.0 } {
+                (picture_s, came_at_s) = (picture_s + 1.0, now_s);
+            }
+            let shown_s = clock.advance(picture_s, now_s - came_at_s, Some(1), 1.0 / 60.0);
+            assert!((0.012..0.021).contains(&(shown_s - last_s)), "{frame}: {last_s} to {shown_s}");
+            last_s = shown_s;
+        }
+        assert!((last_s - 10.0 - 599.0 / 60.0).abs() < 0.06, "{last_s}");
+        // paused, it is where the picture is; after a jump too
+        assert_eq!((clock.advance(20.0, 5.0, None, 0.01), clock.advance(300.0, 0.0, Some(1), 0.01)), (20.0, 300.0));
+    }
+
     /// Four places of the Caucasus as DCS counts them: an early warning radar in the plain of Senaki, two trucks far away, and two aircraft
     /// over Svaneti, one of them behind the mountains.
     const DCS: &str = "FileType=text/acmi/tacview\nFileVersion=2.2\n0,ReferenceTime=2016-06-01T09:00:00Z\n#0\n\
@@ -826,6 +926,37 @@ mod tests {
         assert!((opened.chart.variation_deg - 0.39).abs() < 0.05, "{}", opened.chart.variation_deg);
         // the wind comes from the west
         assert_eq!((opened.chart.airfields[0].runway.name.as_str(), opened.decided_runways.as_slice()), ("27", [0].as_slice()));
+    }
+
+    #[test]
+    fn what_is_wished_of_the_radars_comes_and_leaves_the_traffic_alone() {
+        use radar::inspection::Aim;
+        let mut session = Session::new(open(&practice::path(), &chart()).unwrap(), 300.0, || {});
+        assert!(session.is_answered());
+        let track = session.picture().tracks.iter().find(|track| track.seen_by.contains(&0)).unwrap().number;
+        let picture = session.moment.picture.clone();
+        session.wish(Wishes { watched: Some(0), inspected: Some((0, Aim::Track(track))), explained: None });
+        assert!(!session.is_answered());
+        let wait_for_answers = |session: &mut Session| {
+            crate::player::tests::until("the radars answer", || {
+                session.update();
+                session.is_answered().then_some(())
+            });
+        };
+        wait_for_answers(&mut session);
+        let study = session.moment.study.clone().unwrap();
+        assert!(study.track == Some(track) && study.passes.len() == 25 && study.time_s <= 300.0 && study.time_s > 295.0, "{study:?}");
+        assert!(Arc::ptr_eq(&picture, &session.moment.picture));
+        // the turn under way, then the next one: the beam never waits
+        let (now, beam_deg) = session.video_at(300.0).unwrap();
+        assert!(now.video.north_s <= 300.0 && (0.0..360.0).contains(&beam_deg));
+        let (next, _) = session.video_at(now.video.north_s + now.video.turn_s + 0.1).unwrap();
+        assert!(!Arc::ptr_eq(now, next) && next.video.raw.before == now.video.raw.now);
+        // a radar that is destroyed answers nothing, and nothing of the former one stays
+        let lost = session.picture().radars.iter().position(|radar| radar.state != picture::RadarState::Working).unwrap();
+        session.wish(Wishes { watched: Some(lost), inspected: Some((lost, Aim::Bearing(10.0))), explained: None });
+        wait_for_answers(&mut session);
+        assert!(session.moment.video.is_empty() && session.moment.study.is_none() && session.moment.beam.is_none());
     }
 
     #[test]
