@@ -103,7 +103,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("± {error} ft", "± {error} ft"),
     ("Distance", "Distance"),
     ("Bearing", "Relèvement"),
-    ("Speed towards it", "Vitesse d'approche"),
+    ("Speed towards it", "Rapprochement"),
     ("does not move", "ne bouge pas"),
     ("too slow", "trop lent"),
     ("taken away with what does not move", "retiré avec ce qui ne bouge pas"),
