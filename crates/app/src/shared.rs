@@ -354,6 +354,12 @@ pub fn leave(app: &mut App) {
 
 /// Takes what came since the last frame. Call it before the window is drawn.
 pub fn follow(app: &mut App, ctx: &egui::Context) {
+    // to close the window of the host takes the picture from everybody: one is asked first
+    let has_guests = app.shared.hosting.as_ref().is_some_and(|hosting| hosting.host.guest_count() > 1);
+    if has_guests && !app.is_automated() && ctx.input(|input| input.viewport().close_requested()) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        leave_dialog(app);
+    }
     follow_joining(app, ctx);
     let Some(shared) = view(app) else { return };
     let refusals = shared.guest.take_refusals();

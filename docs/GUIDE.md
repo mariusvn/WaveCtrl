@@ -66,6 +66,43 @@ Tacview can send a mission while it is flown (its *real-time telemetry*). Choose
 
 It was tried with DCS and Tacview on the same computer. If the link fails, please tell us.
 
+### Work with other controllers
+
+<!-- together -->
+
+Several controllers, each at home, on the same sky: the same aircraft, the same numbers, a voice line and messages. Only one of you is linked to DCS; the others need neither DCS nor Tacview.
+
+**Open a session.** Join the mission (above), then **Session > Work Together…**, your name, **Open the Session**. You get one code for blue and one for red: paste them on Discord. The program opens the port of your router itself (UPnP) and says whether it worked. If not, open TCP port 10320 by hand, or use a private network such as Tailscale.
+
+**Join one.** **Join a Session…** on the welcome card, paste the code, choose your positions.
+
+**Positions.** Click several to hold them together, each on its own frequencies: the radio listens and speaks on all of them (the **Radio** panel silences some). A position that nobody holds is closed: nobody answers for it. A click on **Position**, at the top, changes what you hold at any time, and frequencies are corrected there for everybody. **Another One…** makes a new one.
+
+| You want to | Do |
+|---|---|
+| Take a free flight | an order is enough, or F6 |
+| Give it to a neighbour | **Transfer to…** in the Flight panel: they accept, refuse or pass it on |
+| Give it to another position of yours | the three dots, then the position marked "yours too": it is done at once. The label says which one has it |
+| Give an order to a neighbour's flight | the program says whose it is: **Ask**, or **Do It Anyway** |
+| Show a flight without giving it | the three dots, **Point out to** |
+| Speak to a controller | hold the microphone of their row, in **Controllers**; **T** answers whoever last spoke to you, else speaks to everybody. Pilots do not hear it |
+| Write | the **Messages** panel (Ctrl+M); with a flight selected, the message is about it |
+| Show a place, write a note, draw | right click on the map; **D** draws a line or a zone |
+| Tell the runway, the wind, the pressure | click the airfield in the bar at the top |
+| Undo | Ctrl+Z takes back your own last gesture, never somebody else's |
+
+**Ranges (NTTR).** In Nevada the posts of Nellis, **Blackjack** and the 55 areas are ready. A flight comes to Blackjack: **Check In…** (F9), its areas, until when, **Cleared Tactical**; the area is hot for everybody. **Check Out**, then transfer it. An area is lent and asked for from its card (click its name, or the **Areas** panel). The program warns when an aircraft goes there without a clearance, or stays after its time. Elsewhere, draw a zone and choose **Make This Zone an Area…**.
+
+**If the link is cut**, the traffic goes on by prediction, dashed, then goes away; everything comes back by itself, and your place waits three minutes. If the server begins another mission, everybody follows, with the same code.
+
+**A permanent server**, without a window, beside DCS: its codes never change.
+
+```bash
+wavectrl --serve --connect 127.0.0.1 --name "My group"
+```
+
+Add `--router` to have it open the port of the router, and `--port` or `--tacview-password` if you need them.
+
 ## What the scope shows, and what it does not
 
 ![The Control view](progress/control.png)
@@ -319,4 +356,4 @@ In the first folder: `app.ron` (preferences, saved views, window), `profiles.ron
 
 ## Not built yet
 
-These need DCS, and come later: joining DCS itself, detection asked of DCS itself, the comparison with DCS in Debrief, several controllers together. The entries of the welcome card that are greyed out are for them.
+These need DCS, and come later: joining DCS itself, detection asked of DCS itself, the comparison with DCS in Debrief.

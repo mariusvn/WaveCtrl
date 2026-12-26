@@ -56,7 +56,7 @@ fn of_flight(app: &App, session: &Session, shared: &Shared, contact: &Contact, i
         if shared.is_mine(&offer.to) {
             let from = handover.holder.as_deref().map_or_else(|| tr!("offered to you").to_string(), |holder| match shared.mine.len() {
                 // to which of one's positions: its pilot will call there
-                2.. => tr!("from {position} to {own}", position = name_of(shared, holder), own = name_of(shared, &offer.to)),
+                2.. => tr!("from {position} to {own}", position = holder, own = name_of(shared, &offer.to)),
                 _ => tr!("from {position}", position = name_of(shared, holder)),
             });
             let level = contact.track.flight_level().filter(|_| contact.track.coasting_s.is_none()).map(|level| tr!("FL{level}", level = format!("{level:03}")));

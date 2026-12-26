@@ -229,10 +229,15 @@ What a group agreed on for the airports it flies from. **File > Preferences… >
     name: "My squadron",
     variation_deg: 11.0,
     stations: [(name: "HOM", latitude: 36.0, longitude: -115.0)],
-    points: [(name: "NORTH", from: "HOM", radial_deg: 350, distance_nm: 12, altitude: "9500+")],
+    points: [(name: "NORTH", from: "HOM", radial_deg: 350, distance_nm: 12, altitude: "9500+"), (name: "SOUTH", from: "HOM", radial_deg: 170, distance_nm: 9)],
     routes: [["NORTH", "SOUTH"]],
     circuits: [(airfield: "KHOM", altitude_ft: 3500, initial_nm: 5, break_towards_deg: 270)],
     channels: [(number: 4, name: "Tower", frequencies: ["327.000", "132.550"])],
+    positions: [
+        (code: "HT", name: "Home Tower", airfield: "Home", kind: Airfield, frequency: "327.000, 132.550"),
+        (code: "RC", name: "Range Control", kind: Range, frequency: "377.800"),
+    ],
+    areas: [(name: "RANGE 1", holder: "RC", frequency: "341.925", limits: [(-115.5, 37.2), (-115.4, 37.2), (-115.4, 37.0)])],
 )
 ```
 
@@ -244,6 +249,8 @@ What a group agreed on for the airports it flies from. **File > Preferences… >
 | `routes` | names of points, joined by lines |
 | `circuits` | overhead pattern: code of the airfield, altitude above the sea, distance of the initial point, and where the breaks go whatever the runway (270: the west) |
 | `channels` | proposed first in **Radio…**, with their number |
+| `positions` | what controllers hold when they [work together](GUIDE.md#work-with-other-controllers), in place of those the program proposes: a code of two or three letters for the labels, a name, one or several frequencies. `kind`: `Airfield`, `Radar` or `Range` (which gets **Check In…** first) |
+| `areas` | kept by a position, `holder`: corners as (longitude, latitude), and optionally `floor_ft`, `ceiling_ft`, `note`. The host's file counts, for everybody |
 
 ## Maps
 

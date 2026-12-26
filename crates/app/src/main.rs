@@ -78,7 +78,7 @@ pub struct Args {
     serve: Option<serve::Orders>,
 }
 
-const USAGE: &str = "usage: wavectrl [recording.acmi] [--connect host[:port]] [--procedures file.ron] [--map file.geojson]... [--dcs folder] [--plugin file.wasm]... [--at seconds] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action]";
+const USAGE: &str = "usage: wavectrl [recording.acmi] [--connect host[:port]] [--procedures file.ron] [--map file.geojson]... [--dcs folder] [--plugin file.wasm]... [--at seconds] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action]\n       wavectrl --join CODE [--name name] [--position BJ,CR]\n       wavectrl --serve [--connect host[:port]] [--red] [--name name] [--port 10320] [--tacview-password word] [--router]";
 
 fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args::default();
@@ -211,7 +211,11 @@ mod tests {
         let parse = |line: &str| parse_args(line.split_whitespace().map(str::to_string));
         let args = parse("a.acmi --at 300 --size 1600x960 --lang fr --exec ShowDebrief,HidePanels --map one.geojson --map two.geojson").unwrap();
         assert_eq!((args.at_s, args.size, args.language, args.exec.len(), args.maps.len()), (Some(300.0), Some([1600.0, 960.0]), Some(i18n::Language::French), 2, 2));
-        for wrong in ["--size 1600", "--lang xx", "--screenshot", "a.acmi b.acmi", "--word", "--at -1", "--at NaN"] {
+        let guest = parse("--join WC-1 --name iris --position ke,na").unwrap();
+        assert_eq!((guest.join.as_deref(), guest.name.as_deref(), guest.position), (Some("WC-1"), Some("iris"), vec!["KE".to_string(), "NA".into()]));
+        let server = parse("--serve --connect 10.0.0.2 --port 4000 --router").unwrap().serve.unwrap();
+        assert!(server.port == 4000 && server.asks_router && !server.is_red);
+        for wrong in ["--port x", "--join", "--size 1600", "--lang xx", "--screenshot", "a.acmi b.acmi", "--word", "--at -1", "--at NaN"] {
             assert!(parse(wrong).is_err(), "{wrong}");
         }
     }

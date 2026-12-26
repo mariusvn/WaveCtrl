@@ -30,6 +30,32 @@ Images dans `docs/progress/`, recherche sur les radars militaires dans `docs/MIL
 
 **Pas vérifié :** le programme sur un vrai Windows ou un vrai Mac (il y compile, voir « Platforms »), une vraie carte graphique, un vrai fichier DCS, un vrai serveur Tacview. Pas de CI, comme demandé.
 
+## Pour Marius : contrôler à plusieurs
+Tout est là : hôte, code, positions, transferts, zones du NTTR, messages, dessins, ligne vocale. Pour l'essayer **seul**, trois terminaux :
+
+```bash
+cargo run --release -p wavectrl -- samples/nellis.acmi --at 300 --serve
+```
+
+Il écrit un code « Blue WC-… ». Dans les deux autres, avec ce code :
+
+```bash
+cargo run --release -p wavectrl -- --join WC-… --name marius --position BJ,CR
+```
+
+```bash
+cargo run --release -p wavectrl -- --join WC-… --name iris --position KE
+```
+
+Chez iris : clique VIPER21, puis **Transfer to Blackjack**. Chez marius : **Accept**, puis **Check In…**. Avec DCS : relie-toi à la mission, puis **Session > Travailler à plusieurs…**. Le mode d'emploi est dans `docs/GUIDE.fr.md`, « Contrôler à plusieurs ».
+
+**Ce que je n'ai pas pu essayer, et qu'il faut essayer avec tes amis avant une vraie soirée :** une vraie box (UPnP), un vrai micro, Windows, plusieurs vraies connexions. Tout le reste a tourné ici.
+
+**À trancher :**
+1. Nellis Tower, Ground, Clearance et Approach n'ont pas de fréquence dans le manuel public. Celle de la tour vient de DCS s'il est installé ; les autres se tapent une fois, ou se mettent dans le fichier de ton groupe (`docs/FORMATS.md`, `positions`). Tu me les donnes ?
+2. En tenant plusieurs positions, on parle sur toutes les fréquences à la fois, comme à la FAA. Préférerais-tu ne parler que sur la principale ?
+3. Un voisin peut donner un ordre à ton vol par « Le faire quand même » (tout le monde le voit). Trop permissif ?
+
 ## Questions for the owner
 Each has a choice made meanwhile.
 
@@ -77,6 +103,29 @@ Each has a choice made meanwhile.
 27. Should the airfields of one's own side have an approach radar from the start? DCS says nothing of it. Today none has.
 28. Normandy shows today's airfields. Do you want those of 1944?
 29. Is a program 21 MB larger acceptable? The theatres could be downloaded instead.
+
+## Several controllers on one map (J1 to J8)
+Done: `crates/together` (room, rules, host, guests, code, router), `crates/app/src/shared*`, `--serve`, `--join`, the posts and the 55 areas of the NTTR.
+
+**How it was checked**
+- Rule 1: a host with the sample and one guest on each side; all that each receives is searched for the names, types and radars of the other side, and for the helicopter
+  that no radar sees. Codes are found on both sides, rightly: a transponder answers whoever asks.
+- Twelve random controllers over slow links that are cut end with the same room. A slow guest gets the newest picture. A host that stopped badly is found again with the same codes.
+- Live, with `fake_tacview`: the server begins another mission, on the same map and on another one; blue and red guests follow.
+- Three minutes of eleven robots that give orders, write and speak without a pause: the host stays at 28 threads and 172 MB, 0.8 MB more at the end than at the start.
+  The four hours of the plan were not run.
+- By eye, in French and in English, at 1600 × 960 and 1280 × 720, with invented controllers (`cargo run -p together --example robot`).
+- A review by an agent who had not written it found eleven faults, all corrected. The worst: the second side stayed frozen after a mission restart.
+
+**Chosen**
+- TCP for everything, voice included, as the plan says: one port to open. A cut of one second is heard as a cut of one second.
+- The owner, late in the work: their group holds several positions with several frequencies, and does not work top down. Covering was removed; a flight belongs to one
+  of the positions one holds, moves between them at once, and goes to the one on whose frequency its pilot was heard.
+- Shared sessions have no playback and, as in any live mission, Debrief stays closed.
+- `igd-next` (MIT) speaks to the router; `postcard` (MIT or Apache 2.0) writes the frames.
+- A request holds no other request: read from the network, a million of them in each other would have exhausted the stack.
+
+**Missing in Casing**: nothing.
 
 ## Platforms
 | System | What was checked |

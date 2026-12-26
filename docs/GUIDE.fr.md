@@ -68,6 +68,43 @@ Tacview peut envoyer une mission pendant qu'elle se joue (sa *télémétrie en t
 
 Tout ceci a été essayé avec DCS et Tacview sur le même ordinateur. Si la liaison échoue, dites-le-nous.
 
+### Contrôler à plusieurs
+
+<!-- together -->
+
+Plusieurs contrôleurs, chacun chez soi, sur le même ciel : mêmes avions, mêmes numéros, une ligne vocale et des messages. Un seul est relié à DCS ; les autres n'ont besoin ni de DCS ni de Tacview.
+
+**Ouvrir une session.** Reliez-vous à la mission (ci-dessus), puis **Session > Travailler à plusieurs…**, votre nom, **Ouvrir la session**. Vous obtenez un code pour les bleus et un pour les rouges : collez-les sur Discord. Le programme ouvre lui-même le port de votre box (UPnP) et vous dit si cela a marché. Sinon, ouvrez à la main le port TCP 10320, ou passez par un réseau privé comme Tailscale.
+
+**Rejoindre.** **Rejoindre une session…** sur la carte d'accueil, collez le code, choisissez vos positions.
+
+**Les positions.** Cliquez-en plusieurs pour les tenir ensemble, chacune sur ses fréquences : la radio écoute et parle sur toutes à la fois (le panneau **Radio** permet d'en couper). Une position que personne ne tient est fermée : personne ne répond pour elle. Un clic sur **Position**, en haut, change à tout moment ce que vous tenez, et les fréquences s'y corrigent pour tout le monde. **Une autre…** en crée une.
+
+| Vous voulez | Faites |
+|---|---|
+| Prendre un vol libre | un ordre suffit, ou F6 |
+| Le passer à un voisin | **Transférer à…** dans le panneau Vol : il accepte, refuse ou le passe à un autre |
+| Le passer à une autre de vos positions | les trois points, puis la position marquée « aussi à vous » : c'est immédiat. L'étiquette dit laquelle l'a |
+| Donner un ordre au vol d'un voisin | le programme vous dit avec qui il est : **Demander**, ou **Le faire quand même** |
+| Montrer un vol sans le donner | les trois points, **Signaler à** |
+| Parler à un contrôleur | maintenir le micro de sa ligne, dans **Contrôleurs** ; **T** répond au dernier qui vous a parlé, sinon parle à tous. Les pilotes n'entendent pas |
+| Écrire | panneau **Messages** (Ctrl+M) ; si un vol est choisi, le message porte sur lui |
+| Montrer un endroit, noter, dessiner | clic droit sur la carte ; **D** dessine une ligne ou une zone |
+| Dire la piste, le vent, la pression | clic sur l'aérodrome dans la barre du haut |
+| Annuler | Ctrl+Z reprend votre dernier geste, jamais celui d'un autre |
+
+**Les zones de tir (NTTR).** Au Nevada, les postes de Nellis, **Blackjack** et les 55 zones sont prêts. Un vol arrive chez Blackjack : **Enregistrer l'arrivée…** (F9), les zones, l'heure de fin, **Autorisé tactique** ; la zone devient active pour tout le monde. **Enregistrer le départ**, puis transférez. Une zone se prête et se redemande depuis sa fiche (clic sur son nom, ou panneau **Zones**). Le programme prévient quand un avion y va sans autorisation ou y reste après l'heure. Ailleurs, dessinez une zone et choisissez **En faire une zone gérée…**.
+
+**Si la liaison se coupe**, le trafic continue par prédiction, en pointillés, puis s'efface ; tout revient tout seul, et votre place vous attend trois minutes. Si le serveur relance une mission, tout le monde suit, avec le même code.
+
+**Un serveur permanent**, sans fenêtre, à côté de DCS : ses codes ne changent jamais.
+
+```bash
+wavectrl --serve --connect 127.0.0.1 --name "Mon groupe"
+```
+
+Ajoutez `--router` pour qu'il ouvre le port de la box, `--port` et `--tacview-password` au besoin.
+
 ## Ce que l'écran montre, et ce qu'il ne montre pas
 
 ![La vue Contrôle](progress/control.png)
@@ -321,4 +358,4 @@ Dans le premier dossier : `app.ron` (préférences, vues enregistrées, fenêtr
 
 ## Ce qui n'est pas encore fait
 
-Tout ceci demande DCS, et viendra plus tard : se relier à DCS lui-même, demander à DCS ce que ses radars détectent, comparer avec lui au débriefing, contrôler à plusieurs. Les lignes grisées de la carte d'accueil sont là pour ça.
+Tout ceci demande DCS, et viendra plus tard : se relier à DCS lui-même, demander à DCS ce que ses radars détectent, comparer avec lui au débriefing.

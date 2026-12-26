@@ -73,7 +73,12 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                 crate::control::radio::draw_wave(ui, wave, !app.is_automated());
                 right = wave.left() - 8.0;
             }
-            let frequency = draw::figures(ui, &position.frequency, draw::body(), theme::WEAK);
+            let person_left = right;
+            let all = draw::figures(ui, &position.frequency, draw::body(), theme::WEAK);
+            let name_width = draw::figures(ui, &position.name, draw::body(), theme::TEXT).size().x;
+            // the first one alone when there is no room for all
+            let has_room = rect.left() + 8.0 + name_width + 8.0 + all.size().x < person_left;
+            let frequency = if has_room { all } else { draw::figures(ui, position.frequencies().next().unwrap_or_default(), draw::body(), theme::WEAK) };
             let name_room = right - 8.0 - frequency.size().x - rect.left() - 8.0;
             let name_color = match speaker {
                 Some(Speaker { is_for_all: false }) => draw::VOICE,

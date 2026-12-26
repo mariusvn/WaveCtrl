@@ -365,7 +365,9 @@ pub fn status(app: &mut App, ui: &mut Ui) {
         if controllers > 0 {
             let text = if controllers == 1 { tr!("1 controller").to_string() } else { tr!("{count} controllers", count = controllers) };
             let width = draw::figures(ui, &text, draw::small(), theme::STATUS_TEXT).size().x + 20.0;
-            if cells.add(ui, width, None, &text, Some(tr!("Show the controllers"))).clicked() {
+            // the time of a frame is at the right end
+            const AT_RIGHT: f32 = 110.0;
+            if cells.left + width < bar.right() - AT_RIGHT && cells.add(ui, width, None, &text, Some(tr!("Show the controllers"))).clicked() {
                 app.arrangements[Mode::Control as usize].show(Panel::Controllers as usize);
                 app.panels_hidden = false;
                 app.mode = Mode::Control;

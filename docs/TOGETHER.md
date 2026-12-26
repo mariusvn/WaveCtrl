@@ -1,6 +1,6 @@
 # Several controllers on one map
 
-**Status: being built**, block by block (section 7). Researched on 2026-12-26. Covers J1 to J8, K4, K7, G9, H4, B10 and E11
+**Status: built**, M1 to M5 (section 7), but for what "Not built" lists there. How to use it: `GUIDE.md`. Researched on 2026-12-26. Covers J1 to J8, K4, K7, G9, H4, B10 and E11
 of `FEATURES.fr.md`.
 
 Goal: a tower, an approach, a centre and a range control of the same group work the same sky, each at home, as if in the same room.
@@ -21,7 +21,7 @@ Easy: from the invitation to the first aircraft in under a minute, without readi
 | One window alone | Unchanged, for recordings and live missions | Nobody pays for what they do not use |
 
 ## 2. What it is to use
-**Opening.** *Session > Work Together…* on a live mission: name of the session, *Open*. The code is copied at once.
+**Opening.** *Session > Work Together…* on a live mission: name of the session, *Open*. Each code has its button to copy it.
 **Joining.** Paste the code in the welcome window. The dialog says what was found (mission, radio, who is there), then one chooses a position.
 
 **Positions.** Three kinds, by what they hold:
@@ -33,8 +33,8 @@ Easy: from the invitation to the first aircraft in under a minute, without readi
 | **Range** | **areas**, and the flights that are in them | Blackjack at Nellis (section 3) |
 
 They are proposed from the map's airfields and frequencies, so that every theatre works at the first try; Nevada has its real ones; a group may bring its own list in a file.
-One person may hold several. A free position is **covered** by another, by an order that the host can change: Tower free, Approach has it. Without a position, one watches and
-listens.
+One person often holds several, each on its own frequencies, as in the FAA's facilities: a flight belongs to one of them, and moves from one to the other without asking.
+**Nobody answers for a position that is not held** (the owner: their group does not work "top down"): it is closed. Without a position, one watches and listens.
 
 **Flights.** Each has one holder at most. The colours of `PLAN.md` 5 are then worked out for each viewer: mine is white, offered to me pink-white and blinking
 until seen, a neighbour's keeps grey with the code of who has it.
@@ -96,13 +96,12 @@ From the public manual of the range (AFMAN 13-212 vol. 1, NTTR addendum A, 24 Ju
 | Means | How |
 |---|---|
 | **Direct line** | Hold a controller's microphone: they hear at once. Hold **T** to answer who just spoke, else to speak to everybody. No ringing, nothing to pick up |
-| | It calls the **position**: whoever holds or covers it answers. A second push-to-talk key, own volume, and pilots in one ear, controllers in the other if wanted |
-| | Priority for *urgent*; a pilot who speaks lowers the line, never the reverse |
+| | It calls the **position**: whoever holds it answers |
 | **Text** | The side, one position, or **about a flight**: a click on the message selects it. Ready-made sentences, one line to answer, never a window in front of the traffic |
 | **On the map** | *Show here*: a ring that everybody sees for 10 s, with its author. Drawings shared or private: lines, zones, notes, with an end time |
 | **Shared board** | For each airfield: runway in use, wind, altimeter, information letter, state (open, closed, breaks only). A change asks each concerned position to read it |
 | **Areas** | Section 3: everybody sees their state, their holder alone changes it |
-| **Who is there** | Panel *Controllers*: position, person, frequency, speaking or not, away, link lost, number of flights. A free position says who covers it |
+| **Who is there** | Panel *Controllers*: position, person, frequency, speaking or not, away, link lost |
 
 Tactical calculations (targets, intercepts, threats) stay out, as in the journal. Air defence takes part as a position: it holds, transfers, declares and speaks.
 
@@ -113,7 +112,7 @@ The two sides are kept apart: other picture, other list, other voices.
 |---|---|
 | Link cut for a few seconds | The traffic continues by prediction, dashed; a yellow line says for how long; orders wait greyed, then go |
 | Cut for long | "No radar picture", never old traffic that looks alive. Orders are blocked. It tries again by itself |
-| A controller drops | Position, flights and areas are kept for 3 min, neighbours are told; then the covering position is **offered** them. Coming back finds everything |
+| A controller drops | Position, flights and areas are kept for 3 min, and everybody reads it; then they are free. Coming back finds everything |
 | The host stops or crashes | Everything is written as it happens; started again, the session resumes with the same positions and orders |
 | The host's window closes | It asks first, and says who is there |
 | Another mission begins | Positions, people and drawings stay; flights and tracks go; everybody follows by themselves |
@@ -143,7 +142,8 @@ The window of the host is a guest of its own session, through this computer: the
 - `Board` stays as it is: the sum of the orders. Each gets an author, a position and a number given by the host. Old files are read.
 - A `Player` that follows a session hands over the same `Moment` as today: the scope, the labels, the alerts and the plugins do not change.
 - The dependency test also covers `together`: it does not know `world`.
-- A picture goes out each second. Target: under 40 kB/s for each controller with 100 aircraft, an order seen by all within 100 ms plus the network.
+- A picture goes out each second, about 20 kB for 100 aircraft: 15 controllers need 2.5 Mbit/s of upload. Who speaks on the radio goes apart, in a few bytes. Over a link that
+  is too slow the newest picture takes the place of those that wait: what is shown is never old.
 - Tacview's password stays with the host. In a shared session one is always in the present.
 - Debrief of a shared session opens when the mission is over, not when one leaves (answers question 24 of the journal).
 - Plugins stay on each one's computer and obey the same rules of holding as their user.
@@ -177,6 +177,10 @@ are friends.
 
 Mock-ups of M0: opening and its code; joining and choosing a position; the Control window at three, with its panels; the eight states of a flight, side by side; **Blackjack's
 window over the NTTR**, with the ranges and a check-in; lending an area; a call, text and ready-made sentences; shared board; link cut and host lost.
+
+**Not built**, to keep it simple; to be asked for if they are missed: several flights in one gesture, accepting without being asked, an offer that gets louder
+after a minute, departures of one's own field that become one's own, the list of what others changed, a volume and a key of one's own for the direct line, drawings that are
+private or end by themselves.
 
 **Left out**: relief of a position and training (instructor and student, exercises together), at the owner's request; and in the same spirit, assisting, carriers, limits by side, a file in
 DCS that writes in its chat. A recording can still be hosted, but only for our own tests.
