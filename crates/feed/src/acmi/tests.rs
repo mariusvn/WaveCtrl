@@ -171,6 +171,17 @@ fn an_identifier_used_again_is_another_object() {
 }
 
 #[test]
+fn roll_and_pitch_are_kept_and_an_empty_one_is_unchanged() {
+    let loaded = read_body(
+        "0,QNH=1009.5\n#0\n1,T=0|0|500||-1.5|90|0|0|91\n#1\n1,T=|||||||200|\n#2\n1,T=|||-62.7||\n#3\n1,T=0.01|||600|0\n#4\n1,T=|||oops|3|\n2,T=1|1|1|5|5\n#5\n2,T=1|1|2",
+    );
+    assert_eq!((loaded.damage_count, loaded.recording.pressure_hpa), (0, Some(1009.5)));
+    let attitudes = |index: usize| -> Vec<_> { loaded.recording.objects[index].samples.iter().map(|sample| sample.attitude.roll_deg().zip(sample.attitude.pitch_deg())).collect() };
+    assert_eq!(attitudes(0), [(0.0, -1.5), (0.0, -1.5), (-62.7, -1.5), (-62.7, -1.5), (-62.7, 3.0)].map(Some));
+    assert_eq!(attitudes(1), [None, None]);
+}
+
+#[test]
 fn positions_without_flat_coordinates_are_projected_and_headings_follow_the_movement() {
     let loaded = read_body(
         "0,ReferenceLongitude=41\n0,ReferenceLatitude=42\n#0\n1,T=0|0|500\n#10\n1,T=0.01||\n#20\n1,T=|0.01|\n#30\n1,T=||900",

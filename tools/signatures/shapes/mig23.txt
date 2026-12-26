@@ -1,0 +1,16 @@
+# MiG-23. Public: 16.7 m long, 14 m of span spread and 7.8 m swept. Drawn with its wing at 45 degrees.
+kinds MiG-23MLD | MiG-27K
+length_m 16.7
+median_m2 5 assumed, between the light and the large fighters
+tube fuselage - 2 0,0,.02,.02 1.2,0,.38,.38 3,0,.52,.62 5,0,.62,.75 7,0,.95,.72 11,0,.85,.72 16.5,0,.52,.52
+tube canopy - 2 2.8,.55,.05,.05 3.8,.72,.34,.35 5,.72,.32,.32 6.6,.68,.1,.1
+wing glove m .05 5.7,.75,.45 7.8,1.5,.42 4.8 3.0
+wing wing m .07 7.9,1.5,.4 12.2,5.9,.25 2.6 1.1
+wing tail m .04 13.4,.6,0 15.7,2.87,0 2.5 .9
+wing fin - .045 9.4,0,.65 14.0,0,3.1 5.3 1.5
+wing ventral - .04 12.2,0,-.65 13.2,0,-1.6 2.6 1.4
+tube missile m 2 y2 8.5,-.25,.02,.02 8.9,-.25,.1,.1 12.2,-.25,.1,.1 12.4,-.25,.08,.08
+cavity intake m 5.2,.85,0 -1,0,0 .4 .72 1 4500
+cavity exhaust - 16.4,0,0 1,0,0 .6 .87 1 6000
+cavity cockpit - 3.9,0,.72 -.7,0,.7 .5 .8 .3
+cavity radome - 1.6,0,0 -1,0,0 .36 .68 .5

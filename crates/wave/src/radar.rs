@@ -1,7 +1,12 @@
-//! What a radar is made of: one entry of the table of the crate `radar`, which says where each value comes from.
+//! What a radar is made of: one entry of `data/radars.ron`, which says where each value comes from.
 
-use crate::LIGHT_MPS;
+use crate::elementary::sin_deg;
+use crate::{LIGHT_MPS, to_db};
 use serde::Deserialize;
+use std::sync::OnceLock;
+
+/// What detection depends on besides the code.
+pub const TABLE: &str = include_str!("../data/radars.ron");
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,7 +29,7 @@ pub struct Radar {
     pub average_power_w: f64,
     /// One range cell once the pulse is compressed; two echoes closer than about two of them are one.
     pub cell_m: f64,
-    /// Coherent intervals that follow each other while the beam passes, over and over.
+    /// Coherent intervals that follow each other during `dwell_s`, over and over.
     pub intervals: Vec<Interval>,
     pub chain: Chain,
     /// How many decibels of still echoes the receiver can take away at best: stability of the transmitter, movement of the antenna.
@@ -35,6 +40,9 @@ pub struct Radar {
     /// Between the points at half power.
     pub beam_width_deg: f64,
     pub beam_height_deg: f64,
+    /// Beams sent one after the other, at different elevations, while the antenna passes over one bearing: 1 when there is a single beam, or
+    /// when they are sent together.
+    pub beams_in_turn: u32,
     /// Elevation of the middle of the lowest beam.
     pub tilt_deg: f64,
     pub elevation: Elevation,
@@ -116,18 +124,66 @@ pub struct Interrogator {
     pub is_monopulse: bool,
 }
 
+/// The radars that stand for a type of the simulator, or for "Approach": a ship has several.
+pub fn radars_of(kind: &str) -> impl Iterator<Item = &'static Radar> {
+    Radar::all().iter().filter(move |radar| radar.kinds.iter().any(|known| known == kind))
+}
+
 impl Radar {
+    pub fn all() -> &'static [Radar] {
+        static ALL: OnceLock<Vec<Radar>> = OnceLock::new();
+        ALL.get_or_init(|| ron::from_str(TABLE).expect("a test reads data/radars.ron"))
+    }
+
     pub fn wavelength_m(&self) -> f64 {
         LIGHT_MPS / (self.frequency_mhz * 1e6)
     }
 
-    /// Degrees that the beam passes in a second.
+    /// Degrees of bearing that the beam passes in a second.
     pub fn scan_rate_deg(&self) -> f64 {
-        360.0 / self.turn_s
+        let width_deg = if let Scan::Sector { width_deg } = self.scan { width_deg } else { 360.0 };
+        width_deg / self.turn_s
     }
 
-    /// While an aircraft is within the half-power beam.
+    /// How long one beam looks at an aircraft within its half-power width, in one turn.
     pub fn dwell_s(&self) -> f64 {
-        self.beam_width_deg / self.scan_rate_deg()
+        self.beam_width_deg / self.scan_rate_deg() / f64::from(self.beams_in_turn)
+    }
+
+    /// Strength of the antenna in elevation, one way, relative to its peak: 0 dB there, continuous, and never under its side lobes.
+    pub fn pattern_db(&self, elevation_deg: f64) -> f64 {
+        let half_db = 12.0;
+        // that of a round beam, so many degrees away from its middle
+        let fallen_db = |away_deg: f64| half_db * (away_deg / self.beam_height_deg).powi(2);
+        let shape_db = match self.elevation {
+            // full strength from the middle of the lowest beam to the highest one
+            Elevation::Stacked => {
+                let highest_deg = self.highest_elevation_deg.max(self.tilt_deg);
+                -fallen_db((self.tilt_deg - elevation_deg).max(elevation_deg - highest_deg).max(0.0))
+            }
+            Elevation::Fan => {
+                // the round beam goes on to its half power; from there an aircraft at a constant height keeps its echo
+                let edge_deg = (self.tilt_deg + self.beam_height_deg / 2.0).max(FLATTEST_FAN_DEG);
+                if elevation_deg <= edge_deg {
+                    -fallen_db(elevation_deg - self.tilt_deg)
+                } else {
+                    let highest_deg = self.highest_elevation_deg.max(edge_deg);
+                    let inside_deg = elevation_deg.min(highest_deg);
+                    let edge_db = -fallen_db(edge_deg - self.tilt_deg);
+                    edge_db + 2.0 * to_db(sin_deg(edge_deg) / sin_deg(inside_deg)) - half_db * ((elevation_deg - inside_deg) / FAN_END_DEG).powi(2)
+                }
+            }
+        };
+        shape_db.max(SIDE_LOBES_DB)
     }
 }
+
+/// Side lobes in elevation, one way: assumed.
+const SIDE_LOBES_DB: f64 = -35.0;
+/// The cosecant has no sense at the horizon and under it.
+const FLATTEST_FAN_DEG: f64 = 0.5;
+/// Past the highest elevation of a fan, 12 dB are lost in so many degrees: assumed.
+const FAN_END_DEG: f64 = 5.0;
+
+#[cfg(test)]
+mod tests;

@@ -19,15 +19,27 @@ pub struct Sample {
     pub time_s: f64,
     pub position: Flat,
     pub altitude_m: f64,
-    pub heading_deg: f64,
+    pub heading_deg: f32,
+    pub attitude: Attitude,
+}
+
+/// How an aircraft leans, or nothing when the source does not say it. In hundredths of a degree: hours of samples are kept in memory.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Attitude {
+    roll: i16,
+    pitch: i16,
 }
 
 /// An object at one moment, between two samples.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct State {
     pub position: Flat,
     pub altitude_m: f64,
     pub heading_deg: f64,
+    /// Right wing down. When the source gives none, the bank that a turn at this speed needs.
+    pub roll_deg: f64,
+    /// Nose up. When the source gives none, the slope of the flight path.
+    pub pitch_deg: f64,
     pub velocity_mps: Flat,
     pub climb_mps: f64,
 }
@@ -62,6 +74,58 @@ const THINNED_OTHER_GAP_S: f64 = 10.0;
 /// Two samples closer than this say nothing of the speed.
 const MIN_SAMPLE_GAP_S: f64 = 1e-6;
 
+/// Slower than this, what turns or climbs does not lean on the air.
+const LEAST_FLIGHT_MPS: f64 = 25.0;
+/// A turn is measured over this long before and after: headings are rounded, and the bank would tremble.
+const TURN_MEASURED_S: f64 = 1.5;
+const MAX_DEDUCED_BANK_DEG: f64 = 80.0;
+const GRAVITY_MPS2: f64 = 9.81;
+
+impl Attitude {
+    pub const UNKNOWN: Attitude = Attitude { roll: i16::MIN, pitch: i16::MIN };
+
+    /// Any angle, brought between -180 and 180. What is not a number is unknown.
+    pub fn new(roll_deg: f64, pitch_deg: f64) -> Attitude {
+        if !(roll_deg.is_finite() && pitch_deg.is_finite()) {
+            return Attitude::UNKNOWN;
+        }
+        // 32767 at most, so that the mark of the unknown stays free
+        let hundredths = |angle_deg: f64| (signed_turn_deg(angle_deg) * 100.0).round() as i16;
+        Attitude { roll: hundredths(roll_deg), pitch: hundredths(pitch_deg) }
+    }
+
+    pub fn roll_deg(self) -> Option<f64> {
+        self.is_known().then(|| f64::from(self.roll) / 100.0)
+    }
+
+    pub fn pitch_deg(self) -> Option<f64> {
+        self.is_known().then(|| f64::from(self.pitch) / 100.0)
+    }
+
+    fn is_known(self) -> bool {
+        self != Attitude::UNKNOWN
+    }
+}
+
+impl Sample {
+    /// Its attitude unknown.
+    pub fn new(time_s: f64, position: Flat, altitude_m: f64, heading_deg: f64) -> Sample {
+        Sample { time_s, position, altitude_m, heading_deg: stored_heading_deg(heading_deg), attitude: Attitude::UNKNOWN }
+    }
+}
+
+/// From 0 to 360, excluded. What is not a number stays so.
+pub fn stored_heading_deg(heading_deg: f64) -> f32 {
+    let turned_deg = heading_deg.rem_euclid(360.0) as f32;
+    // the remainder of a tiny negative number, or the rounding, gives 360 itself
+    if turned_deg >= 360.0 { 0.0 } else { turned_deg }
+}
+
+/// The same angle between -180 and 180.
+fn signed_turn_deg(angle_deg: f64) -> f64 {
+    (angle_deg + 180.0).rem_euclid(360.0) - 180.0
+}
+
 impl Object {
     /// Where it is at a moment; none before its first sample and from `removed_s` on. After its last sample it stays there,
     /// without speed: recordings say nothing more of what no longer moves.
@@ -72,19 +136,41 @@ impl Object {
         let next_index = self.samples.partition_point(|sample| sample.time_s <= time_s);
         let before = self.samples.get(next_index.checked_sub(1)?)?;
         if let Some(after) = self.samples.get(next_index) {
-            return Some(state_between(before, after, time_s));
+            return Some(self.leaning(state_between(before, after, time_s), before, next_index, time_s));
         }
         // on its very last sample it still has the speed that brought it there
         if time_s == before.time_s && let Some(previous) = next_index.checked_sub(2).and_then(|index| self.samples.get(index)) {
-            return Some(state_between(previous, before, time_s));
+            return Some(self.leaning(state_between(previous, before, time_s), before, next_index, time_s));
         }
         Some(State {
             position: before.position,
             altitude_m: before.altitude_m,
-            heading_deg: before.heading_deg,
+            heading_deg: f64::from(before.heading_deg),
+            roll_deg: before.attitude.roll_deg().unwrap_or(0.0),
+            pitch_deg: before.attitude.pitch_deg().unwrap_or(0.0),
             velocity_mps: [0.0, 0.0],
             climb_mps: 0.0,
         })
+    }
+
+    /// Deduces the attitude that the source did not give at `last`, the sample before `next_index`.
+    fn leaning(&self, state: State, last: &Sample, next_index: usize, time_s: f64) -> State {
+        let speed_mps = state.velocity_mps[0].hypot(state.velocity_mps[1]);
+        if last.attitude.is_known() || speed_mps < LEAST_FLIGHT_MPS {
+            return state;
+        }
+        let first = self.samples[..next_index].iter().rposition(|sample| sample.time_s <= time_s - TURN_MEASURED_S).unwrap_or(0);
+        let end = next_index + self.samples[next_index..].iter().take_while(|sample| sample.time_s < time_s + TURN_MEASURED_S).count() + 1;
+        let around = &self.samples[first..end.min(self.samples.len())];
+        let turned_deg: f64 = around.windows(2).map(|pair| signed_turn_deg(f64::from(pair[1].heading_deg) - f64::from(pair[0].heading_deg))).sum();
+        let lasted_s = around[around.len() - 1].time_s - around[0].time_s;
+        let turn_rate_per_s = if lasted_s < MIN_SAMPLE_GAP_S { 0.0 } else { turned_deg.to_radians() / lasted_s };
+        let bank_deg = (speed_mps * turn_rate_per_s / GRAVITY_MPS2).atan().to_degrees();
+        State {
+            roll_deg: bank_deg.clamp(-MAX_DEDUCED_BANK_DEG, MAX_DEDUCED_BANK_DEG),
+            pitch_deg: state.climb_mps.atan2(speed_mps).to_degrees(),
+            ..state
+        }
     }
 
     /// What its transponder says at a moment. Never what it will say later: nobody could know it.
@@ -167,13 +253,24 @@ fn state_between(before: &Sample, after: &Sample, time_s: f64) -> State {
     // exact at both ends, which `before + (after - before) * part` is not
     let between = |from: f64, to: f64| from * (1.0 - part) + to * part;
     let rate = |from: f64, to: f64| if gap_s < MIN_SAMPLE_GAP_S { 0.0 } else { (to - from) / gap_s };
-    let turn_deg = (after.heading_deg - before.heading_deg + 540.0).rem_euclid(360.0) - 180.0;
-    let heading_deg = (before.heading_deg + turn_deg * part).rem_euclid(360.0);
+    // by the short way
+    let turned = |from_deg: f64, to_deg: f64| from_deg + signed_turn_deg(to_deg - from_deg) * part;
+    let heading_deg = turned(f64::from(before.heading_deg), f64::from(after.heading_deg)).rem_euclid(360.0);
+    let (roll_deg, pitch_deg) = match (before.attitude.is_known(), after.attitude.is_known()) {
+        (true, true) => {
+            let [from, to] = [before.attitude, after.attitude].map(|attitude| [f64::from(attitude.roll) / 100.0, f64::from(attitude.pitch) / 100.0]);
+            (signed_turn_deg(turned(from[0], to[0])), between(from[1], to[1]))
+        }
+        (true, false) => (f64::from(before.attitude.roll) / 100.0, f64::from(before.attitude.pitch) / 100.0),
+        _ => (0.0, 0.0),
+    };
     State {
         position: [between(before.position[0], after.position[0]), between(before.position[1], after.position[1])],
         altitude_m: between(before.altitude_m, after.altitude_m),
         // the remainder of a tiny negative number rounds up to 360 itself
         heading_deg: if heading_deg >= 360.0 { 0.0 } else { heading_deg },
+        roll_deg,
+        pitch_deg,
         velocity_mps: [rate(before.position[0], after.position[0]), rate(before.position[1], after.position[1])],
         climb_mps: rate(before.altitude_m, after.altitude_m),
     }
@@ -217,6 +314,8 @@ pub struct Recording {
     /// Places known both ways, a few kilometres apart: `[longitude, latitude]` in degrees, and flat. They tell how the flat map lies on
     /// the Earth (`picture::placement`).
     pub anchors: Vec<([f64; 2], Flat)>,
+    /// At sea level, when the source gives it: `QNH` in ACMI.
+    pub pressure_hpa: Option<f64>,
 }
 
 impl Recording {
@@ -231,6 +330,7 @@ impl Recording {
         self.start_unix_s = piece.start_unix_s;
         self.duration_s = self.duration_s.max(piece.duration_s);
         self.anchors.extend(piece.anchors);
+        self.pressure_hpa = piece.pressure_hpa.or(self.pressure_hpa);
         if !piece.events.is_empty() {
             self.events.extend(piece.events);
             // stable: those of a same time stay in the order they came
@@ -299,7 +399,7 @@ mod tests {
     use super::*;
 
     fn sample(time_s: f64, east_m: f64, altitude_m: f64, heading_deg: f64) -> Sample {
-        Sample { time_s, position: [east_m, -east_m], altitude_m, heading_deg }
+        Sample::new(time_s, [east_m, -east_m], altitude_m, heading_deg)
     }
 
     fn aircraft() -> Object {
@@ -318,6 +418,36 @@ mod tests {
         assert_eq!((state.velocity_mps, state.climb_mps), ([100.0, -100.0], 5.0));
         assert!(state.heading_deg < 1e-9, "by the short way through north: {}", state.heading_deg);
         assert_eq!(aircraft().state_at(10.5).unwrap().heading_deg, 355.0);
+    }
+
+    #[test]
+    fn an_attitude_costs_no_memory_and_goes_by_the_short_way() {
+        assert_eq!(size_of::<Sample>(), 40);
+        let leaning = |time_s, roll_deg, pitch_deg| Sample { attitude: Attitude::new(roll_deg, pitch_deg), ..sample(time_s, 100.0 * time_s, 0.0, 90.0) };
+        let object = Object { samples: vec![leaning(0.0, 170.0, -2.0), leaning(1.0, 190.0, 4.0), leaning(2.0, -60.25, 90.0)], ..aircraft() };
+        let at = |time_s| object.state_at(time_s).map(|state| (state.roll_deg, state.pitch_deg)).unwrap();
+        assert_eq!([at(0.0), at(0.25), at(2.0)], [(170.0, -2.0), (175.0, -0.5), (-60.25, 90.0)]);
+        assert_eq!((at(0.5).0.abs(), at(0.75).0, at(50.0)), (180.0, -175.0, (-60.25, 90.0)));
+        assert_eq!((Attitude::new(f64::NAN, 0.0), Attitude::new(-180.0, 0.0).roll_deg()), (Attitude::UNKNOWN, Some(-180.0)));
+        assert_eq!((stored_heading_deg(-1e-20), stored_heading_deg(359.999_999_99)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_bank_that_is_not_given_is_that_of_the_turn() {
+        // 200 m/s, 3 degrees a second to the right, through north, climbing 10 m/s; headings rounded to a tenth of a degree
+        let turning = |index: i32| {
+            let (time_s, turn_per_s) = (f64::from(index) * 0.25, 3f64.to_radians());
+            let position = [-(turn_per_s * time_s).cos(), (turn_per_s * time_s).sin()].map(|part| part * 200.0 / turn_per_s);
+            Sample::new(time_s, position, 10.0 * time_s, (3.0 * time_s * 10.0).round() / 10.0 - 20.0)
+        };
+        let object = Object { samples: (0..80).map(turning).collect(), ..aircraft() };
+        for time_s in [0.0, 6.7, 10.0, 19.75] {
+            let state = object.state_at(time_s).unwrap();
+            assert!((state.roll_deg - 46.9).abs() < 1.0 && (state.pitch_deg - 2.86).abs() < 0.1, "at {time_s} s: {state:?}");
+        }
+        // what stands or rolls does not lean
+        let slow = Object { samples: vec![sample(0.0, 0.0, 0.0, 0.0), sample(1.0, 10.0, 0.0, 40.0)], ..aircraft() };
+        assert_eq!(slow.state_at(0.5).unwrap().roll_deg, 0.0);
     }
 
     #[test]

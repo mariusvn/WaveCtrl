@@ -1,0 +1,652 @@
+// What each radar is made of (docs/RADAR_ENGINE.md; crates/wave/src/radar.rs says what each value means; docs/radar/radars.md has the links).
+//
+// Where a value comes from is said at the end of its line, in the order of the line:
+//   radartutorial   the card index of radartutorial.eu, read
+//   APA             Air Power Australia, often the maker's own table, read
+//   ITU M.xxxx      a table of that recommendation, read; it never names a radar, we recognise it by its power, pulses and antenna
+//   Lincoln, maker  reports of MIT Lincoln Laboratory; brochure or page of the maker, read
+//   quoted          published, but only seen quoted by a search engine
+//   derived         computed: gain = 26000 / (width x height) or from the size of the antenna, height or width = 65 wavelengths / size
+//   assumed         an order of magnitude, chosen to be plausible
+//
+// - reference: in empty space, on the axis of the beam. The echo is assumed (a fighter, 2 to 3 m2) unless said otherwise.
+// - intervals: a radar whose rate is too high for its range ("ambiguous") is taken to sort the distances out.
+//   Where only one rate is published, the others are assumed around it.
+// - kinds: "Approach" is declared by the program. A type may be in several entries: a ship has several radars.
+[
+    // The radar of an airfield: ASR-9, and an RSM 970 S on top of it for the answers
+    (
+        kinds: ["Approach"], shown_as: "approach radar", is_airborne: false,
+        mast_m: 25.0, // assumed (quoted for the ASR-9: 5 to 23 m)
+        scan: Turning, turn_s: 4.8, // Lincoln
+        frequency_mhz: 2800.0, polarisation: Vertical, average_power_w: 1180.0, // Lincoln; Lincoln; derived from 1.1 MW and 1 us
+        cell_m: 116.0, // Lincoln
+        intervals: [(pulses: 10, rate_hz: 1250.0), (pulses: 8, rate_hz: 972.0)], // Lincoln
+        chain: Filters, best_improvement_db: 50.0, noise_db: 4.1, // Lincoln
+        gain_db: 34.0, beam_width_deg: 1.4, beam_height_deg: 4.8, beams_in_turn: 1, // Lincoln
+        tilt_deg: 2.0, elevation: Fan, // Lincoln
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 45.0, // assumed; mock-ups (published: 30 to 42)
+        reference: (echo_m2: 1.0, range_nm: 60.0, chance: 0.8), // Lincoln, 0.9 for "a small aircraft"; 0.8: assumed
+        instrumented_range_nm: 60.0, ceiling_ft: 25000.0, // Lincoln
+        measures_altitude: false, measures_speed: false,
+        error_range_m: 61.0, error_bearing_deg: 0.16, error_altitude_ft: 0.0, // Lincoln
+        transponder: Some((range_nm: 120.0, has_mode_4: true, is_monopulse: true)), // mock-ups (maker: up to 256); assumed; maker
+    ),
+    // Early warning, metric waves, with a second antenna for the height (55Zh6U). The reference and the height of the antenna are those
+    // that give, with the wave reflected by the ground, the ranges quoted for a fighter: 65 km at 500 m, 300 km at 10 km, 400 km at 20 km
+    (
+        kinds: ["55G6 EWR"], shown_as: "55G6", is_airborne: false,
+        mast_m: 15.0, // derived
+        scan: Turning, turn_s: 10.0, // radartutorial
+        frequency_mhz: 200.0, polarisation: Horizontal, average_power_w: 5000.0, // assumed (VHF: radartutorial); assumed; radartutorial
+        cell_m: 250.0, // assumed
+        intervals: [(pulses: 8, rate_hz: 200.0), (pulses: 8, rate_hz: 180.0)], // assumed
+        chain: Filters, best_improvement_db: 45.0, noise_db: 5.0, // radartutorial (digital); assumed; assumed, with the noise of the sky
+        gain_db: 27.5, beam_width_deg: 4.0, beam_height_deg: 12.0, beams_in_turn: 1, // derived; derived from its error; assumed
+        tilt_deg: 6.0, elevation: Fan, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 16.0, // assumed; quoted
+        reference: (echo_m2: 2.5, range_nm: 162.0, chance: 0.5), // derived, see above; its power would allow twice as far
+        instrumented_range_nm: 215.0, ceiling_ft: 100000.0, // mock-ups (radartutorial: 378); assumed
+        measures_altitude: true, measures_speed: false, // radartutorial; assumed
+        error_range_m: 500.0, error_bearing_deg: 0.4, error_altitude_ft: 2800.0, // radartutorial; radartutorial; quoted, at 200 km
+        transponder: None, // assumed
+    ),
+    // Early warning, metric waves. Reference and height of the antenna: as above, for 50 km at 500 m, 250 km at 10 km, 330 km at 27 km (APA)
+    (
+        kinds: ["1L13 EWR"], shown_as: "1L13", is_airborne: false,
+        mast_m: 12.0, // derived
+        scan: Turning, turn_s: 10.0, // APA
+        frequency_mhz: 200.0, polarisation: Horizontal, average_power_w: 840.0, // radartutorial; APA; derived from 140 kW, for 20 us
+        cell_m: 300.0, // assumed
+        intervals: [(pulses: 8, rate_hz: 300.0), (pulses: 8, rate_hz: 270.0), (pulses: 8, rate_hz: 335.0)], // radartutorial; assumed; assumed
+        chain: Canceller(delays: 2), best_improvement_db: 45.0, noise_db: 5.0, // APA (digital); APA; assumed
+        gain_db: 25.0, beam_width_deg: 6.0, beam_height_deg: 14.0, beams_in_turn: 1, // derived; radartutorial; derived from its four rows
+        tilt_deg: 9.0, elevation: Fan, // APA
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 30.0, // assumed; APA
+        reference: (echo_m2: 2.5, range_nm: 119.0, chance: 0.5), // derived, see above
+        instrumented_range_nm: 194.0, ceiling_ft: 130000.0, // radartutorial; APA
+        measures_altitude: false, measures_speed: false, // APA
+        error_range_m: 400.0, error_bearing_deg: 0.67, error_altitude_ft: 0.0, // APA
+        transponder: None, // assumed
+    ),
+    // Early warning, metric waves, first generation, with an antenna 32 m wide
+    (
+        kinds: ["P14_SR"], shown_as: "P-14", is_airborne: false,
+        mast_m: 12.0, // assumed
+        scan: Turning, turn_s: 10.0, // radartutorial
+        frequency_mhz: 160.0, polarisation: Horizontal, average_power_w: 800.0, // radartutorial; assumed; radartutorial
+        cell_m: 750.0, // radartutorial
+        intervals: [(pulses: 10, rate_hz: 200.0), (pulses: 10, rate_hz: 180.0)], // radartutorial; assumed
+        chain: Canceller(delays: 1), best_improvement_db: 22.0, noise_db: 6.0, // assumed
+        gain_db: 27.5, beam_width_deg: 4.3, beam_height_deg: 11.0, beams_in_turn: 1, // derived; radartutorial; derived from 11 m
+        tilt_deg: 5.0, elevation: Fan, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 17.0, // assumed
+        reference: (echo_m2: 2.5, range_nm: 150.0, chance: 0.5), // assumed, less than its power allows: the ground adds to it
+        instrumented_range_nm: 216.0, ceiling_ft: 100000.0, // the simulator (radartutorial: 320); assumed
+        measures_altitude: false, measures_speed: false, // radartutorial (it works with a height finder)
+        error_range_m: 700.0, error_bearing_deg: 0.8, error_altitude_ft: 0.0, // assumed
+        transponder: None, // assumed
+    ),
+    // Early warning, one narrow beam that climbs while the antenna turns
+    (
+        kinds: ["FPS-117", "FPS-117 Dome"], shown_as: "FPS-117", is_airborne: false,
+        mast_m: 20.0, // assumed
+        scan: Turning, turn_s: 12.0, // radartutorial
+        frequency_mhz: 1300.0, polarisation: Horizontal, average_power_w: 4500.0, // radartutorial; ITU M.1463; quoted from the maker
+        cell_m: 120.0, // ITU M.1463, 1.25 MHz
+        intervals: [(pulses: 4, rate_hz: 748.0), (pulses: 4, rate_hz: 650.0)], // ITU M.1463, 240 to 748; ambiguous
+        chain: Filters, best_improvement_db: 50.0, noise_db: 2.6, // assumed; assumed; ITU M.1463
+        gain_db: 38.5, beam_width_deg: 2.2, beam_height_deg: 2.0, beams_in_turn: 6, // ITU M.1463 (radartutorial: 3.4 x 2.7); assumed, low beams first
+        tilt_deg: 1.0, elevation: Stacked, // assumed; ITU M.1463
+        lowest_elevation_deg: -6.0, highest_elevation_deg: 20.0, // ITU M.1463
+        reference: (echo_m2: 1.0, range_nm: 180.0, chance: 0.8), // quoted from the maker, echo and chance included
+        instrumented_range_nm: 250.0, ceiling_ft: 100000.0, // radartutorial; quoted from the maker
+        measures_altitude: true, measures_speed: false, // radartutorial; assumed
+        error_range_m: 50.0, error_bearing_deg: 0.18, error_altitude_ft: 2500.0, // quoted from the maker, at 250 km
+        transponder: Some((range_nm: 250.0, has_mode_4: true, is_monopulse: true)), // radartutorial for its presence; assumed
+    ),
+    // Radar of the IRIS-T SLM, TRML-4D: many beams formed at once
+    (
+        kinds: ["CHAP_IRISTSLM_STR"], shown_as: "TRML-4D", is_airborne: false,
+        mast_m: 10.0, // assumed
+        scan: Turning, turn_s: 2.0, // assumed
+        frequency_mhz: 5500.0, polarisation: Vertical, average_power_w: 5000.0, // G band: radartutorial; assumed; assumed
+        cell_m: 50.0, // assumed
+        intervals: [(pulses: 8, rate_hz: 3600.0), (pulses: 8, rate_hz: 4300.0)], // assumed; ambiguous
+        chain: Filters, best_improvement_db: 55.0, noise_db: 4.0, // assumed
+        gain_db: 38.0, beam_width_deg: 2.0, beam_height_deg: 2.0, beams_in_turn: 2, // derived; assumed; assumed; assumed
+        tilt_deg: 1.0, elevation: Stacked, // assumed; radartutorial
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 70.0, // assumed
+        reference: (echo_m2: 1.0, range_nm: 65.0, chance: 0.5), // quoted: more than 120 km, its echo assumed
+        instrumented_range_nm: 135.0, ceiling_ft: 100000.0, // radartutorial; assumed
+        measures_altitude: true, measures_speed: true, // radartutorial; assumed
+        error_range_m: 40.0, error_bearing_deg: 0.15, error_altitude_ft: 400.0, // assumed
+        transponder: Some((range_nm: 135.0, has_mode_4: true, is_monopulse: true)), // quoted from the maker for its presence; assumed
+    ),
+    // Airborne: the antenna is the aircraft itself. Its range is that of the horizon: 391 km from 9000 m
+    (
+        kinds: ["E-3A"], shown_as: "E-3A", is_airborne: true,
+        mast_m: 0.0,
+        scan: Turning, turn_s: 10.0, // radartutorial
+        frequency_mhz: 3300.0, polarisation: Horizontal, average_power_w: 2500.0, // ITU M.1465; the same; derived from 1 MW, 1.25 us and 2000 Hz
+        cell_m: 150.0, // assumed
+        intervals: [(pulses: 24, rate_hz: 2000.0), (pulses: 24, rate_hz: 2300.0), (pulses: 24, rate_hz: 2700.0)], // ITU M.1465; assumed; assumed; ambiguous
+        chain: Filters, best_improvement_db: 60.0, noise_db: 3.0, // quoted from the maker; assumed; ITU M.1465
+        gain_db: 38.0, beam_width_deg: 1.2, beam_height_deg: 6.0, beams_in_turn: 1, // ITU M.1465 (40 dB there, more than its beam allows)
+        tilt_deg: -1.5, elevation: Stacked, // assumed; APA
+        lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed (ITU M.1465: 60 each way)
+        reference: (echo_m2: 5.0, range_nm: 216.0, chance: 0.5), // radartutorial's range; its echo assumed
+        instrumented_range_nm: 250.0, ceiling_ft: 100000.0, // mock-ups; assumed
+        measures_altitude: true, measures_speed: true, // APA; quoted
+        error_range_m: 150.0, error_bearing_deg: 0.15, error_altitude_ft: 1000.0, // assumed
+        transponder: Some((range_nm: 250.0, has_mode_4: true, is_monopulse: true)), // radartutorial for its presence; assumed
+    ),
+    // Airborne
+    (
+        kinds: ["A-50"], shown_as: "A-50", is_airborne: true,
+        mast_m: 0.0,
+        scan: Turning, turn_s: 10.0, // assumed
+        frequency_mhz: 3000.0, polarisation: Horizontal, average_power_w: 1000.0, // S band: radartutorial; assumed; derived, for 13 dB of losses
+        cell_m: 200.0, // assumed
+        intervals: [(pulses: 24, rate_hz: 6500.0), (pulses: 24, rate_hz: 7500.0), (pulses: 24, rate_hz: 8700.0)], // assumed; ambiguous
+        chain: Filters, best_improvement_db: 50.0, noise_db: 4.0, // assumed
+        gain_db: 39.0, beam_width_deg: 0.75, beam_height_deg: 4.0, beams_in_turn: 2, // derived from 10 x 1.7 m (radartutorial); assumed
+        tilt_deg: -1.5, elevation: Stacked, // assumed; radartutorial
+        lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
+        reference: (echo_m2: 3.0, range_nm: 124.0, chance: 0.5), // quoted: 230 km; its echo assumed
+        instrumented_range_nm: 215.0, ceiling_ft: 100000.0, // radartutorial; assumed
+        measures_altitude: true, measures_speed: true, // radartutorial; assumed
+        error_range_m: 200.0, error_bearing_deg: 0.2, error_altitude_ft: 1500.0, // assumed
+        transponder: Some((range_nm: 200.0, has_mode_4: true, is_monopulse: false)), // assumed
+    ),
+    // Airborne: three fixed arrays in a dome that does not turn
+    (
+        kinds: ["KJ-2000"], shown_as: "KJ-2000", is_airborne: true,
+        mast_m: 0.0,
+        scan: AllAround, turn_s: 10.0, // radartutorial; assumed
+        frequency_mhz: 1300.0, polarisation: Vertical, average_power_w: 15000.0, // radartutorial; ITU M.1463, a similar aircraft; the same
+        cell_m: 150.0, // assumed
+        intervals: [(pulses: 24, rate_hz: 5000.0), (pulses: 24, rate_hz: 5800.0), (pulses: 24, rate_hz: 7000.0)], // assumed; assumed; ITU M.1463; ambiguous
+        chain: Filters, best_improvement_db: 55.0, noise_db: 3.0, // radartutorial; assumed; ITU M.1463
+        gain_db: 30.0, beam_width_deg: 2.0, beam_height_deg: 12.0, beams_in_turn: 4, // ITU M.1463; the same; derived; assumed
+        tilt_deg: -1.0, elevation: Stacked, // assumed
+        lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
+        reference: (echo_m2: 5.0, range_nm: 216.0, chance: 0.5), // quoted: more than 400 km; its echo assumed
+        instrumented_range_nm: 255.0, ceiling_ft: 100000.0, // radartutorial; assumed
+        measures_altitude: true, measures_speed: true, // radartutorial
+        error_range_m: 150.0, error_bearing_deg: 0.2, error_altitude_ft: 1500.0, // assumed
+        transponder: Some((range_nm: 220.0, has_mode_4: true, is_monopulse: true)), // assumed
+    ),
+    // Airborne, decimetric waves (APS-145): a wide beam
+    (
+        kinds: ["E-2C"], shown_as: "E-2", is_airborne: true,
+        mast_m: 0.0,
+        scan: Turning, turn_s: 12.0, // radartutorial
+        frequency_mhz: 425.0, polarisation: Horizontal, average_power_w: 3900.0, // radartutorial; ITU M.1462; derived from 1 MW and 13 us
+        cell_m: 200.0, // assumed
+        intervals: [(pulses: 10, rate_hz: 300.0), (pulses: 10, rate_hz: 270.0), (pulses: 10, rate_hz: 330.0)], // radartutorial, one of three; assumed; ambiguous
+        chain: Canceller(delays: 2), best_improvement_db: 45.0, noise_db: 5.0, // radartutorial; assumed; ITU M.1462
+        gain_db: 22.0, beam_width_deg: 7.0, beam_height_deg: 20.0, beams_in_turn: 1, // ITU M.1462; radartutorial; ITU M.1462
+        tilt_deg: -1.0, elevation: Stacked, // assumed
+        lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
+        reference: (echo_m2: 5.0, range_nm: 160.0, chance: 0.5), // derived from its power, for 12 dB of losses
+        instrumented_range_nm: 350.0, ceiling_ft: 100000.0, // radartutorial; quoted
+        measures_altitude: true, measures_speed: false, // assumed
+        error_range_m: 200.0, error_bearing_deg: 0.7, error_altitude_ft: 3000.0, // assumed, a tenth of the beam
+        transponder: Some((range_nm: 250.0, has_mode_4: true, is_monopulse: false)), // assumed
+    ),
+    // Airborne, decimetric waves (APY-9)
+    (
+        kinds: ["E-2D"], shown_as: "E-2", is_airborne: true,
+        mast_m: 0.0,
+        scan: Turning, turn_s: 10.0, // radartutorial
+        frequency_mhz: 435.0, polarisation: Horizontal, average_power_w: 8000.0, // UHF: maker; radartutorial; assumed
+        cell_m: 100.0, // assumed
+        intervals: [(pulses: 12, rate_hz: 500.0), (pulses: 12, rate_hz: 600.0), (pulses: 12, rate_hz: 700.0)], // ITU M.1462, up to 3000; ambiguous
+        chain: Filters, best_improvement_db: 60.0, noise_db: 3.0, // assumed; assumed; ITU M.1462
+        gain_db: 21.0, beam_width_deg: 7.0, beam_height_deg: 20.0, beams_in_turn: 1, // derived (ITU M.1462: 19); ITU M.1462; assumed
+        tilt_deg: -1.0, elevation: Stacked, // assumed
+        lowest_elevation_deg: -45.0, highest_elevation_deg: 30.0, // assumed
+        reference: (echo_m2: 5.0, range_nm: 200.0, chance: 0.5), // assumed
+        instrumented_range_nm: 350.0, ceiling_ft: 100000.0, // radartutorial; assumed
+        measures_altitude: true, measures_speed: true, // assumed
+        error_range_m: 100.0, error_bearing_deg: 0.5, error_altitude_ft: 2000.0, // assumed
+        transponder: Some((range_nm: 250.0, has_mode_4: true, is_monopulse: true)), // assumed
+    ),
+    // Search radar of the S-300PS, 64N6: two arrays back to back, a narrow beam moved both ways
+    (
+        kinds: ["S-300PS 64H6E sr"], shown_as: "64H6", is_airborne: false,
+        mast_m: 12.0, // assumed
+        scan: Turning, turn_s: 12.0, // APA
+        frequency_mhz: 3100.0, polarisation: Vertical, average_power_w: 3000.0, // radartutorial; assumed; derived, for 16 dB of losses
+        cell_m: 150.0, // assumed
+        intervals: [(pulses: 4, rate_hz: 900.0), (pulses: 4, rate_hz: 1100.0)], // assumed; ambiguous
+        chain: Canceller(delays: 2), best_improvement_db: 40.0, noise_db: 4.0, // APA; assumed; assumed
+        gain_db: 40.0, beam_width_deg: 1.6, beam_height_deg: 1.6, beams_in_turn: 6, // derived from its size against SPY-1's (APA); assumed
+        tilt_deg: 0.8, elevation: Stacked, // assumed; APA
+        lowest_elevation_deg: 0.0, highest_elevation_deg: 13.4, // APA, regular search
+        reference: (echo_m2: 3.0, range_nm: 140.0, chance: 0.5), // APA: 260 km on a MiG-21, whose echo is assumed
+        instrumented_range_nm: 160.0, ceiling_ft: 100000.0, // the simulator; assumed
+        measures_altitude: true, measures_speed: false, // APA; assumed
+        error_range_m: 200.0, error_bearing_deg: 0.5, error_altitude_ft: 5000.0, // APA; APA; derived from 35 minutes of angle, at 150 km
+        transponder: None, // assumed
+    ),
+    // Low-altitude radar of the S-300PS on its tower, 5N66M or 76N6: a continuous wave, and a beam one degree high laid on the horizon
+    (
+        kinds: ["S-300PS 40B6MD sr"], shown_as: "40B6MD", is_airborne: false,
+        mast_m: 38.0, // APA: 38.7 m, or 40
+        scan: Turning, turn_s: 3.0, // APA
+        frequency_mhz: 9000.0, polarisation: Vertical, average_power_w: 1400.0, // radartutorial (APA: C or S, and S is too wide); APA; APA
+        cell_m: 2000.0, // APA: 4 km between two aircraft
+        intervals: [(pulses: 56, rate_hz: 14000.0), (pulses: 64, rate_hz: 16000.0)], // samples of a continuous wave, assumed; ambiguous
+        chain: Filters, best_improvement_db: 80.0, noise_db: 10.8, // APA; APA: 100 dB of chaff; APA: "not over 12", as a ratio
+        gain_db: 44.0, beam_width_deg: 1.0, beam_height_deg: 1.0, beams_in_turn: 1, // derived; APA; APA, or 6 for near targets
+        tilt_deg: 0.2, elevation: Stacked, // assumed; it does not climb
+        lowest_elevation_deg: -1.0, highest_elevation_deg: 6.0, // assumed; APA
+        reference: (echo_m2: 1.0, range_nm: 64.0, chance: 0.5), // APA's range; derived echo: 0.02 m2 is given too, but not for that range
+        instrumented_range_nm: 65.0, ceiling_ft: 30000.0, // APA; assumed
+        measures_altitude: false, measures_speed: true, // APA
+        error_range_m: 2000.0, error_bearing_deg: 0.25, error_altitude_ft: 0.0, // APA
+        transponder: None, // assumed
+    ),
+    // Search radar of the Buk (its card is that of the 9S18M)
+    (
+        kinds: ["SA-11 Buk SR 9S18M1"], shown_as: "9S18M1", is_airborne: false,
+        mast_m: 8.0, // assumed
+        scan: Turning, turn_s: 6.0, // quoted (radartutorial: 4.3 to 20)
+        frequency_mhz: 3300.0, polarisation: Horizontal, average_power_w: 3500.0, // F band: radartutorial; assumed; radartutorial
+        cell_m: 200.0, // radartutorial
+        intervals: [(pulses: 5, rate_hz: 900.0), (pulses: 5, rate_hz: 1100.0)], // assumed; ambiguous
+        chain: Canceller(delays: 2), best_improvement_db: 40.0, noise_db: 5.0, // assumed
+        gain_db: 33.0, beam_width_deg: 3.0, beam_height_deg: 4.5, beams_in_turn: 4, // derived; radartutorial; radartutorial; assumed, low beams first
+        tilt_deg: 2.0, elevation: Stacked, // assumed; radartutorial
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 40.0, // assumed
+        reference: (echo_m2: 2.0, range_nm: 46.0, chance: 0.5), // quoted: 85 km; its echo assumed
+        instrumented_range_nm: 86.0, ceiling_ft: 82000.0, // radartutorial; quoted
+        measures_altitude: true, measures_speed: false, // radartutorial; assumed
+        error_range_m: 130.0, error_bearing_deg: 0.3, error_altitude_ft: 1500.0, // radartutorial; radartutorial; derived from 0.3 degrees, at 85 km
+        transponder: None, // assumed
+    ),
+    // Search radar of the S-200, 19Zh6 or ST-68U: four beams one above the other, by their frequency
+    (
+        kinds: ["RLS_19J6"], shown_as: "19J6", is_airborne: false,
+        mast_m: 10.0, // assumed
+        scan: Turning, turn_s: 10.0, // radartutorial
+        frequency_mhz: 3000.0, polarisation: Horizontal, average_power_w: 3200.0, // radartutorial; assumed; radartutorial
+        cell_m: 300.0, // radartutorial
+        intervals: [(pulses: 5, rate_hz: 770.0), (pulses: 5, rate_hz: 700.0)], // radartutorial; assumed
+        chain: Canceller(delays: 2), best_improvement_db: 48.0, noise_db: 5.0, // radartutorial (digital); APA; assumed
+        gain_db: 35.0, beam_width_deg: 1.2, beam_height_deg: 6.5, beams_in_turn: 2, // derived; assumed; radartutorial; assumed
+        tilt_deg: 3.0, elevation: Stacked, // assumed; radartutorial
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 28.0, // assumed; derived: four times 6.5 degrees
+        reference: (echo_m2: 2.0, range_nm: 94.0, chance: 0.5), // APA's range; its echo assumed
+        instrumented_range_nm: 100.0, ceiling_ft: 100000.0, // the simulator; assumed
+        measures_altitude: true, measures_speed: false, // radartutorial; assumed
+        error_range_m: 80.0, error_bearing_deg: 0.45, error_altitude_ft: 1300.0, // radartutorial; radartutorial; quoted
+        transponder: None, // assumed
+    ),
+    // The same on the tower of the S-300
+    (
+        kinds: ["S-300PS 40B6MD sr_19J6"], shown_as: "19J6", is_airborne: false,
+        mast_m: 38.0, // APA
+        scan: Turning, turn_s: 10.0, // radartutorial
+        frequency_mhz: 3000.0, polarisation: Horizontal, average_power_w: 3200.0, // radartutorial; assumed; radartutorial
+        cell_m: 300.0, // radartutorial
+        intervals: [(pulses: 5, rate_hz: 770.0), (pulses: 5, rate_hz: 700.0)], // radartutorial; assumed
+        chain: Canceller(delays: 2), best_improvement_db: 48.0, noise_db: 5.0, // radartutorial (digital); APA; assumed
+        gain_db: 35.0, beam_width_deg: 1.2, beam_height_deg: 6.5, beams_in_turn: 2, // derived; assumed; radartutorial; assumed
+        tilt_deg: 3.0, elevation: Stacked, // assumed; radartutorial
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 28.0, // assumed; derived: four times 6.5 degrees
+        reference: (echo_m2: 2.0, range_nm: 94.0, chance: 0.5), // APA's range; its echo assumed
+        instrumented_range_nm: 100.0, ceiling_ft: 100000.0, // the simulator; assumed
+        measures_altitude: true, measures_speed: false, // radartutorial; assumed
+        error_range_m: 80.0, error_bearing_deg: 0.45, error_altitude_ft: 1300.0, // radartutorial; radartutorial; quoted
+        transponder: None, // assumed
+    ),
+    // Search radar of the S-125: a magnetron, whose phase is remembered from pulse to pulse
+    (
+        kinds: ["p-19 s-125 sr"], shown_as: "P-19", is_airborne: false,
+        mast_m: 8.0, // assumed
+        scan: Turning, turn_s: 5.0, // quoted, or 10
+        frequency_mhz: 856.0, polarisation: Horizontal, average_power_w: 350.0, // radartutorial; radartutorial; derived from 300 kW and 2.1 us
+        cell_m: 175.0, // radartutorial
+        intervals: [(pulses: 8, rate_hz: 500.0), (pulses: 8, rate_hz: 600.0)], // radartutorial
+        chain: Canceller(delays: 1), best_improvement_db: 25.0, noise_db: 6.0, // radartutorial for the magnetron; assumed; assumed
+        gain_db: 27.5, beam_width_deg: 4.5, beam_height_deg: 10.0, beams_in_turn: 1, // derived; radartutorial; assumed
+        tilt_deg: 3.0, elevation: Fan, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 20.0, // assumed; radartutorial
+        reference: (echo_m2: 2.5, range_nm: 67.0, chance: 0.5), // derived from its power, for 12 dB of losses
+        instrumented_range_nm: 86.0, ceiling_ft: 30000.0, // radartutorial; assumed
+        measures_altitude: false, measures_speed: false, // radartutorial
+        error_range_m: 250.0, error_bearing_deg: 0.7, error_altitude_ft: 0.0, // assumed
+        transponder: None, // assumed
+    ),
+    // Search radar of the Kub, 1S11
+    (
+        kinds: ["Kub 1S91 str"], shown_as: "1S91", is_airborne: false,
+        mast_m: 5.0, // assumed
+        scan: Turning, turn_s: 4.0, // APA, 3 on the last ones
+        frequency_mhz: 6000.0, polarisation: Horizontal, average_power_w: 600.0, // radartutorial (C band); assumed; derived from 600 kW (APA)
+        cell_m: 75.0, // derived from its pulse
+        intervals: [(pulses: 10, rate_hz: 2000.0), (pulses: 10, rate_hz: 1800.0)], // APA; assumed
+        chain: Canceller(delays: 1), best_improvement_db: 28.0, noise_db: 9.0, // APA; assumed; assumed
+        gain_db: 31.0, beam_width_deg: 1.0, beam_height_deg: 20.0, beams_in_turn: 1, // derived; APA; APA, several horns together
+        tilt_deg: 8.0, elevation: Stacked, // assumed; APA
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 20.0, // assumed; APA
+        reference: (echo_m2: 6.0, range_nm: 27.0, chance: 0.5), // quoted: 50 km on an F-4, whose echo is assumed
+        instrumented_range_nm: 40.0, ceiling_ft: 40000.0, // quoted; assumed
+        measures_altitude: false, measures_speed: false, // assumed
+        error_range_m: 120.0, error_bearing_deg: 0.25, error_altitude_ft: 0.0, // assumed
+        transponder: None, // assumed
+    ),
+    // Radar of short-range batteries, 9S80
+    (
+        kinds: ["Dog Ear radar"], shown_as: "Dog Ear", is_airborne: false,
+        mast_m: 6.0, // assumed
+        scan: Turning, turn_s: 5.0, // quoted
+        frequency_mhz: 5000.0, polarisation: Horizontal, average_power_w: 400.0, // C band: radartutorial; assumed; derived, for 12 dB of losses
+        cell_m: 100.0, // assumed
+        intervals: [(pulses: 16, rate_hz: 1500.0), (pulses: 16, rate_hz: 1300.0)], // assumed
+        chain: Canceller(delays: 1), best_improvement_db: 25.0, noise_db: 7.0, // radartutorial (analogue); assumed; assumed
+        gain_db: 25.0, beam_width_deg: 4.0, beam_height_deg: 20.0, beams_in_turn: 1, // derived; assumed; assumed
+        tilt_deg: 8.0, elevation: Fan, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 30.0, // assumed; quoted
+        reference: (echo_m2: 2.0, range_nm: 19.0, chance: 0.5), // quoted: 35 km; its echo assumed
+        instrumented_range_nm: 40.0, ceiling_ft: 16000.0, // radartutorial; assumed
+        measures_altitude: false, measures_speed: false, // assumed
+        error_range_m: 150.0, error_bearing_deg: 0.5, error_altitude_ft: 0.0, // assumed
+        transponder: None, // assumed
+    ),
+    // Search radar of the Hawk, MPQ-50 (its waves are those of the MPQ-35 before it)
+    (
+        kinds: ["Hawk sr"], shown_as: "MPQ-50", is_airborne: false,
+        mast_m: 6.0, // assumed
+        scan: Turning, turn_s: 3.0, // radartutorial
+        frequency_mhz: 1300.0, polarisation: Horizontal, average_power_w: 1000.0, // radartutorial; assumed; radartutorial
+        cell_m: 225.0, // derived from its pulse of 3 us (radartutorial)
+        intervals: [(pulses: 6, rate_hz: 667.0), (pulses: 6, rate_hz: 800.0)], // radartutorial
+        chain: Canceller(delays: 2), best_improvement_db: 40.0, noise_db: 5.0, // quoted (digital); assumed; assumed
+        gain_db: 30.0, beam_width_deg: 2.2, beam_height_deg: 10.0, beams_in_turn: 1, // derived from 6.7 x 1.4 m (radartutorial)
+        tilt_deg: 3.0, elevation: Fan, // assumed; quoted
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 40.0, // assumed; quoted: 45
+        reference: (echo_m2: 1.0, range_nm: 42.5, chance: 0.5), // quoted with its echo: 79 km; and 104 km on 3 m2
+        instrumented_range_nm: 54.0, ceiling_ft: 45000.0, // radartutorial; assumed
+        measures_altitude: false, measures_speed: false, // radartutorial
+        error_range_m: 120.0, error_bearing_deg: 0.3, error_altitude_ft: 0.0, // assumed
+        transponder: Some((range_nm: 65.0, has_mode_4: true, is_monopulse: false)), // assumed
+    ),
+    // Low-altitude radar of the Hawk, MPQ-55: a continuous wave
+    (
+        kinds: ["Hawk cwar"], shown_as: "MPQ-55", is_airborne: false,
+        mast_m: 5.0, // assumed
+        scan: Turning, turn_s: 3.0, // radartutorial
+        frequency_mhz: 10000.0, polarisation: Horizontal, average_power_w: 400.0, // quoted; assumed; radartutorial
+        cell_m: 300.0, // assumed
+        intervals: [(pulses: 48, rate_hz: 9000.0), (pulses: 56, rate_hz: 10500.0)], // samples of a wave without pulses, assumed; ambiguous
+        chain: Filters, best_improvement_db: 80.0, noise_db: 9.0, // radartutorial; assumed; assumed
+        gain_db: 36.0, beam_width_deg: 1.5, beam_height_deg: 4.0, beams_in_turn: 1, // derived; assumed; derived, for losses that make sense
+        tilt_deg: 1.5, elevation: Fan, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 15.0, // assumed
+        reference: (echo_m2: 3.0, range_nm: 37.0, chance: 0.5), // quoted with its echo
+        instrumented_range_nm: 38.0, ceiling_ft: 15000.0, // radartutorial; assumed
+        measures_altitude: false, measures_speed: true, // radartutorial
+        error_range_m: 300.0, error_bearing_deg: 0.25, error_altitude_ft: 0.0, // assumed
+        transponder: None, // assumed
+    ),
+    // Patriot: one fixed array that searches 90 degrees ahead of its trailer, and turns no more than it
+    (
+        kinds: ["Patriot str"], shown_as: "MPQ-53", is_airborne: false,
+        mast_m: 6.0, // assumed
+        scan: Sector(width_deg: 90.0), turn_s: 4.0, // radartutorial (120 to follow a target); assumed
+        frequency_mhz: 5500.0, polarisation: Vertical, average_power_w: 1000.0, // radartutorial (G, H bands); assumed; a tenth of its peak
+        cell_m: 75.0, // assumed
+        intervals: [(pulses: 4, rate_hz: 1000.0), (pulses: 4, rate_hz: 1200.0)], // assumed; ambiguous
+        chain: Filters, best_improvement_db: 55.0, noise_db: 4.0, // assumed
+        gain_db: 40.0, beam_width_deg: 1.5, beam_height_deg: 1.5, beams_in_turn: 8, // derived from 2.44 m (radartutorial); assumed, low beams first
+        tilt_deg: 0.7, elevation: Stacked, // assumed; radartutorial
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 82.0, // assumed
+        reference: (echo_m2: 1.0, range_nm: 54.0, chance: 0.5), // radartutorial: 100 km for the MPQ-65; its echo assumed
+        instrumented_range_nm: 92.0, ceiling_ft: 80000.0, // radartutorial; assumed
+        measures_altitude: true, measures_speed: true, // radartutorial; assumed
+        error_range_m: 60.0, error_bearing_deg: 0.1, error_altitude_ft: 500.0, // assumed
+        transponder: Some((range_nm: 92.0, has_mode_4: true, is_monopulse: true)), // radartutorial for its presence; assumed
+    ),
+    // Radar of the NASAMS: the antenna turns in 4 s and looks behind itself meanwhile
+    (
+        kinds: ["NASAMS_Radar_MPQ64F1"], shown_as: "MPQ-64", is_airborne: false,
+        mast_m: 8.0, // assumed
+        scan: Turning, turn_s: 2.0, // maker, radartutorial
+        frequency_mhz: 9500.0, polarisation: Horizontal, average_power_w: 465.0, // X band: maker; assumed; ITU M.1796, a similar radar
+        cell_m: 75.0, // ITU M.1796, a similar radar
+        intervals: [(pulses: 8, rate_hz: 11000.0), (pulses: 8, rate_hz: 13500.0)], // ITU M.1796, a similar radar: 7690 to 14700; ambiguous
+        chain: Filters, best_improvement_db: 55.0, noise_db: 5.0, // maker; assumed; assumed
+        gain_db: 40.0, beam_width_deg: 1.7, beam_height_deg: 1.7, beams_in_turn: 6, // derived; ITU M.1796, a similar radar; assumed; assumed
+        tilt_deg: 1.0, elevation: Stacked, // assumed; maker
+        lowest_elevation_deg: -10.0, highest_elevation_deg: 55.0, // maker
+        reference: (echo_m2: 2.0, range_nm: 30.0, chance: 0.5), // derived from its power; maker: 40 km first, then 80 % more
+        instrumented_range_nm: 40.0, ceiling_ft: 50000.0, // maker; assumed
+        measures_altitude: true, measures_speed: true, // maker
+        error_range_m: 60.0, error_bearing_deg: 0.2, error_altitude_ft: 400.0, // assumed
+        transponder: Some((range_nm: 40.0, has_mode_4: true, is_monopulse: true)), // maker for its presence; assumed
+    ),
+    // Low-flight radar of the Roland batteries, on a mast: not the one of the launcher, which reaches 16.5 km in 1 s turns. Its card is that of
+    // the MPDR 30/1, of the same maker and use
+    (
+        kinds: ["Roland Radar"], shown_as: "Roland", is_airborne: false,
+        mast_m: 12.0, // radartutorial: up to 13
+        scan: Turning, turn_s: 2.4, // assumed
+        frequency_mhz: 1300.0, polarisation: Horizontal, average_power_w: 150.0, // L band: radartutorial; assumed; derived, for 13 dB of losses
+        cell_m: 150.0, // assumed
+        intervals: [(pulses: 16, rate_hz: 3000.0), (pulses: 16, rate_hz: 3600.0)], // assumed
+        chain: Filters, best_improvement_db: 50.0, noise_db: 5.0, // radartutorial (coherent); assumed; assumed
+        gain_db: 25.0, beam_width_deg: 5.0, beam_height_deg: 15.0, beams_in_turn: 1, // derived; assumed; assumed
+        tilt_deg: 5.0, elevation: Fan, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 30.0, // assumed
+        reference: (echo_m2: 1.0, range_nm: 16.0, chance: 0.8), // radartutorial: 30 km; the rest assumed
+        instrumented_range_nm: 19.0, ceiling_ft: 20000.0, // the simulator (radartutorial: 16, or 24); assumed
+        measures_altitude: false, measures_speed: true, // radartutorial; assumed
+        error_range_m: 75.0, error_bearing_deg: 0.5, error_altitude_ft: 0.0, // assumed
+        transponder: Some((range_nm: 24.0, has_mode_4: true, is_monopulse: false)), // assumed (quoted for the launcher: Mark XII)
+    ),
+    // Search radar of the HQ-7B: a flat array of 11 rows by 26 columns
+    (
+        kinds: ["HQ-7_STR_SP"], shown_as: "HQ-7", is_airborne: false,
+        mast_m: 4.0, // assumed
+        scan: Turning, turn_s: 1.0, // APA, that of the Crotale it copies
+        frequency_mhz: 3300.0, polarisation: Horizontal, average_power_w: 300.0, // APA: upper S band; assumed; derived, for 13 dB of losses
+        cell_m: 75.0, // assumed
+        intervals: [(pulses: 16, rate_hz: 4000.0), (pulses: 16, rate_hz: 4700.0)], // assumed
+        chain: Filters, best_improvement_db: 60.0, noise_db: 5.0, // APA; APA; assumed
+        gain_db: 26.5, beam_width_deg: 5.0, beam_height_deg: 12.0, beams_in_turn: 1, // derived from its rows and columns (APA)
+        tilt_deg: 5.0, elevation: Stacked, // assumed; APA
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 40.0, // assumed
+        reference: (echo_m2: 1.0, range_nm: 10.0, chance: 0.9), // APA, that of the Crotale, with its echo and chance
+        instrumented_range_nm: 16.0, ceiling_ft: 20000.0, // the simulator (quoted: 25 km); quoted
+        measures_altitude: true, measures_speed: true, // APA
+        error_range_m: 60.0, error_bearing_deg: 0.23, error_altitude_ft: 1500.0, // assumed; APA; assumed
+        transponder: None, // assumed
+    ),
+    // Carriers and assault ships, first of three: heights, SPS-48E. Nine beams at once, sent low first
+    (
+        kinds: ["Stennis", "CVN_71", "CVN_72", "CVN_73", "CVN_75", "LHA_Tarawa", "VINSON", "Forrestal"], shown_as: "SPS-48", is_airborne: false,
+        mast_m: 45.0, // assumed
+        scan: Turning, turn_s: 4.0, // radartutorial
+        frequency_mhz: 3000.0, polarisation: Horizontal, average_power_w: 35000.0, // radartutorial; ITU M.1460; radartutorial
+        cell_m: 240.0, // radartutorial
+        intervals: [(pulses: 3, rate_hz: 353.0), (pulses: 3, rate_hz: 380.0)], // ITU M.1460: three pulses, 2830 us apart; assumed; ambiguous
+        chain: Canceller(delays: 2), best_improvement_db: 40.0, noise_db: 4.0, // ITU M.1460; assumed; assumed
+        gain_db: 38.5, beam_width_deg: 1.5, beam_height_deg: 1.6, beams_in_turn: 1, // ITU M.1460; the power of the nine beams is in the losses
+        tilt_deg: 0.8, elevation: Stacked, // assumed; ITU M.1460
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 65.0, // assumed; quoted (ITU M.1460: 45)
+        reference: (echo_m2: 3.0, range_nm: 160.0, chance: 0.5), // derived from the energy of its low beams
+        instrumented_range_nm: 216.0, ceiling_ft: 100000.0, // radartutorial; quoted
+        measures_altitude: true, measures_speed: false, // ITU M.1460; assumed
+        error_range_m: 120.0, error_bearing_deg: 0.17, error_altitude_ft: 700.0, // assumed; quoted; quoted
+        transponder: None, // the answers go with the SPS-49
+    ),
+    // Second: far, without heights, SPS-49. Also the long-range radar of the Perry and of the Ticonderoga
+    (
+        kinds: ["Stennis", "CVN_71", "CVN_72", "CVN_73", "CVN_75", "LHA_Tarawa", "VINSON", "Forrestal", "PERRY", "TICONDEROG"],
+        shown_as: "SPS-49", is_airborne: false,
+        mast_m: 40.0, // assumed
+        scan: Turning, turn_s: 5.0, // radartutorial, or 10
+        frequency_mhz: 900.0, polarisation: Horizontal, average_power_w: 13000.0, // radartutorial; assumed; radartutorial
+        cell_m: 148.0, // radartutorial
+        intervals: [(pulses: 6, rate_hz: 280.0), (pulses: 6, rate_hz: 255.0)], // radartutorial (280, 800, 1000); assumed
+        chain: Filters, best_improvement_db: 50.0, noise_db: 4.0, // radartutorial; assumed; assumed
+        gain_db: 28.5, beam_width_deg: 3.4, beam_height_deg: 11.0, beams_in_turn: 1, // quoted; radartutorial; quoted
+        tilt_deg: 3.0, elevation: Fan, // assumed; quoted
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 30.0, // assumed; quoted
+        reference: (echo_m2: 3.0, range_nm: 190.0, chance: 0.5), // derived from its power, for 12 dB of losses
+        instrumented_range_nm: 250.0, ceiling_ft: 100000.0, // radartutorial; quoted
+        measures_altitude: false, measures_speed: false, // radartutorial
+        error_range_m: 56.0, error_bearing_deg: 0.5, error_altitude_ft: 0.0, // radartutorial
+        transponder: Some((range_nm: 200.0, has_mode_4: true, is_monopulse: false)), // assumed
+    ),
+    // Third: the circuit around the ship, SPN-43
+    (
+        kinds: ["Stennis", "CVN_71", "CVN_72", "CVN_73", "CVN_75", "LHA_Tarawa", "VINSON", "Forrestal"], shown_as: "SPN-43", is_airborne: false,
+        mast_m: 46.0, // ITU M.1465
+        scan: Turning, turn_s: 4.0, // radartutorial
+        frequency_mhz: 3600.0, polarisation: Horizontal, average_power_w: 1000.0, // radartutorial
+        cell_m: 110.0, // derived from its pulse of 0.95 us (radartutorial)
+        intervals: [(pulses: 8, rate_hz: 1000.0), (pulses: 8, rate_hz: 1125.0)], // radartutorial; ITU M.1465
+        chain: Canceller(delays: 2), best_improvement_db: 30.0, noise_db: 4.8, // ITU M.1465; assumed, for its magnetron; ITU M.1465
+        gain_db: 32.0, beam_width_deg: 1.5, beam_height_deg: 4.4, beams_in_turn: 1, // ITU M.1465; radartutorial; ITU M.1465
+        tilt_deg: 2.0, elevation: Fan, // assumed; radartutorial
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 30.0, // assumed; ITU M.1465
+        reference: (echo_m2: 1.0, range_nm: 43.0, chance: 0.5), // derived from its power, for 12 dB of losses
+        instrumented_range_nm: 50.0, ceiling_ft: 30000.0, // radartutorial
+        measures_altitude: false, measures_speed: false, // radartutorial
+        error_range_m: 100.0, error_bearing_deg: 0.3, error_altitude_ft: 0.0, // assumed
+        transponder: None, // the answers go with the SPS-49
+    ),
+    // Aegis: four fixed arrays
+    (
+        kinds: ["TICONDEROG", "USS_Arleigh_Burke_IIa"], shown_as: "SPY-1", is_airborne: false,
+        mast_m: 20.0, // ITU M.1465
+        scan: AllAround, turn_s: 4.0, // radartutorial; assumed
+        frequency_mhz: 3300.0, polarisation: Vertical, average_power_w: 58000.0, // ITU M.1465; ITU M.1465; radartutorial
+        cell_m: 75.0, // assumed
+        intervals: [(pulses: 4, rate_hz: 900.0), (pulses: 4, rate_hz: 1100.0)], // ITU M.1465: 152 to 6000; ambiguous
+        chain: Filters, best_improvement_db: 50.0, noise_db: 5.0, // assumed; assumed; ITU M.1465
+        gain_db: 42.0, beam_width_deg: 1.7, beam_height_deg: 1.7, beams_in_turn: 2, // ITU M.1465; assumed, the horizon first
+        tilt_deg: 0.8, elevation: Stacked, // assumed; radartutorial
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 85.0, // assumed; ITU M.1465: 90
+        reference: (echo_m2: 1.0, range_nm: 170.0, chance: 0.5), // assumed, as before: a search; quoted: 165 km on 0.0025 m2 once it follows it
+        instrumented_range_nm: 173.0, ceiling_ft: 100000.0, // radartutorial; assumed
+        measures_altitude: true, measures_speed: true, // radartutorial; assumed
+        error_range_m: 60.0, error_bearing_deg: 0.1, error_altitude_ft: 500.0, // assumed
+        transponder: Some((range_nm: 170.0, has_mode_4: true, is_monopulse: true)), // assumed
+    ),
+    // Type 052C: four fixed arrays, Type 346
+    (
+        kinds: ["Type_052C"], shown_as: "Type 346", is_airborne: false,
+        mast_m: 18.0, // assumed
+        scan: AllAround, turn_s: 4.0, // radartutorial; assumed
+        frequency_mhz: 3200.0, polarisation: Vertical, average_power_w: 20000.0, // radartutorial; assumed; assumed
+        cell_m: 75.0, // assumed
+        intervals: [(pulses: 4, rate_hz: 900.0), (pulses: 4, rate_hz: 1100.0)], // assumed; ambiguous
+        chain: Filters, best_improvement_db: 50.0, noise_db: 4.0, // assumed
+        gain_db: 38.0, beam_width_deg: 2.0, beam_height_deg: 2.0, beams_in_turn: 2, // derived from its 1524 modules (radartutorial); assumed
+        tilt_deg: 1.0, elevation: Stacked, // assumed; radartutorial
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 85.0, // assumed
+        reference: (echo_m2: 1.0, range_nm: 120.0, chance: 0.5), // assumed
+        instrumented_range_nm: 150.0, ceiling_ft: 100000.0, // radartutorial; assumed
+        measures_altitude: true, measures_speed: true, // radartutorial; assumed
+        error_range_m: 60.0, error_bearing_deg: 0.15, error_altitude_ft: 700.0, // assumed
+        transponder: Some((range_nm: 150.0, has_mode_4: true, is_monopulse: true)), // assumed
+    ),
+    // Fregat-MA and its Chinese likenesses: two arrays back to back, a beam moved up and down by its frequency
+    (
+        kinds: ["NEUSTRASH", "KUZNECOW", "CV_1143_5", "PIOTR", "Type_052B", "Type_054A"], // quoted, PIOTR assumed
+        shown_as: "Fregat", is_airborne: false,
+        mast_m: 30.0, // assumed
+        scan: Turning, turn_s: 10.0, // radartutorial, or 5 within 150 km
+        frequency_mhz: 2200.0, polarisation: Horizontal, average_power_w: 1200.0, // radartutorial (D, E bands); assumed; derived, for 15 dB of losses
+        cell_m: 150.0, // assumed
+        intervals: [(pulses: 3, rate_hz: 450.0), (pulses: 3, rate_hz: 490.0)], // assumed
+        chain: Canceller(delays: 2), best_improvement_db: 40.0, noise_db: 4.0, // assumed
+        gain_db: 35.0, beam_width_deg: 2.5, beam_height_deg: 3.0, beams_in_turn: 5, // derived; assumed; assumed; assumed
+        tilt_deg: 1.5, elevation: Stacked, // assumed; radartutorial
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 45.0, // assumed
+        reference: (echo_m2: 3.0, range_nm: 90.0, chance: 0.5), // assumed
+        instrumented_range_nm: 162.0, ceiling_ft: 100000.0, // radartutorial; assumed
+        measures_altitude: true, measures_speed: false, // radartutorial; assumed
+        error_range_m: 120.0, error_bearing_deg: 0.25, error_altitude_ft: 1500.0, // radartutorial; radartutorial; assumed
+        transponder: None, // assumed
+    ),
+    // Far search of the Russian cruisers, MR-600
+    (
+        kinds: ["MOSCOW", "PIOTR"], shown_as: "Voskhod", is_airborne: false, // quoted; assumed
+        mast_m: 32.0, // assumed
+        scan: Turning, turn_s: 10.0, // radartutorial: 5 to 20
+        frequency_mhz: 1100.0, polarisation: Horizontal, average_power_w: 1500.0, // radartutorial; assumed; derived, for 17 dB of losses
+        cell_m: 300.0, // assumed
+        intervals: [(pulses: 3, rate_hz: 250.0), (pulses: 3, rate_hz: 232.0)], // assumed
+        chain: Canceller(delays: 2), best_improvement_db: 35.0, noise_db: 5.0, // assumed
+        gain_db: 37.0, beam_width_deg: 2.1, beam_height_deg: 2.4, beams_in_turn: 2, // derived from 8.5 x 7.5 m (radartutorial); assumed
+        tilt_deg: 1.5, elevation: Stacked, // assumed; radartutorial
+        lowest_elevation_deg: 0.0, highest_elevation_deg: 30.0, // radartutorial: poor near the horizon; assumed
+        reference: (echo_m2: 3.0, range_nm: 170.0, chance: 0.5), // assumed
+        instrumented_range_nm: 270.0, ceiling_ft: 100000.0, // quoted: 500 km (radartutorial: 600); assumed
+        measures_altitude: true, measures_speed: false, // radartutorial; assumed
+        error_range_m: 300.0, error_bearing_deg: 0.4, error_altitude_ft: 2500.0, // assumed
+        transponder: None, // assumed
+    ),
+    // Near search of the Slava class, Fregat of the first kind, MR-710
+    (
+        kinds: ["MOSCOW"], shown_as: "Fregat", is_airborne: false, // quoted
+        mast_m: 28.0, // assumed
+        scan: Turning, turn_s: 4.0, // radartutorial
+        frequency_mhz: 2250.0, polarisation: Horizontal, average_power_w: 500.0, // radartutorial; assumed; derived, for 15 dB of losses
+        cell_m: 150.0, // assumed
+        intervals: [(pulses: 4, rate_hz: 950.0), (pulses: 4, rate_hz: 850.0)], // assumed
+        chain: Canceller(delays: 2), best_improvement_db: 35.0, noise_db: 5.0, // assumed
+        gain_db: 35.0, beam_width_deg: 2.5, beam_height_deg: 3.0, beams_in_turn: 3, // derived; assumed; assumed; assumed
+        tilt_deg: 1.5, elevation: Stacked, // assumed; radartutorial
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 45.0, // assumed
+        reference: (echo_m2: 3.0, range_nm: 60.0, chance: 0.5), // assumed
+        instrumented_range_nm: 81.0, ceiling_ft: 90000.0, // radartutorial; assumed
+        measures_altitude: true, measures_speed: false, // radartutorial; assumed
+        error_range_m: 150.0, error_bearing_deg: 0.3, error_altitude_ft: 1500.0, // assumed
+        transponder: None, // assumed
+    ),
+    // Far search of the British ships of the eighties, Type 1022: transmitter and receiver of the Dutch LW-08
+    (
+        kinds: ["hms_invincible"], shown_as: "Type 1022", is_airborne: false, // quoted
+        mast_m: 30.0, // assumed
+        scan: Turning, turn_s: 7.5, // radartutorial
+        frequency_mhz: 1300.0, polarisation: Horizontal, average_power_w: 5000.0, // radartutorial
+        cell_m: 460.0, // radartutorial, LW-08
+        intervals: [(pulses: 10, rate_hz: 500.0), (pulses: 10, rate_hz: 440.0)], // radartutorial, LW-08; assumed; ambiguous
+        chain: Canceller(delays: 2), best_improvement_db: 45.0, noise_db: 4.0, // radartutorial (digital); assumed; assumed
+        gain_db: 31.5, beam_width_deg: 2.3, beam_height_deg: 8.0, beams_in_turn: 1, // derived; radartutorial; assumed
+        tilt_deg: 3.0, elevation: Fan, // assumed; radartutorial
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 30.0, // assumed
+        reference: (echo_m2: 2.0, range_nm: 140.0, chance: 0.5), // radartutorial, LW-08, with its echo: 260 km
+        instrumented_range_nm: 225.0, ceiling_ft: 100000.0, // radartutorial; assumed
+        measures_altitude: false, measures_speed: false, // radartutorial
+        error_range_m: 200.0, error_bearing_deg: 0.3, error_altitude_ft: 0.0, // assumed
+        transponder: Some((range_nm: 200.0, has_mode_4: true, is_monopulse: false)), // assumed
+    ),
+    // Far search of the frigates of the Leander class, Type 965: metric waves, and a very wide beam
+    (
+        kinds: ["leander-gun-achilles", "leander-gun-andromeda", "leander-gun-ariadne", "leander-gun-condell", "leander-gun-lynch"],
+        shown_as: "Type 965", is_airborne: false, // assumed (radartutorial: British and Chilean frigates)
+        mast_m: 25.0, // assumed
+        scan: Turning, turn_s: 6.0, // radartutorial
+        frequency_mhz: 220.0, polarisation: Horizontal, average_power_w: 900.0, // radartutorial; assumed; derived from 450 kW and 10 us
+        cell_m: 750.0, // derived from its pulse
+        intervals: [(pulses: 15, rate_hz: 200.0), (pulses: 15, rate_hz: 185.0)], // radartutorial, Type 965; radartutorial, Type 966
+        chain: Canceller(delays: 1), best_improvement_db: 22.0, noise_db: 6.0, // radartutorial; assumed; assumed
+        gain_db: 21.0, beam_width_deg: 12.0, beam_height_deg: 17.0, beams_in_turn: 1, // derived; radartutorial; derived from 17 feet
+        tilt_deg: 5.0, elevation: Fan, // assumed
+        lowest_elevation_deg: -2.0, highest_elevation_deg: 40.0, // assumed
+        reference: (echo_m2: 3.0, range_nm: 85.0, chance: 0.5), // derived from its power, for 16 dB of losses; the sea will double it in places
+        instrumented_range_nm: 200.0, ceiling_ft: 60000.0, // radartutorial; assumed
+        measures_altitude: false, measures_speed: false, // radartutorial
+        error_range_m: 500.0, error_bearing_deg: 1.5, error_altitude_ft: 0.0, // assumed
+        transponder: Some((range_nm: 150.0, has_mode_4: false, is_monopulse: false)), // radartutorial for its presence, Mark X; assumed
+    ),
+]

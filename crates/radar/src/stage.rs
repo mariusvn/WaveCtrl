@@ -152,7 +152,7 @@ impl Stage {
                 let since_s = self.stopped_s(site, time_s)?;
                 let samples = &self.carrier(site)?.samples;
                 let last = samples.get(samples.partition_point(|sample| sample.time_s <= since_s).checked_sub(1)?)?;
-                (Antenna { position: last.position, altitude_m: last.altitude_m, facing_deg: last.heading_deg }, RadarState::Lost { since_s })
+                (Antenna { position: last.position, altitude_m: last.altitude_m, facing_deg: last.heading_deg.into() }, RadarState::Lost { since_s })
             }
         };
         let model = site.model;

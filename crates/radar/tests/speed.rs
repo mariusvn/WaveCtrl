@@ -15,7 +15,7 @@ fn aircraft(index: u64) -> Object {
     let sample = |step: u32| {
         let time_s = step as f64 * 2.0;
         let angle_deg = (time_s * speed_mps / radius_m).to_degrees() + index as f64 * 31.0;
-        Sample { time_s, position: offset(centre, angle_deg, radius_m), altitude_m: 3000.0 + (index % 30) as f64 * 200.0, heading_deg: (angle_deg + 90.0).rem_euclid(360.0) }
+        Sample::new(time_s, offset(centre, angle_deg, radius_m), 3000.0 + (index % 30) as f64 * 200.0, angle_deg + 90.0)
     };
     let samples = (0..=(DURATION_S / 2.0) as u32).map(sample).collect();
     Object { id: ObjectId(index + 1), kind: "F-16C_50".into(), side: Some(Side::Blue), tags: vec!["Air".into()], squawks: vec![(0.0, (index % 2 == 0).then_some(4000 + index as u16))], samples, ..Object::default() }

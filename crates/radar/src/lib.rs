@@ -7,6 +7,7 @@ mod assignment;
 mod detection;
 mod filter;
 mod front;
+pub mod inspection;
 mod model;
 mod plot;
 mod replay;

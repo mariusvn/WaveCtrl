@@ -94,7 +94,7 @@ mod tests {
     use world::Sample;
 
     fn carrier(places_m: &[(f64, f64)]) -> Object {
-        let sample = |&(time_s, east_m): &(f64, f64)| Sample { time_s, position: [east_m, 0.0], altitude_m: 0.0, heading_deg: 90.0 };
+        let sample = |&(time_s, east_m): &(f64, f64)| Sample::new(time_s, [east_m, 0.0], 0.0, 90.0);
         Object { samples: places_m.iter().map(sample).collect(), ..Object::default() }
     }
 

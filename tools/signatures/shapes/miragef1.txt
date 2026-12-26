@@ -1,0 +1,16 @@
+# Mirage F1. Public: 15.3 m long, 8.4 m of span, 25 m2 of high wing swept by 47 degrees.
+kinds Mirage-F1CE | Mirage-F1BE | Mirage-F1EE | Mirage-F1M-EE | Mirage-F1C
+length_m 15.3
+median_m2 3 assumed, from the class of light fighters
+tube fuselage - 2 0,0,.02,.02 1,0,.27,.27 2.5,0,.45,.5 4,0,.5,.62 5.2,0,.95,.62 8,0,.95,.68 11.5,0,.7,.65 15,0,.48,.48
+tube canopy - 2 2.9,.5,.05,.05 3.8,.62,.34,.35 4.9,.62,.34,.35 6.5,.55,.1,.12
+wing wing m .045 6.3,.75,.5 9.7,4.2,.25 4.2 1.35
+wing tail m .045 11.9,.55,-.1 13.6,2.25,-.1 1.9 .8
+wing fin - .045 9.6,0,.6 13.0,0,3.4 3.5 1.3
+wing ventral m .04 11.8,.35,-.55 12.5,.7,-1.1 1.8 1.1
+tube tank - 2 5,-1.0,.03,.03 6,-1.0,.3,.3 9.2,-1.0,.33,.33 11,-1.0,.05,.05
+tube tip_missile m 2 y4.3 9,.25,.02,.02 9.3,.25,.08,.08 11.8,.25,.08,.08 11.9,.25,.05,.05
+cavity intake m 4.6,.9,.05 -1,0,0 .26 .58 1 4500
+cavity exhaust - 15.2,0,0 1,0,0 .45 .76 1 6000
+cavity cockpit - 3.9,0,.62 -.7,0,.7 .6 .9 .3
+cavity radome - 1.4,0,0 -1,0,0 .28 .6 .5

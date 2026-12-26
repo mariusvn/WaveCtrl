@@ -409,7 +409,7 @@ mod tests {
     }
 
     fn parked(id: u64, side: Side, position: Flat, altitude_m: f64) -> Object {
-        let samples = vec![Sample { time_s: 0.0, position, altitude_m, heading_deg: 0.0 }];
+        let samples = vec![Sample::new(0.0, position, altitude_m, 0.0)];
         Object { id: ObjectId(id), kind: "F-16C_50".into(), side: Some(side), tags: vec!["Air".into(), "FixedWing".into()], samples, ..Object::default() }
     }
 

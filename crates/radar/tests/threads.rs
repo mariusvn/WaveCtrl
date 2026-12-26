@@ -15,7 +15,7 @@ fn aircraft(index: u64, duration_s: f64, samples_per_s: f64) -> Object {
     let sample = |step: u32| {
         let time_s = step as f64 / samples_per_s;
         let angle_deg = (time_s * speed_mps / 9000.0).to_degrees() + pair as f64 * 31.0;
-        Sample { time_s, position: offset(centre, angle_deg, radius_m), altitude_m: 3000.0 + pair as f64 * 100.0, heading_deg: (angle_deg + 90.0).rem_euclid(360.0) }
+        Sample::new(time_s, offset(centre, angle_deg, radius_m), 3000.0 + pair as f64 * 100.0, angle_deg + 90.0)
     };
     Object {
         id: ObjectId(index + 1),
