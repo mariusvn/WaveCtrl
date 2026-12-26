@@ -29,12 +29,13 @@ Write the interfaces they will plug into, and test with fakes.
 | `world` | the truth: aircraft, radars, terrain, time | nothing of ours |
 | `feed` | readers that fill `world`: ACMI file, then Tacview live, then others | `world` |
 | `picture` | what a controller may know: plots, tracks, identity, states, clearances | nothing of ours |
-| `radar` | the only bridge: turns `world` into `picture` (section 4) | `world`, `picture` |
+| `radar` | the only bridge: turns `world` into `picture` (section 4) | `world`, `picture`, `wave` |
+| `wave` | the physics: waves, echoes, ground, receivers, transponders (`docs/RADAR_ENGINE.md`) | nothing of ours |
 | `scope` | projection, layers, labels, renderer | `picture`, never `world` |
 | `srs` | the radio: SRS's network and sound (`docs/SRS.md`) | nothing of ours |
 | `app` | the `wavectrl` program: window, panels, session | all; `world` only to run `radar` and in Debrief |
 
-A test reads `cargo metadata` and fails if `scope` or `picture` depends on `world` or `feed`.
+A test reads the manifests and fails if `scope`, `picture` or the plugins name `world`, `feed`, `radar` or `wave`.
 
 Threads: feed and radar work off the interface's thread and hand over immutable pictures. The interface never waits.
 
@@ -44,18 +45,19 @@ variation per theatre and date. Known trap: LotAtc and SkyEye both had bearings 
 The scope is centred on any point, can rotate, and zooms around the cursor.
 
 ## 4. Detection: our model
-For each radar, each time its antenna sweeps past an aircraft, in this order:
-1. **The radar** exists, is alive and is on.
-2. **Volume**: within range, between its lowest and highest elevation (hence the blind cone above it).
-3. **Line of sight**: terrain and the curve of the Earth, with 4/3 of its radius. The drop at distance d is d² / (2 × 8,494,667 m).
-4. **Echo**: range scales with the fourth root of the radar cross-section, which depends on type and aspect (nose, side, tail).
-   Tables live in a data file, each value marked *assumed* until checked.
-5. **Speed**: radial speed above the filter's limit, so that hovering helicopters and aircraft crossing the beam disappear.
-6. **Transponder**, if the site has a secondary radar: its own range, same line of sight, no echo or speed condition.
+What a radar receives is worked out, not decided by rules: `docs/RADAR_ENGINE.md` says how, `docs/radar/` where the values come from. For each radar, each time its beam
+sweeps past aircraft that are neighbours:
+1. **The radar** exists, is alive and is on; the aircraft is inside its instrumented range, its ceiling and the elevations of its beam.
+2. **The way of the wave**: relief, curve of the Earth with 4/3 of its radius (the drop at distance d is d² / (2 × 8,494,667 m)), reflections, diffraction behind ridges.
+3. **The echo** of that type of aircraft in that attitude, at that wavelength. It fades and flashes as the aircraft turns.
+4. **The signal**: every pulse of the passage, with the ground around and the noise, goes through the filters and the threshold of that radar. What comes out is a detection,
+   with the errors that its strength allows. Two aircraft too close are one. What stays in one place becomes ground: a hovering helicopter disappears.
+5. **The transponder**, if the site has a secondary radar: its own way up and down, its antenna under the belly, and answers that mix.
+6. **False plots** where the ground is strong; they almost never become tracks.
 
-Same seed, same result: chance, if any, comes from a seeded generator.
+Same recording, same result: chance comes from generators keyed by the radar, its turn and the place, never from an identifier of the simulator, nor from the order of the calculation.
 
-A detection makes a **plot**: position with the radar's own error, time, radar, and only what that radar measures.
+A detection makes a **plot**: position with the radar's own error, time, radar, and only what that radar measures. A 2D radar measures along the slant.
 
 | Source | Altitude | Identity | Type | Side |
 |---|---|---|---|---|
@@ -66,13 +68,14 @@ A detection makes a **plot**: position with the radar's own error, time, radar, 
 | Flight plan matched to a code | as the radar | callsign | yes | from the plan |
 | Declared by a controller | unchanged | as declared | as declared | as declared |
 
-**Plots become tracks without help from the truth**: association by predicted position, speed and code, never by the simulator's identifier. Two aircraft
-closer than the radar's resolution are one echo. A track nobody refreshes coasts, dashed, then is lost. The tracker's numbers (`P4041`) say nothing.
+**Plots become tracks without help from the truth**: association by predicted position, speed and code, never by the simulator's identifier. An echo alone is only a track once
+others confirm it; a valid answer is one at once. A code that is doubtful names nobody. A track nobody refreshes coasts, dashed, then is lost. The tracker's numbers (`P4041`) say
+nothing, and the height that it guesses to place an echo is never told.
 
 **On the ground**, only surface radars see an aircraft: one at each airport the side holds (where its aircraft were the first to stand), within 2.5 NM
 and 60 m of the height of the airport. They give a shape, where it points, its speed, and the code if there is one; never a type or a side.
 
-Every hidden aircraft has a **reason** (which radar, which rule, which ridge, how many feet too low): Debrief shows it, and tests check it.
+Every hidden aircraft has a **reason** (which radar, which ridge, how many feet too low, how many decibels its echo lacked): Debrief shows it, and tests check it.
 
 ## 5. Renderer
 One wgpu pass in egui's paint callback: relief shading from the terrain, then map, sectors, history, vectors, leaders, symbols, labels, tools.

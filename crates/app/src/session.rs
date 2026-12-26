@@ -229,7 +229,7 @@ pub fn build(files: Files, chart: &Chart, side: Side) -> Result<Opened, String> 
         }
     }
     let airports = placed.airfields.iter().map(|airfield| Airport { position: airfield.position, elevation_m: airfield.elevation_ft * METRES_PER_FOOT }).collect();
-    let world = World { recording, terrain, stations, airports };
+    let world = World { recording, terrain: terrain.with_sea(&placed.sea), stations, airports };
     Ok(Opened {
         path: files.path,
         key: files.key,

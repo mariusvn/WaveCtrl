@@ -6,7 +6,7 @@ use crate::plot::mix;
 use crate::scan::Beams;
 use crate::engine::machine;
 use crate::sites::{carried_antenna, is_during, station_on, working_periods};
-use crate::stand::{Posting, Stand, postings};
+use crate::stand::{Posting, Stand, postings, prepare};
 use picture::{RadarState, RadarStatus};
 use std::sync::Arc;
 use wave::body::{Body, body_of};
@@ -92,6 +92,9 @@ impl Stage {
         }
         let flyers = objects.iter().enumerate().filter(|(_, object)| is_flyer(object));
         let flyers = flyers.map(|(index, object)| Flyer { id: object.id, object: index, body: body_of(&object.kind, &object.tags), entropy: entropy_of(object) }).collect();
+        // the grounds of all radars together: the first picture needs them
+        let stands: Vec<Arc<Stand>> = sites.iter().flat_map(|site: &Site| site.postings.iter().map(|posting| posting.stand.clone())).collect();
+        prepare(&stands);
         let models = sites.iter().map(|site| site.model).collect();
         Stage { side, sites, models, flyers, world }
     }
