@@ -11,6 +11,7 @@ use picture::chart::AirfieldRadar;
 use picture::conflict::Minima;
 use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM, distance_m};
 use picture::surface::{self, Occupied, Plan, RunwayAxis};
+use radar::inspection::{Aim, Beam};
 use picture::{Board, Chart, Command, Conflict, Contact, Exercise, Flat, FlightPlan, MapFile, Order, Picture, Placement, Procedures, Subject, Work};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -476,7 +477,10 @@ impl Session {
     pub fn is_answered(&self) -> bool {
         let is_working = |radar: usize| self.picture().radars.get(radar).is_some_and(|radar| radar.state == picture::RadarState::Working);
         let is_video_missing = self.wishes.watched.is_some_and(is_working) && self.moment.video.is_empty();
-        let is_beam_missing = self.wishes.inspected.as_ref().is_some_and(|(radar, _)| is_working(*radar)) && self.moment.beam.is_none();
+        let is_beam_missing = self.wishes.inspected.as_ref().is_some_and(|(radar, aim)| {
+            let is_there = |beam: &Arc<Beam>| !matches!(aim, Aim::Bearing(bearing_deg) if bearing_deg.rem_euclid(360.0) != beam.bearing_deg);
+            is_working(*radar) && !self.moment.beam.as_ref().is_some_and(is_there)
+        });
         let is_explanation_missing = self.wishes.explained.is_some() && self.moment.attempts.is_empty();
         self.moment.wishes == self.wishes && !is_video_missing && !is_beam_missing && !is_explanation_missing
     }
@@ -930,7 +934,6 @@ mod tests {
 
     #[test]
     fn what_is_wished_of_the_radars_comes_and_leaves_the_traffic_alone() {
-        use radar::inspection::Aim;
         let mut session = Session::new(open(&practice::path(), &chart()).unwrap(), 300.0, || {});
         assert!(session.is_answered());
         let track = session.picture().tracks.iter().find(|track| track.seen_by.contains(&0)).unwrap().number;

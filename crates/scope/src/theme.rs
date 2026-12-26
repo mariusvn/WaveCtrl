@@ -153,7 +153,7 @@ impl Theme {
             speaking: hex(0xbfe0ff),
             unseen: hex(0xe3c9ff),
             // darker than the ground: every label is lighter
-            video: hex(0x26343c),
+            video: hex(0x141c22),
             label_size: 12.5,
         }
     }
