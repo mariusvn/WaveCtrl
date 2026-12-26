@@ -1,7 +1,11 @@
-//! What a radar is made of: one entry of the table of the crate `radar`, which says where each value comes from.
+//! What a radar is made of: one entry of `data/radars.ron`, which says where each value comes from.
 
 use crate::LIGHT_MPS;
 use serde::Deserialize;
+use std::sync::OnceLock;
+
+/// What detection depends on besides the code.
+pub const TABLE: &str = include_str!("../data/radars.ron");
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,7 +28,7 @@ pub struct Radar {
     pub average_power_w: f64,
     /// One range cell once the pulse is compressed; two echoes closer than about two of them are one.
     pub cell_m: f64,
-    /// Coherent intervals that follow each other while the beam passes, over and over.
+    /// Coherent intervals that follow each other during `dwell_s`, over and over.
     pub intervals: Vec<Interval>,
     pub chain: Chain,
     /// How many decibels of still echoes the receiver can take away at best: stability of the transmitter, movement of the antenna.
@@ -35,6 +39,9 @@ pub struct Radar {
     /// Between the points at half power.
     pub beam_width_deg: f64,
     pub beam_height_deg: f64,
+    /// Beams sent one after the other, at different elevations, while the antenna passes over one bearing: 1 when there is a single beam, or
+    /// when they are sent together.
+    pub beams_in_turn: u32,
     /// Elevation of the middle of the lowest beam.
     pub tilt_deg: f64,
     pub elevation: Elevation,
@@ -116,18 +123,32 @@ pub struct Interrogator {
     pub is_monopulse: bool,
 }
 
+/// The radars that stand for a type of the simulator, or for "Approach": a ship has several.
+pub fn radars_of(kind: &str) -> impl Iterator<Item = &'static Radar> {
+    Radar::all().iter().filter(move |radar| radar.kinds.iter().any(|known| known == kind))
+}
+
 impl Radar {
+    pub fn all() -> &'static [Radar] {
+        static ALL: OnceLock<Vec<Radar>> = OnceLock::new();
+        ALL.get_or_init(|| ron::from_str(TABLE).expect("a test reads data/radars.ron"))
+    }
+
     pub fn wavelength_m(&self) -> f64 {
         LIGHT_MPS / (self.frequency_mhz * 1e6)
     }
 
-    /// Degrees that the beam passes in a second.
+    /// Degrees of bearing that the beam passes in a second.
     pub fn scan_rate_deg(&self) -> f64 {
-        360.0 / self.turn_s
+        let width_deg = if let Scan::Sector { width_deg } = self.scan { width_deg } else { 360.0 };
+        width_deg / self.turn_s
     }
 
-    /// While an aircraft is within the half-power beam.
+    /// How long one beam looks at an aircraft within its half-power width, in one turn.
     pub fn dwell_s(&self) -> f64 {
-        self.beam_width_deg / self.scan_rate_deg()
+        self.beam_width_deg / self.scan_rate_deg() / f64::from(self.beams_in_turn)
     }
 }
+
+#[cfg(test)]
+mod tests;

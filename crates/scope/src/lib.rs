@@ -7,6 +7,7 @@ pub mod canvas;
 pub mod font;
 pub mod label;
 pub mod map;
+pub mod polar;
 pub mod relief;
 pub mod render;
 pub mod surface;
@@ -16,6 +17,7 @@ pub mod traffic;
 pub mod view;
 
 pub use canvas::Canvas;
+pub use polar::{PolarImage, PolarLayer, PolarLook};
 pub use relief::Relief;
 pub use theme::Theme;
 pub use view::View;

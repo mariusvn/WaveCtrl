@@ -1,4 +1,6 @@
 # Published parameters of the radars of `radars.ron` — second pass, read at source
+
+**Corrected since, in `crates/wave/data/radars.ron`, which is right where they differ:** the Roland radar of DCS is a separate one against low flights, not that of the launcher: it keeps 19 NM and turns in 2.4 s.
 **What changed.** radartutorial.eu, ausairpower.net, itu.int, ll.mit.edu and lockheedmartin.com could now be opened; their pages were fetched and read. Other hosts (Wikipedia, GlobalSecurity, FAA, FAS...) still were not: their values keep the mark "extract", read only in a search engine's extract. Public pages only.
 
 Status: **read** = seen on the page itself. **corrected** = old value, new value. **not on page** = the page does not say it. **extract** = search extract only.
