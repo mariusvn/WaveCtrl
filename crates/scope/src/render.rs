@@ -5,6 +5,7 @@
 
 use crate::canvas::{Canvas, Instance};
 use crate::font;
+use crate::polar::{self, PolarData, PolarImage, PolarLayer};
 use crate::relief::{self, Level, Relief, ReliefData};
 use crate::theme::Theme;
 use crate::view::View;
@@ -17,7 +18,7 @@ use std::sync::{Arc, Weak};
 /// One texel of a relief without any slope.
 const FLAT_GROUND: &[u8] = &[128, 128, 0, 0];
 
-const SHADERS: &str = concat!(include_str!("shapes.wgsl"), include_str!("relief.wgsl"));
+const SHADERS: &str = concat!(include_str!("shapes.wgsl"), include_str!("relief.wgsl"), include_str!("polar.wgsl"));
 
 /// To be called once, before the first `paint`. Also makes the picture of the letters.
 pub fn install(render_state: &RenderState) {
@@ -27,9 +28,15 @@ pub fn install(render_state: &RenderState) {
 
 /// Draws the ground, then the canvas, over `view.rect`. Several scopes may be painted in one frame.
 pub fn paint(painter: &Painter, view: &View, relief: Option<&Relief>, theme: &Theme, canvas: Canvas) {
+    paint_with(painter, view, relief, Vec::new(), theme, canvas);
+}
+
+/// Same, with what radars receive between the ground and the canvas.
+pub fn paint_with(painter: &Painter, view: &View, relief: Option<&Relief>, polars: Vec<PolarLayer>, theme: &Theme, canvas: Canvas) {
     let scope = ScopeCallback {
         view: *view,
         relief: relief.cloned(),
+        polars,
         land: theme.land,
         relief_light: theme.relief_light,
         relief_shade: theme.relief_shade,
@@ -65,6 +72,7 @@ struct Globals {
 struct ScopeCallback {
     view: View,
     relief: Option<Relief>,
+    polars: Vec<PolarLayer>,
     land: Color32,
     relief_light: Color32,
     relief_shade: Color32,
@@ -128,6 +136,9 @@ impl CallbackTrait for ScopeCallback {
         if let Some(relief) = &self.relief {
             resources.upload_relief(device, queue, relief);
         }
+        for polar in &self.polars {
+            resources.upload_polar(device, queue, &polar.image);
+        }
         let index = resources.frame_parts_used;
         resources.frame_parts_used += 1;
         self.frame_part.store(index, Ordering::Relaxed);
@@ -135,7 +146,25 @@ impl CallbackTrait for ScopeCallback {
             let part = FramePart::new(device, resources);
             resources.frame_parts.push(part);
         }
-        let part = &mut resources.frame_parts[index];
+        let (part, polars) = (&mut resources.frame_parts[index], &resources.polars);
+        part.polars.clear();
+        for (index, layer) in self.polars.iter().enumerate() {
+            if part.polar_uniforms.len() == index {
+                part.polar_uniforms.push(uniform_buffer(device, "scope polar", size_of::<polar::Uniforms>()));
+            }
+            let uniforms = &part.polar_uniforms[index];
+            queue.write_buffer(uniforms, 0, bytemuck::bytes_of(&layer.uniforms(&self.view, screen.pixels_per_point)));
+            let texture = &polars[&layer.image.data().id].texture;
+            part.polars.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("scope polar"),
+                layout: &resources.polar_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(texture) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&resources.polar_sampler) },
+                ],
+            }));
+        }
         queue.write_buffer(&part.globals, 0, bytemuck::bytes_of(&self.globals(screen)));
         part.reserve(device, self.instances.len());
         if !self.instances.is_empty() {
@@ -165,6 +194,14 @@ impl CallbackTrait for ScopeCallback {
         render_pass.set_bind_group(1, relief.map_or(&resources.no_relief, |relief| &relief.bind_group), &[]);
         render_pass.draw(0..3, 0..1);
 
+        if !part.polars.is_empty() {
+            render_pass.set_pipeline(&resources.polar_pipeline);
+            for polar in &part.polars {
+                render_pass.set_bind_group(1, polar, &[]);
+                render_pass.draw(0..3, 0..1);
+            }
+        }
+
         if !self.instances.is_empty() {
             render_pass.set_pipeline(&resources.shape_pipeline);
             render_pass.set_vertex_buffer(0, part.instances.slice(..));
@@ -178,18 +215,17 @@ struct FramePart {
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     instances: wgpu::Buffer,
+    /// One for each polar picture, kept from one frame to the next.
+    polar_uniforms: Vec<wgpu::Buffer>,
+    /// Those of this frame.
+    polars: Vec<wgpu::BindGroup>,
     /// How many `Instance` fit in `instances`.
     capacity: usize,
 }
 
 impl FramePart {
     fn new(device: &wgpu::Device, resources: &ScopeResources) -> FramePart {
-        let globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("scope globals"),
-            size: size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let globals = uniform_buffer(device, "scope globals", size_of::<Globals>());
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scope globals and letters"),
             layout: &resources.globals_layout,
@@ -200,7 +236,7 @@ impl FramePart {
             ],
         });
         const FIRST_CAPACITY: usize = 4096;
-        FramePart { globals, bind_group, instances: instance_buffer(device, FIRST_CAPACITY), capacity: FIRST_CAPACITY }
+        FramePart { globals, bind_group, instances: instance_buffer(device, FIRST_CAPACITY), polar_uniforms: Vec::new(), polars: Vec::new(), capacity: FIRST_CAPACITY }
     }
 
     fn reserve(&mut self, device: &wgpu::Device, count: usize) {
@@ -209,6 +245,11 @@ impl FramePart {
             self.instances = instance_buffer(device, self.capacity);
         }
     }
+}
+
+fn uniform_buffer(device: &wgpu::Device, label: &str, size: usize) -> wgpu::Buffer {
+    let usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+    device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size as u64, usage, mapped_at_creation: false })
 }
 
 fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -226,18 +267,29 @@ struct UploadedRelief {
     source: Weak<ReliefData>,
 }
 
+struct UploadedPolar {
+    texture: wgpu::TextureView,
+    source: Weak<PolarData>,
+}
+
 /// Kept by egui's renderer from one frame to the next.
 struct ScopeResources {
     ground_pipeline: wgpu::RenderPipeline,
+    polar_pipeline: wgpu::RenderPipeline,
     shape_pipeline: wgpu::RenderPipeline,
     globals_layout: wgpu::BindGroupLayout,
     relief_layout: wgpu::BindGroupLayout,
+    polar_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Bearings go round.
+    polar_sampler: wgpu::Sampler,
     atlas: wgpu::TextureView,
     /// Bound when there is no terrain.
     no_relief: wgpu::BindGroup,
     /// By `ReliefData::id`.
     reliefs: HashMap<u64, UploadedRelief>,
+    /// By `PolarData::id`.
+    polars: HashMap<u64, UploadedPolar>,
     frame_parts: Vec<FramePart>,
     frame_parts_used: usize,
 }
@@ -254,14 +306,18 @@ impl ScopeResources {
         let filtering = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
         let globals_layout = bind_group_layout(device, "scope globals and letters", &[uniform, texture, filtering]);
         let relief_layout = bind_group_layout(device, "scope relief", &[texture, filtering]);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let polar_layout = bind_group_layout(device, "scope polar", &[uniform, texture, filtering]);
+        let smooth = wgpu::SamplerDescriptor {
             label: Some("scope"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
-        });
+        };
+        let sampler = device.create_sampler(&smooth);
+        let polar_sampler = device.create_sampler(&wgpu::SamplerDescriptor { address_mode_v: wgpu::AddressMode::Repeat, ..smooth });
         let ground = Pipeline { label: "scope ground", vertex_entry: "vs_ground", fragment_entry: ["fs_ground_gamma", "fs_ground_linear"], vertex_buffers: &[] };
+        let polar = Pipeline { label: "scope polar", vertex_entry: "vs_ground", fragment_entry: ["fs_polar_gamma", "fs_polar_linear"], vertex_buffers: &[] };
         let shapes = Pipeline {
             label: "scope shapes",
             vertex_entry: "vs_shape",
@@ -279,16 +335,32 @@ impl ScopeResources {
         let no_relief = relief_bind_group(device, &relief_layout, &sampler, &flat_ground.upload(device, queue));
         ScopeResources {
             ground_pipeline: ground.create(device, &module, target_format, &[Some(&globals_layout), Some(&relief_layout)]),
+            polar_pipeline: polar.create(device, &module, target_format, &[Some(&globals_layout), Some(&polar_layout)]),
             shape_pipeline: shapes.create(device, &module, target_format, &[Some(&globals_layout)]),
             atlas: atlas.upload(device, queue),
             globals_layout,
             relief_layout,
+            polar_layout,
             sampler,
+            polar_sampler,
             no_relief,
             reliefs: HashMap::new(),
+            polars: HashMap::new(),
             frame_parts: Vec::new(),
             frame_parts_used: 0,
         }
+    }
+
+    fn upload_polar(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, image: &PolarImage) {
+        let data = image.data();
+        if self.polars.contains_key(&data.id) {
+            return;
+        }
+        self.polars.retain(|_, uploaded| uploaded.source.strong_count() > 0);
+        let levels: Vec<(u32, u32, &[u8])> = data.levels.iter().map(|(width, height, texels)| (*width, *height, texels.as_slice())).collect();
+        let bytes_per_texel = polar::BYTES_PER_TEXEL as u32;
+        let texture = Image { label: "scope polar", format: wgpu::TextureFormat::Rg8Unorm, bytes_per_texel, levels: &levels }.upload(device, queue);
+        self.polars.insert(data.id, UploadedPolar { texture, source: Arc::downgrade(data) });
     }
 
     fn upload_relief(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, relief: &Relief) {
@@ -409,7 +481,10 @@ mod tests {
         let globals = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("Globals")).unwrap().1;
         let naga::TypeInner::Struct { members, span } = &globals.inner else { panic!("Globals is a structure") };
         assert_eq!((*span as usize, members.len()), (size_of::<Globals>(), 17));
-        for entry in ["vs_ground", "vs_shape", "fs_ground_gamma", "fs_ground_linear", "fs_shape_gamma", "fs_shape_linear"] {
+        let polar = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("Polar")).unwrap().1;
+        let naga::TypeInner::Struct { span, .. } = &polar.inner else { panic!("Polar is a structure") };
+        assert_eq!(*span as usize, size_of::<polar::Uniforms>());
+        for entry in ["fs_polar_gamma", "fs_polar_linear", "vs_ground", "vs_shape", "fs_ground_gamma", "fs_ground_linear", "fs_shape_gamma", "fs_shape_linear"] {
             assert!(module.entry_points.iter().any(|point| point.name == entry), "{entry}");
         }
         assert_eq!(size_of::<Instance>(), 48);
@@ -422,6 +497,7 @@ mod tests {
         let callback = ScopeCallback {
             view,
             relief: Some(relief.clone()),
+            polars: Vec::new(),
             land: Color32::BLACK,
             relief_light: Color32::WHITE,
             relief_shade: Color32::BLACK,
