@@ -4,9 +4,8 @@ use crate::detection::{Antenna, Look};
 use crate::model::{RadarModel, Reason, radar_model, radar_models};
 use crate::plot::mix;
 use crate::scan::Beams;
-use crate::engine::machine;
 use crate::sites::{carried_antenna, is_during, station_on, working_periods};
-use crate::stand::{Moorings, Posting, Stand, postings_after, prepare};
+use crate::stand::{Moorings, Posting, Stand, postings_after, prepare, prepare_aside};
 use picture::{RadarState, RadarStatus};
 use std::sync::Arc;
 use wave::body::{Body, body_of};
@@ -68,14 +67,13 @@ impl Site {
 }
 
 fn postings_of(world: &World, station: &Station, model: &RadarModel, moorings: Option<&Moorings>) -> Vec<Posting> {
-    let pulse_level_db = machine(model.radar).pulse_level_db;
-    let postings = postings_after(moorings, world, station.mount, model.radar, Wind::default(), pulse_level_db);
+    let postings = postings_after(moorings, world, station.mount, model.radar, Wind::default(), None);
     if !postings.is_empty() {
         return postings;
     }
     // a carrier that was announced and never placed: it does not work either
     let nowhere = Antenna { position: [0.0, 0.0], altitude_m: 0.0, facing_deg: 0.0 };
-    let stand = Stand::shared(model.radar, nowhere, true, &world.terrain, Wind::default(), pulse_level_db);
+    let stand = Stand::shared_at_level(model.radar, nowhere, true, &world.terrain, Wind::default(), None);
     vec![Posting { from_s: f64::NEG_INFINITY, to_s: f64::INFINITY, stand }]
 }
 
@@ -157,6 +155,9 @@ impl Stage {
                 site.postings = postings_of(world, &site.station, site.model, site.moorings.as_ref());
             }
         }
+        // the first look at a new radar would wait for its machine and its ground, and the picture with it
+        let known_s = world.recording.duration_s;
+        prepare_aside(self.sites.iter().flat_map(|site| site.stands_until(known_s)).cloned());
         changed_s
     }
 
@@ -345,5 +346,17 @@ mod tests {
         // `alone` ends at 200 s: under way until then, or at anchor since 160 s
         assert_eq!(fixed(&alone("MOSCOW", &["Sea"], sails(0, 200))), [false]);
         assert_eq!(fixed(&alone("MOSCOW", &["Sea"], sails(0, 100))), [true]);
+    }
+
+    #[test]
+    fn the_ground_of_a_radar_that_comes_is_made_before_anybody_looks() {
+        let mut stage = alone("Su-27", &["Air"], vec![Sample::new(0.0, [0.0, 9000.0], 5000.0, 0.0)]);
+        let came = Object { id: ObjectId(2), kind: "Dog Ear radar".into(), side: Some(Side::Blue), samples: vec![Sample::new(201.0, [777.0, 0.0], 0.0, 0.0)], ..Object::default() };
+        stage.grow(Recording { duration_s: 202.0, objects: vec![came], ..Recording::default() });
+        let start = std::time::Instant::now();
+        while !stage.sites[0].postings[0].stand.is_ready() {
+            assert!(start.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
