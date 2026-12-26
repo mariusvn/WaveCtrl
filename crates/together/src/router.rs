@@ -1,12 +1,13 @@
 //! The port of the router, opened by the program itself (UPnP) for as long as the session lasts.
 
-use igd_next::{PortMappingProtocol, SearchOptions, search_gateway};
+use igd_next::{AddPortError, PortMappingProtocol, SearchOptions, search_gateway};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-/// The router closes the port by itself after this: a program that stops badly leaves nothing open.
+/// The router closes the port by itself after this: a program that stops badly leaves nothing open. Some routers only open for ever, until
+/// they are told: then only a program that stops badly leaves its port, and it takes it back the next time.
 const LENT_FOR: Duration = Duration::from_secs(3600);
 const NAME: &str = "WaveCtrl";
 
@@ -91,8 +92,13 @@ fn keep_open(port: u16, left: &Receiver<()>, tell: impl Fn(Router)) {
         return tell(Router::BehindAnother(public));
     }
     let here = SocketAddr::from((local, port));
-    let seconds = LENT_FOR.as_secs() as u32;
-    let outside = match gateway.add_port(PortMappingProtocol::TCP, port, here, seconds, NAME) {
+    let mut seconds = LENT_FOR.as_secs() as u32;
+    let mut asked = gateway.add_port(PortMappingProtocol::TCP, port, here, seconds, NAME);
+    if matches!(asked, Err(AddPortError::OnlyPermanentLeasesSupported)) {
+        seconds = 0;
+        asked = gateway.add_port(PortMappingProtocol::TCP, port, here, seconds, NAME);
+    }
+    let outside = match asked {
         Ok(()) => port,
         // somebody else has it: any other one will do
         Err(_) => match gateway.add_any_port(PortMappingProtocol::TCP, here, seconds, NAME) {

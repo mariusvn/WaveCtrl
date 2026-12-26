@@ -49,11 +49,11 @@ cargo run --release -p wavectrl -- --join WC-… --name iris --position KE
 
 Chez iris : clique VIPER21, puis **Transfer to Blackjack**. Chez marius : **Accept**, puis **Check In…**. Avec DCS : relie-toi à la mission, puis **Session > Travailler à plusieurs…**. Le mode d'emploi est dans `docs/GUIDE.fr.md`, « Contrôler à plusieurs ».
 
-**Ce que je n'ai pas pu essayer, et qu'il faut essayer avec tes amis avant une vraie soirée :** une vraie box (UPnP), un vrai micro, Windows, plusieurs vraies connexions. Tout le reste a tourné ici.
+**Ce que je n'ai pas pu essayer, et qu'il faut essayer avec tes amis avant une vraie soirée :** une vraie box, un vrai micro, un vrai serveur SRS, Windows, plusieurs vraies connexions. Ici, box, micro et SRS étaient simulés, et cela marchait.
 
 **À trancher :**
 1. Nellis Tower, Ground, Clearance et Approach n'ont pas de fréquence dans le manuel public. Celle de la tour vient de DCS s'il est installé ; les autres se tapent une fois, ou se mettent dans le fichier de ton groupe (`docs/FORMATS.md`, `positions`). Tu me les donnes ?
-2. En tenant plusieurs positions, on parle sur toutes les fréquences à la fois, comme à la FAA. Préférerais-tu ne parler que sur la principale ?
+2. En tenant plusieurs positions, on parle sur toutes les fréquences à la fois, comme à la FAA ; le bouton **TX** de chaque fréquence la coupe. Préférerais-tu n'avoir que la principale au départ ?
 3. Un voisin peut donner un ordre à ton vol par « Le faire quand même » (tout le monde le voit). Trop permissif ?
 
 ## Questions for the owner
@@ -114,6 +114,10 @@ Done: `crates/together` (room, rules, host, guests, code, router), `crates/app/s
 - Live, with `fake_tacview`: the server begins another mission, on the same map and on another one; blue and red guests follow.
 - Three minutes of eleven robots that give orders, write and speak without a pause: the host stays at 28 threads and 172 MB, 0.8 MB more at the end than at the start.
   The four hours of the plan were not run.
+- Against an invented router (UPnP): port opened, refused, address shared by several homes, router that only opens for ever.
+- With virtual sound devices, two windows and a key that is really held: the voice of one comes out of the other, 205 ms later, and nothing of its beginning is lost.
+- Against an invented SRS server: Blackjack and Creech Tower held together tune their four frequencies by themselves, and one word goes out on all four.
+- It compiles for Windows (`x86_64-pc-windows-gnu`). It was not run there: Wine does not start in this container.
 - By eye, in French and in English, at 1600 × 960 and 1280 × 720, with invented controllers (`cargo run -p together --example robot`).
 - A review by an agent who had not written it found eleven faults, all corrected. The worst: the second side stayed frozen after a mission restart.
 

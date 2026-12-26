@@ -101,7 +101,7 @@ Several controllers, each at home, on the same sky: the same aircraft, the same 
 wavectrl --serve --connect 127.0.0.1 --name "My group"
 ```
 
-Add `--router` to have it open the port of the router, and `--port` or `--tacview-password` if you need them.
+It writes its codes, and keeps them in `server/codes.txt` among [your files](#files-on-your-computer). Add `--router` to have it open the port of the router, and `--port` or `--tacview-password` if you need them.
 
 ## What the scope shows, and what it does not
 

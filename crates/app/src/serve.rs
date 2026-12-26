@@ -76,7 +76,7 @@ pub fn run(args: Args) -> ExitCode {
     let is_recording = args.recording.is_some();
     let folder = eframe::storage_dir(osm::program().name).unwrap_or_else(std::env::temp_dir).join("server");
     let name = args.name.unwrap_or_else(|| session.title.clone());
-    let wishes = Wishes { name: name.clone(), port, keys: Some(keys(&folder)), folder: Some(folder).filter(|_| !is_recording), asks_router };
+    let wishes = Wishes { name: name.clone(), port, keys: Some(keys(&folder)), folder: Some(folder.clone()).filter(|_| !is_recording), asks_router };
     let hosting = match Hosting::open(session, wishes, chart, procedures, Some(source).filter(|_| !is_recording), || {}) {
         Ok(hosting) => hosting,
         Err((_, error)) => {
@@ -96,7 +96,13 @@ pub fn run(args: Args) -> ExitCode {
                 Some(problem) => println!("The router did not open the port: {problem:?}"),
                 None => println!("Network of {} alone, or a port that you open yourself (--router asks the router)", hosting.local),
             }
-            println!("Blue  {}\nRed   {}", hosting.code(0), hosting.code(1));
+            let codes = format!("Blue  {}\nRed   {}", hosting.code(0), hosting.code(1));
+            println!("{codes}");
+            // started by a shortcut or with the computer, nobody reads what it prints
+            let file = folder.join("codes.txt");
+            if std::fs::write(&file, codes + "\n").is_ok() {
+                println!("They are kept in {}", file.display());
+            }
             told = Some(router);
         }
         let guests = hosting.host.guest_count();

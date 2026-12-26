@@ -3,7 +3,7 @@
 //!     cargo run -p together --example robot -- WC-… iris KE "offer VIPER21 BJ; say BJ VIPER21 wants Coyote A; wait 60"
 //!
 //! Orders, separated by `;`: `assume F`, `offer F TO`, `level F 220`, `ask F TO 220`, `point F TO`, `refuse F why`, `release F`, `say TO|all words`,
-//! `want-area NAME`, `hot NAME`, `lend NAME TO`, `here`, `speak TO|all seconds`, `wait seconds`. A flight is its callsign, or the number of a track.
+//! `want-area NAME`, `hot NAME`, `lend NAME TO`, `here`, `speak TO|all seconds`, `wait seconds`, and `again`, alone at the end, to begin anew for ever. A flight is its callsign, or the number of a track.
 
 use picture::{Area, AreaState, Order, Subject};
 use std::time::Duration;
@@ -30,7 +30,10 @@ fn main() {
         guest.ask(Ask::Work { positions: position.split(',').map(str::to_string).collect(), then: Then::KeepThem });
     }
     let area = |name: &str| guest.room().1.areas.iter().find(|area| area.name == name.replace('_', " ")).cloned().expect("an area of this name");
-    for line in script.split(';').map(str::trim).filter(|line| !line.is_empty()) {
+    let lines: Vec<&str> = script.split(';').map(str::trim).filter(|line| !line.is_empty()).collect();
+    let turns = if lines.last() == Some(&"again") { usize::MAX } else { 1 };
+    for line in std::iter::repeat_n(&lines, turns).flatten().copied().filter(|line| *line != "again") {
+        assert!(!matches!(guest.link(), Link::Ended(_)), "{:?}", guest.link());
         std::thread::sleep(Duration::from_millis(300));
         let words: Vec<&str> = line.split_whitespace().collect();
         let word = |index: usize| words.get(index).copied().unwrap_or_default();

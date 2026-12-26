@@ -103,7 +103,7 @@ Plusieurs contrôleurs, chacun chez soi, sur le même ciel : mêmes avions, mêm
 wavectrl --serve --connect 127.0.0.1 --name "Mon groupe"
 ```
 
-Ajoutez `--router` pour qu'il ouvre le port de la box, `--port` et `--tacview-password` au besoin.
+Il écrit ses codes, et les garde dans `server/codes.txt` parmi [vos fichiers](#vos-fichiers). Ajoutez `--router` pour qu'il ouvre le port de la box, `--port` et `--tacview-password` au besoin.
 
 ## Ce que l'écran montre, et ce qu'il ne montre pas
 
