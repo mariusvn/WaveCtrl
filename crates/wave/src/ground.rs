@@ -391,6 +391,9 @@ pub struct Ground {
     /// False plots a turn for each square metre, by tiles of two beams and `TILE_M`.
     densities: Vec<f32>,
     expected: f64,
+    /// What the beam gathers of the patches around, and of a ground that is everywhere the same.
+    weights: [(isize, f64); 9],
+    whole_beam: f64,
 }
 
 const BEAMS_A_TILE: usize = 2;
@@ -457,7 +460,8 @@ impl Ground {
         }
         let [land, sea, spread] = whole;
         let improvement = improvement(&plan.reflectivity.radar);
-        Ground { land, sea, spread, chances, improvement, noticed, densities: densities.into_iter().map(|density| density as f32).collect(), expected, plan }
+        let whole_beam = weights.iter().map(|(_, weight)| weight).sum();
+        Ground { weights, whole_beam, land, sea, spread, chances, improvement, noticed, densities: densities.into_iter().map(|density| density as f32).collect(), expected, plan }
     }
 
     /// Patches around the circle, the first one just after north: a third of a beam each.
@@ -489,13 +493,24 @@ impl Ground {
             return Level::default();
         }
         let middle = (bearing_deg.rem_euclid(360.0) / self.plan.azimuth_deg()) as usize % self.plan.azimuths;
-        self.plan.beam_weights().iter().fold(Level::default(), |sum, (offset, weight)| {
+        self.weights.iter().fold(Level::default(), |sum, (offset, weight)| {
             let patch = self.patch(self.plan.beside(middle, *offset), cell);
             Level { land: sum.land + weight * patch.land, sea: sum.sea + weight * patch.sea }
         })
     }
 
-    /// The same, by the place on the map.
+    /// What the receiver asks along a bearing, from a cell on: the strength that there would be if all that the beam sees was like the patch
+    /// there. Before the first cell and after the last, zero.
+    pub fn fill(&self, bearing_deg: f64, first_cell: i64, land: &mut [f32], sea: &mut [f32]) {
+        let azimuth = (bearing_deg.rem_euclid(360.0) / self.plan.azimuth_deg()) as usize % self.plan.azimuths;
+        for (index, (land, sea)) in land.iter_mut().zip(sea).enumerate() {
+            let cell = first_cell + index as i64;
+            let level = if (0..self.plan.cells as i64).contains(&cell) { self.patch(azimuth, cell as usize) } else { Level::default() };
+            (*land, *sea) = ((level.land * self.whole_beam) as f32, (level.sea * self.whole_beam) as f32);
+        }
+    }
+
+    /// The same as `level`, by the place on the map.
     pub fn level_at(&self, place: Flat) -> Level {
         let position = self.plan.site.position;
         let [east_m, north_m] = [place[0] - position[0], place[1] - position[1]];

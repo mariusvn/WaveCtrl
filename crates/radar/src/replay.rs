@@ -4,7 +4,8 @@
 //! The recording may still be growing, when a mission is followed: `Replay::grow` takes in what came. The picture of a moment is then
 //! that of the whole recording, as long as nothing about that moment comes after it was settled.
 
-use crate::detection::{Antenna, Detector, OurModel};
+use crate::detection::{Antenna, Detector};
+use crate::engine::OurModel;
 use crate::front::{BLOCK_TICKS, FrontEnd};
 use crate::model::Reason;
 use crate::plot::Plot;
@@ -37,8 +38,9 @@ const WAIT: Duration = Duration::from_micros(50);
 /// On its wheels, an aircraft is not hidden: it is parked. The ground that we know may be some metres under that of the simulator.
 const PARKED_HEIGHT_M: f64 = 20.0;
 const PARKED_SPEED_KT: f64 = 5.0;
-/// The slowest radar turns in 12 s.
-const SEEN_LATELY_S: f64 = 15.0;
+/// Turns of a radar after which it does not see an aircraft any more, and the time for a plot to reach the tracker.
+const SEEN_LATELY_TURNS: f64 = 2.2;
+const SEEN_LATELY_MARGIN_S: f64 = 1.0;
 /// How far a track may be from its aircraft, in a turn.
 const SAME_PLACE_M: f64 = 1.5 * METRES_PER_NM;
 
@@ -256,10 +258,13 @@ impl Replay {
     /// aircraft now: a pilot parked beside the runway is not the one who lands.
     pub fn track_of(&self, id: ObjectId, picture: &Picture) -> Option<u32> {
         let index = self.stage.flyers.iter().position(|flyer| flyer.id == id)?;
-        let last_seen_s = self.now.last_seen_s(index)?;
+        let is_seen_by = |(radar, site): (usize, &Site)| {
+            let last_seen_s = f64::from(self.now.last_seen_s[radar][index]);
+            picture.time_s - last_seen_s <= SEEN_LATELY_TURNS * site.model.turn_s + SEEN_LATELY_MARGIN_S
+        };
         let aircraft = &self.stage.world.recording.objects[self.stage.flyers[index].object];
         let place = aircraft.state_at(picture.time_s)?.position;
-        if picture.time_s - last_seen_s > SEEN_LATELY_S {
+        if !self.stage.sites.iter().enumerate().any(is_seen_by) {
             return None;
         }
         let code = aircraft.squawk_at(picture.time_s);
@@ -371,8 +376,9 @@ impl Progress {
     fn play(&mut self, front: &FrontEnd, stage: &Stage, plots: &mut Vec<Plot>) {
         let end_s = (self.tick + 1) as f64 * TICK_S;
         front.read(self.tick, plots, |radar, sighting| self.last_seen_s[radar][sighting.flyer] = sighting.time_s as f32);
-        self.tracker.receive(plots, &stage.models);
-        self.tracker.drop_lost(end_s);
+        // `front` gives at each tick what was seen before it began
+        self.tracker.receive_until(self.tick as f64 * TICK_S, plots, &stage.models);
+        self.tracker.drop_lost(end_s, &stage.models);
         if (self.tick + 1).is_multiple_of(TWINS_TICKS) {
             self.tracker.join_twins(end_s, &stage.models);
         }

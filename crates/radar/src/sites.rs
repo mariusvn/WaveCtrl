@@ -29,7 +29,7 @@ pub fn stations(recording: &Recording, airfield_radars: &[AirfieldRadar], side: 
 pub(crate) fn station_on(carrier: &Object, model: &RadarModel, side: Side) -> Station {
     Station {
         // the callsign of one's own radar aircraft is known; a radar without a name is called by its kind
-        name: if carrier.pilot.is_empty() { model.shown_as.clone() } else { carrier.pilot.clone() },
+        name: if carrier.pilot.is_empty() { model.shown_as().to_string() } else { carrier.pilot.clone() },
         kind: carrier.kind.clone(),
         mount: Mount::Object { id: carrier.id, mast_m: model.mast_m },
         side,

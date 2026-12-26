@@ -93,11 +93,15 @@ impl Stand {
     /// The map of what it sees around, made on first need by all the threads there are. None for a radar that moves, and over a ground that
     /// nobody described.
     pub fn ground(&self) -> Option<&Ground> {
+        // to count the threads is a call to the system, and this is asked for every cell of a signal
+        if let Some(ground) = self.ground.get() {
+            return Some(ground);
+        }
         self.ground_with(std::thread::available_parallelism().map_or(1, NonZero::get).min(SECTORS))
     }
 
     fn ground_with(&self, threads: usize) -> Option<&Ground> {
-        let Antenna { position, altitude_m } = self.antenna.filter(|_| !self.terrain.is_flat())?;
+        let Antenna { position, altitude_m, .. } = self.antenna.filter(|_| !self.terrain.is_flat())?;
         Some(self.ground.get_or_init(|| {
             let site = Site { position, antenna_altitude_m: altitude_m, pulse_level_db: self.pulse_level_db };
             let plan = Plan::new(self.radar, site, self.wind, self.key);
@@ -116,6 +120,17 @@ impl Stand {
         }
         let site = Site { position: antenna.position, antenna_altitude_m: antenna.altitude_m, pulse_level_db: self.pulse_level_db };
         self.reflectivity.mean_level(site, &Land(&self.terrain), place)
+    }
+
+    /// Whether the ground is known cell by cell.
+    pub fn has_map(&self) -> bool {
+        self.ground().is_some()
+    }
+
+    /// Fills what the ground gives at a bearing, in cells of the receiver from the one given on, as `wave::receiver::Ground` wants it. False
+    /// when there is no map.
+    pub fn fill(&self, bearing_deg: f64, first_cell: i64, land: &mut [f32], sea: &mut [f32]) -> bool {
+        self.ground().map(|ground| ground.fill(bearing_deg, first_cell, land, sea)).is_some()
     }
 
     /// Adds the false plots of one of the `SECTORS` of one turn; none for a radar that moves.
@@ -179,7 +194,7 @@ pub fn postings(world: &World, mount: Mount, radar: &'static wave::Radar, wind: 
     let stand = |place: Antenna, moves: bool| Stand::shared(radar, place, moves, terrain, wind, pulse_level_db);
     match mount {
         Mount::Fixed { position, mast_m } => {
-            let antenna = Antenna { position, altitude_m: terrain.height_m(position) + mast_m };
+            let antenna = Antenna { position, altitude_m: terrain.height_m(position) + mast_m, facing_deg: 0.0 };
             vec![Posting { from_s: f64::NEG_INFINITY, to_s: f64::INFINITY, stand: stand(antenna, false) }]
         }
         Mount::Object { id, .. } => {
@@ -189,7 +204,7 @@ pub fn postings(world: &World, mount: Mount, radar: &'static wave::Radar, wind: 
                 let sample = &carrier.samples[index];
                 // on the ground, our terrain and the simulator's may differ by some metres: the antenna never sinks into either
                 let foot_m = if radar.is_airborne { sample.altitude_m } else { sample.altitude_m.max(terrain.height_m(sample.position)) };
-                Antenna { position: sample.position, altitude_m: foot_m + radar.mast_m }
+                Antenna { position: sample.position, altitude_m: foot_m + radar.mast_m, facing_deg: 0.0 }
             };
             let stops = if radar.is_airborne { Vec::new() } else { stops(carrier) };
             let mut postings = Vec::with_capacity(2 * stops.len() + 1);

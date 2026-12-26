@@ -25,7 +25,7 @@ fn approach() -> &'static Radar {
 }
 
 fn on_ground(radar: &'static Radar, position: Flat, terrain: &Terrain) -> Arc<Stand> {
-    let place = Antenna { position, altitude_m: terrain.height_m(position) + radar.mast_m };
+    let place = Antenna { position, altitude_m: terrain.height_m(position) + radar.mast_m, facing_deg: 0.0 };
     Stand::shared(radar, place, false, terrain, Wind::default(), PULSE_LEVEL_DB)
 }
 
@@ -84,7 +84,7 @@ fn everybody_who_asks_for_a_stand_gets_the_same_and_its_ground_is_made_once() {
 
 /// A carrier that is at these places at these seconds.
 fn carrier(tags: &[&str], places: &[(f64, f64)]) -> World {
-    let samples = places.iter().map(|&(time_s, east_m)| Sample { time_s, position: [east_m, 0.0], altitude_m: 0.0, heading_deg: 90.0 }).collect();
+    let samples = places.iter().map(|&(time_s, east_m)| Sample::new(time_s, [east_m, 0.0], 0.0, 90.0)).collect();
     let object = Object { id: ObjectId(1), tags: tags.iter().map(|tag| tag.to_string()).collect(), samples, ..Object::default() };
     World { recording: Recording { objects: vec![object], ..Recording::default() }, terrain: terrain(), stations: Vec::new(), airports: Vec::new() }
 }
@@ -128,7 +128,7 @@ fn what_flies_or_sails_has_no_ground_of_its_own() {
     stand.false_plots(1, 0, &mut plots);
     assert!(stand.ground().is_none() && plots.is_empty() && stand.false_plots_per_m2([1000.0, 0.0]) == 0.0);
     // but it hears the plain and the sea below it
-    let antenna = Antenna { position: SENAKI, altitude_m: 9000.0 };
+    let antenna = Antenna { position: SENAKI, altitude_m: 9000.0, facing_deg: 0.0 };
     let (plain, sea) = (stand.level(antenna, [10_000.0, 0.0]), stand.level(antenna, [-100_000.0, 0.0]));
     assert!(plain.land > 0.0 && plain.sea == 0.0 && sea.land == 0.0 && sea.sea > 0.0, "{plain:?} {sea:?}");
 }

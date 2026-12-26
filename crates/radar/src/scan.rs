@@ -1,21 +1,9 @@
 //! How a radar looks round: where its beam is at each moment, and what it passes over.
 
-use serde::Deserialize;
+pub use wave::radar::Scan;
 
 /// Beams advance by this much at a time. `picture::HISTORY_STEP_S` is a whole number of ticks.
 pub(crate) const TICK_S: f64 = 0.4;
-
-/// What a radar does during one of its turns.
-#[derive(Clone, Copy, PartialEq, Debug, Default, Deserialize)]
-pub enum Scan {
-    /// One beam goes round.
-    #[default]
-    Turning,
-    /// Four fixed arrays share the circle. Each looks at its quarter once a turn, from one side to the other.
-    AllAround,
-    /// One fixed array looks at a sector of this width around the heading of what carries it, once a turn.
-    Sector { width_deg: f64 },
-}
 
 /// Fixed arrays are beams that follow one another: when one leaves a sector, the next comes in on the other side. An aircraft is then
 /// met once a turn, whatever the radar.
@@ -51,6 +39,16 @@ impl Beams {
     /// Of one of the beams, from the heading of the carrier if it looks at a sector and from north otherwise.
     pub fn beam_deg(&self, time_s: f64) -> f64 {
         self.phase_deg + self.spacing_deg * (time_s / self.turn_s).fract()
+    }
+
+    /// Turns since second 0.
+    pub fn turn(&self, time_s: f64) -> u64 {
+        (time_s / self.turn_s) as u64
+    }
+
+    /// How many beams go round at once.
+    pub fn count(&self) -> u32 {
+        if self.half_sector_deg.is_some() { 1 } else { (360.0 / self.spacing_deg) as u32 }
     }
 
     /// Degrees from the nearest beam to a bearing: positive while the beam has not reached it.

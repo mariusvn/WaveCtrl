@@ -1,27 +1,24 @@
-//! What a radar can do and how large an aircraft looks to it: the tables of `data/`, and the reasons for not seeing.
+//! What the replay and the tracker need to know of each kind of radar, taken from the table of `wave`; and the reasons for not seeing.
 
 use crate::scan::Scan;
-use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM};
-use serde::Deserialize;
+use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM, MPS_PER_KNOT};
 use std::sync::OnceLock;
-use world::Object;
+use wave::radar::Chain;
 
-const RADARS: &str = include_str!("../data/radars.ron");
-const ECHOES: &str = include_str!("../data/echoes.ron");
-/// What detection depends on besides the code.
-pub const TABLES: [&str; 2] = [RADARS, ECHOES];
+/// What detection depends on besides the code and the signatures of the aircraft, which `DETECTION_VERSION` stands for.
+pub const TABLES: [&str; 1] = [wave::radar::TABLE];
 
-/// One radar of `data/radars.ron`, which says what each value means.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// Two echoes are one while they are closer than so many cells and so many beams: measured on the receiver (docs/radar/signal.md).
+const PARTED_CELLS: f64 = 2.0;
+const PARTED_BEAMS: f64 = 1.75;
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct RadarModel {
-    pub kinds: Vec<String>,
-    pub shown_as: String,
-    #[serde(default)]
+    pub radar: &'static wave::Radar,
     pub scan: Scan,
     pub turn_s: f64,
+    /// It reports no echo farther.
     pub echo_range_nm: f64,
-    pub reference_echo_m2: f64,
     pub ceiling_ft: f64,
     pub lowest_elevation_deg: f64,
     pub highest_elevation_deg: f64,
@@ -30,6 +27,7 @@ pub struct RadarModel {
     pub measures_altitude: bool,
     pub mast_m: f64,
     pub is_airborne: bool,
+    /// Its filters take what is slower for the ground.
     pub slowest_kt: f64,
     pub resolution_m: f64,
     pub resolution_deg: f64,
@@ -39,6 +37,39 @@ pub struct RadarModel {
 }
 
 impl RadarModel {
+    fn of(radar: &'static wave::Radar) -> RadarModel {
+        // the first filter of a bank, or where a canceller gives half of what it can
+        let notch_hz = |interval: &wave::radar::Interval| match radar.chain {
+            Chain::Filters => interval.rate_hz / f64::from(interval.pulses),
+            Chain::Canceller { .. } => interval.rate_hz / 6.0,
+        };
+        let notch_hz = radar.intervals.iter().map(notch_hz).fold(f64::INFINITY, f64::min);
+        RadarModel {
+            radar,
+            scan: radar.scan,
+            turn_s: radar.turn_s,
+            echo_range_nm: radar.instrumented_range_nm,
+            ceiling_ft: radar.ceiling_ft,
+            lowest_elevation_deg: radar.lowest_elevation_deg,
+            highest_elevation_deg: radar.highest_elevation_deg,
+            transponder_range_nm: radar.transponder.map(|asker| asker.range_nm),
+            has_mode_4: radar.transponder.is_some_and(|asker| asker.has_mode_4),
+            measures_altitude: radar.measures_altitude,
+            mast_m: radar.mast_m,
+            is_airborne: radar.is_airborne,
+            slowest_kt: radar.wavelength_m() / 2.0 * notch_hz / MPS_PER_KNOT,
+            resolution_m: PARTED_CELLS * radar.cell_m,
+            resolution_deg: PARTED_BEAMS * radar.beam_width_deg,
+            error_range_m: radar.error_range_m,
+            error_bearing_deg: radar.error_bearing_deg,
+            error_altitude_ft: radar.error_altitude_ft,
+        }
+    }
+
+    pub fn shown_as(&self) -> &'static str {
+        &self.radar.shown_as
+    }
+
     pub fn echo_range_m(&self) -> f64 {
         self.echo_range_nm * METRES_PER_NM
     }
@@ -52,63 +83,16 @@ impl RadarModel {
     }
 }
 
-/// The radar that stands for a DCS type, or for "Approach".
+/// The main radar that stands for a DCS type, or for "Approach".
 pub fn radar_model(kind: &str) -> Option<&'static RadarModel> {
+    radar_models(kind).next()
+}
+
+/// All of them: a ship carries several.
+pub(crate) fn radar_models(kind: &str) -> impl Iterator<Item = &'static RadarModel> {
     static TABLE: OnceLock<Vec<RadarModel>> = OnceLock::new();
-    let table = TABLE.get_or_init(|| ron::from_str(RADARS).expect("a test reads data/radars.ron"));
-    table.iter().find(|model| model.kinds.iter().any(|known| known == kind))
-}
-
-/// Radar cross-section seen from three sides.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Echo {
-    pub nose_m2: f64,
-    pub side_m2: f64,
-    pub tail_m2: f64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TypeEcho {
-    kinds: Vec<String>,
-    echo: Echo,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EchoTable {
-    types: Vec<TypeEcho>,
-    fighter: Echo,
-    heavy: Echo,
-    light: Echo,
-    helicopter: Echo,
-    drone: Echo,
-}
-
-fn echo_table() -> &'static EchoTable {
-    static TABLE: OnceLock<EchoTable> = OnceLock::new();
-    TABLE.get_or_init(|| ron::from_str(ECHOES).expect("a test reads data/echoes.ron"))
-}
-
-/// From its type, or from what the recording says of it when the table does not know the type.
-pub fn echo_of(aircraft: &Object) -> Echo {
-    let table = echo_table();
-    if let Some(known) = table.types.iter().find(|known| known.kinds.contains(&aircraft.kind)) {
-        return known.echo;
-    }
-    let by_tag = [("Rotorcraft", table.helicopter), ("Drone", table.drone), ("Heavy", table.heavy), ("Light", table.light)];
-    by_tag.into_iter().find(|(tag, _)| aircraft.has_tag(tag)).map_or(table.fighter, |(_, echo)| echo)
-}
-
-impl Echo {
-    /// `cosine_to_nose` is that of the angle between the aircraft's heading and the direction of the radar: 1 seen from the nose,
-    /// 0 from the side, -1 from the tail.
-    pub fn seen_from_m2(&self, cosine_to_nose: f64) -> f64 {
-        let along_part = cosine_to_nose * cosine_to_nose;
-        let end_m2 = if cosine_to_nose > 0.0 { self.nose_m2 } else { self.tail_m2 };
-        self.side_m2 * (1.0 - along_part) + end_m2 * along_part
-    }
+    let table = TABLE.get_or_init(|| wave::Radar::all().iter().map(RadarModel::of).collect());
+    table.iter().filter(move |model| model.radar.kinds.iter().any(|known| known == kind))
 }
 
 /// Why a radar does not see an aircraft, in the order in which the model looks (PLAN.md, 4).
@@ -130,9 +114,17 @@ pub enum Reason {
         too_low_m: f64,
         /// No ridge there: the curve of the Earth.
         is_horizon: bool,
+        /// What its echo lacks to be seen every other turn, once the wave has bent over the ridge.
+        missing_db: f64,
     },
-    /// Its echo would only be seen closer than this.
-    WeakEcho { range_m: f64 },
+    /// What its echo lacks to be seen every other turn; so for the next ones.
+    WeakEcho { missing_db: f64 },
+    /// Between two lobes: the wave that the ground sends back takes the direct one away.
+    BetweenLobes { missing_db: f64 },
+    /// Lost among the echoes of the ground.
+    InGround { missing_db: f64 },
+    /// Fast, and yet as still as the ground for the pulses of this radar.
+    BlindSpeed { radial_kt: f64, missing_db: f64 },
     TooSlow {
         /// Speed towards or away from the radar.
         radial_kt: f64,
@@ -151,8 +143,8 @@ impl Reason {
             Reason::OutOfRange { .. } => 1,
             Reason::AboveBeam | Reason::BelowBeam | Reason::AboveCeiling { .. } => 2,
             Reason::Hidden { .. } => 3,
-            Reason::WeakEcho { .. } => 4,
-            Reason::TooSlow { .. } => 5,
+            Reason::WeakEcho { .. } | Reason::BetweenLobes { .. } => 4,
+            Reason::TooSlow { .. } | Reason::InGround { .. } | Reason::BlindSpeed { .. } => 5,
         }
     }
 
@@ -162,7 +154,7 @@ impl Reason {
             Reason::Off { .. } | Reason::Destroyed { .. } | Reason::AboveBeam | Reason::BelowBeam | Reason::AboveCeiling { .. } => 0.0,
             Reason::OutOfRange { distance_m, range_m } => distance_m - range_m,
             Reason::Hidden { too_low_m, .. } => too_low_m,
-            Reason::WeakEcho { range_m } => -range_m,
+            Reason::WeakEcho { missing_db } | Reason::BetweenLobes { missing_db } | Reason::InGround { missing_db } | Reason::BlindSpeed { missing_db, .. } => missing_db,
             Reason::TooSlow { radial_kt, needed_kt, .. } => needed_kt - radial_kt,
         }
     }
@@ -174,27 +166,17 @@ mod tests {
     use crate::scan::TICK_S;
 
     #[test]
-    fn the_tables_are_sound() {
-        let radars: Vec<RadarModel> = ron::from_str(RADARS).unwrap();
-        for radar in &radars {
+    fn every_radar_can_be_played() {
+        for radar in wave::Radar::all() {
+            let model = RadarModel::of(radar);
             // neighbours are looked for within a tick
-            assert!(radar.turn_s > 0.0 && radar.resolution_deg / 360.0 * radar.turn_s < TICK_S, "{}", radar.shown_as);
-            assert!(radar.lowest_elevation_deg < radar.highest_elevation_deg && radar.reference_echo_m2 > 0.0);
-            assert!(!radar.has_mode_4 || radar.transponder_range_nm.is_some(), "{}", radar.shown_as);
-            assert!(!radar.measures_altitude || radar.error_altitude_ft > 0.0, "{}", radar.shown_as);
+            assert!(model.resolution_deg / 360.0 * model.turn_s < TICK_S, "{}", model.shown_as());
+            assert!(model.slowest_kt < 150.0, "{}: {} kt", model.shown_as(), model.slowest_kt);
         }
         for kind in ["Approach", "55G6 EWR", "E-3A"] {
             assert!(radar_model(kind).is_some(), "{kind}");
         }
         assert!(radar_model("F-16C_50").is_none());
-    }
-
-    #[test]
-    fn an_echo_depends_on_the_side_it_is_seen_from() {
-        let echo = Echo { nose_m2: 2.0, side_m2: 20.0, tail_m2: 6.0 };
-        assert_eq!([1.0, 0.0, -1.0].map(|cosine| echo.seen_from_m2(cosine)), [2.0, 20.0, 6.0]);
-        let unknown = |tag: &str| echo_of(&Object { kind: "?".into(), tags: vec!["Air".into(), tag.into()], ..Object::default() });
-        assert_eq!(unknown("Rotorcraft"), echo_table().helicopter);
-        assert_eq!(unknown("FixedWing"), echo_table().fighter);
+        assert_eq!(radar_models("Stennis").count(), 3);
     }
 }

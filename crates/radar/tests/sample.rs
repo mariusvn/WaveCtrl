@@ -127,8 +127,10 @@ fn the_picture_of_the_mock_ups() {
     assert_eq!(echo("Red 41").altitude_ft, None);
     for pilot in ["Red 33", "Red 41", "Red 47"] {
         assert_eq!((echo(pilot).code, echo(pilot).is_friend), (None, false));
-        println!("{pilot} is P{}", echo(pilot).number);
     }
+    // the exercise declares the first echo from the north by the number that the tracker gives it
+    let exercise = std::fs::read_to_string(samples().join("senaki.exercise.ron")).unwrap();
+    assert!(exercise.contains(&format!("subject: Track({}), order: Declare(identity: Hostile", echo("Red 33").number)), "Red 33 is P{}", echo("Red 33").number);
 
     let radars: Vec<(&str, &str, bool)> =
         picture.radars.iter().map(|radar| (radar.name.as_str(), radar.kind.as_str(), radar.state == RadarState::Working)).collect();
