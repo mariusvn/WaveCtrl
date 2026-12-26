@@ -180,7 +180,7 @@ fn all_words() -> [(&'static str, &'static str); 16] {
 fn show_words(ui: &Ui, line: egui::Rect, of_plugins: &[CommandWord]) {
     let area = egui::Area::new(egui::Id::new("command-words")).order(egui::Order::Foreground).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(line.left_top() + egui::vec2(0.0, -8.0)).interactable(false);
     area.show(ui.ctx(), |ui| {
-        ui::dialog::frame().corner_radius(3).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+        ui::dialog::frame().shadow(egui::Shadow::NONE).corner_radius(3).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
             ui.label(egui::RichText::new(tr!("A callsign, or nothing for the selected flight, then one or several orders")).font(theme::semibold(12.0)));
             ui.add_space(4.0);
             egui::Grid::new("command-words-grid").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {

@@ -176,8 +176,8 @@ fn draw_hidden(app: &App, canvas: &mut Canvas, on_scope: &[Unseen]) {
     let (color, size) = (app.theme.unseen, app.theme.label_size);
     let (all, chosen) = (hidden(app), chosen_index(app));
     for unseen in on_scope {
-        canvas.dashed_line(unseen.symbol, unseen.trail_end, 1.5, color, 5.0, 4.0);
-        dashed_circle(canvas, unseen.symbol, 7.0, color);
+        canvas.dashed_line(unseen.symbol, unseen.trail_end, 1.2, color, 4.0, 3.0);
+        dashed_circle(canvas, unseen.symbol, 6.0, color);
         if unseen.explanation.is_none() {
             canvas.text(unseen.symbol + vec2(12.0, 4.0), &all[unseen.index].kind, size, false, NAME);
         }
@@ -189,7 +189,8 @@ fn draw_hidden(app: &App, canvas: &mut Canvas, on_scope: &[Unseen]) {
             let towards = (end - unseen.symbol).normalized();
             canvas.line(unseen.symbol + towards * 8.0, end, 0.9, color.gamma_multiply(0.6));
         }
-        canvas.rect(*rect, BOX_FILL, Stroke::new(if chosen == Some(unseen.index) { 2.0 } else { 1.0_f32 }, color));
+        // the border says which one the panel explains
+        canvas.rect(*rect, BOX_FILL, if chosen == Some(unseen.index) { Stroke::new(1.0_f32, color) } else { Stroke::NONE });
         let left = rect.left() + 7.0;
         canvas.text(pos2(left, rect.top() + 16.0), &all[unseen.index].kind, size, true, NAME);
         canvas.text(pos2(left, rect.top() + 33.0), text, size - 0.5, false, Color32::from_rgb(0xd2, 0xb5, 0xf5));
@@ -199,7 +200,7 @@ fn draw_hidden(app: &App, canvas: &mut Canvas, on_scope: &[Unseen]) {
 fn dashed_circle(canvas: &mut Canvas, centre: egui::Pos2, radius: f32, color: Color32) {
     const SEGMENTS: usize = 36;
     let points: Vec<egui::Pos2> = (0..=SEGMENTS).map(|i| centre + Vec2::angled(i as f32 / SEGMENTS as f32 * std::f32::consts::TAU) * radius).collect();
-    canvas.dashed_polyline(&points, 2.0, color, 4.0, 3.33);
+    canvas.dashed_polyline(&points, 1.3, color, 3.0, 2.0);
 }
 
 /// What to show: seen, hidden, both.
@@ -209,7 +210,7 @@ fn switches(app: &mut App, ui: &Ui, scope_rect: Rect) {
     }
     let area = egui::Area::new(egui::Id::new("debrief-shown")).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(scope_rect.left_bottom() + egui::vec2(12.0, -12.0));
     area.show(ui.ctx(), |ui| {
-        ui::dialog::frame().corner_radius(3).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+        ui::dialog::frame().shadow(egui::Shadow::NONE).corner_radius(3).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 ui.label(tr!("Show"));

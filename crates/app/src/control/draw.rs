@@ -173,7 +173,7 @@ pub fn segments(ui: &mut Ui, right: Pos2, id: egui::Id, segments: &[Segment]) ->
 
 /// The menu a button opens and closes. Its lines come from `menu_title` and `menu_row`.
 pub fn popup<'a>(button: &Response) -> Popup<'a> {
-    let frame = egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0_f32, OUTLINE)).corner_radius(3).shadow(button.ctx.global_style().visuals.window_shadow);
+    let frame = egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0_f32, OUTLINE)).corner_radius(3);
     Popup::from_toggle_button_response(button).gap(2.0).frame(frame)
 }
 

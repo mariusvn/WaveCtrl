@@ -23,15 +23,15 @@ pub enum SymbolSet {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Around {
     pub selected_radius: f32,
-    pub speaking_radii: [f32; 2],
+    pub speaking_radius: f32,
     pub leader_start: f32,
 }
 
 impl SymbolSet {
     pub fn around(self) -> Around {
         match self {
-            SymbolSet::Control => Around { selected_radius: 9.0, speaking_radii: [13.0, 18.0], leader_start: 8.0 },
-            SymbolSet::Identity => Around { selected_radius: 12.0, speaking_radii: [15.0, 20.0], leader_start: 11.0 },
+            SymbolSet::Control => Around { selected_radius: 9.0, speaking_radius: 13.0, leader_start: 8.0 },
+            SymbolSet::Identity => Around { selected_radius: 12.0, speaking_radius: 15.0, leader_start: 11.0 },
         }
     }
 }

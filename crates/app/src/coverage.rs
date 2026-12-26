@@ -264,7 +264,7 @@ fn point_box(app: &mut App, ui: &Ui, scope_rect: Rect) {
     let corner = place + egui::vec2(if is_left { -16.0 } else { 16.0 }, -34.0);
     let pivot = if is_left { egui::Align2::RIGHT_TOP } else { egui::Align2::LEFT_TOP };
     egui::Area::new(egui::Id::new("coverage-point")).pivot(pivot).fixed_pos(corner).interactable(false).show(ui.ctx(), |ui| {
-        ui::dialog::frame().corner_radius(3).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+        ui::dialog::frame().shadow(egui::Shadow::NONE).corner_radius(3).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
             ui.set_width(262.0);
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.label(egui::RichText::new(title).font(theme::semibold(12.0)));
@@ -300,7 +300,7 @@ fn altitude_of(part: f64) -> f64 {
 fn altitude_slider(app: &mut App, ui: &Ui, scope_rect: Rect) {
     let area = egui::Area::new(egui::Id::new("coverage-altitude")).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(scope_rect.left_bottom() + egui::vec2(12.0, -12.0));
     area.show(ui.ctx(), |ui| {
-        ui::dialog::frame().corner_radius(3).inner_margin(egui::Margin::symmetric(12, 9)).show(ui, |ui| {
+        ui::dialog::frame().shadow(egui::Shadow::NONE).corner_radius(3).inner_margin(egui::Margin::symmetric(12, 9)).show(ui, |ui| {
             ui.set_width(300.0);
             let (rect, response) = ui.allocate_exact_size(Vec2::new(300.0, 66.0), Sense::click_and_drag());
             let painter = ui.painter();

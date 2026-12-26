@@ -240,10 +240,6 @@ fn mark_row(ui: &Ui, place: Rect, row: Option<usize>) {
 
 const STRIP_HEIGHT: f32 = 24.0;
 
-pub(super) fn shadow() -> egui::Shadow {
-    egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(115) }
-}
-
 /// Moved inside `scope`, from its top left corner if it is too large.
 fn kept_inside(rect: Rect, scope: Rect) -> Rect {
     let limit = (scope.max - rect.size()).max(scope.min);
@@ -272,7 +268,6 @@ fn window<R>(ctx: &egui::Context, scope: Rect, placement: &mut Placement, looks:
     let result = area.show(ctx, |ui| {
         ui.set_clip_rect(scope);
         ui.allocate_rect(rect, Sense::hover());
-        ui.painter().add(shadow().as_shape(rect, 3));
         ui.painter().rect_filled(rect, 3.0, theme::PANEL);
         let strip = Rect::from_min_size(rect.min + Vec2::splat(1.0), Vec2::new(looks.size.x, STRIP_HEIGHT));
         title_strip(ui, strip, place - at_corner.min, placement, &looks, settings);

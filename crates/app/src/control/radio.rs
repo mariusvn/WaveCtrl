@@ -4,11 +4,10 @@ use super::draw::{self, own_icon};
 use crate::action::Action;
 use crate::app::App;
 use crate::session::Session;
-use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, FontId, Sense, Ui};
 use i18n::tr;
 use picture::exercise::Channel;
 use picture::{Chart, Command, Exercise, Order, Subject};
-use std::time::Duration;
 use ui::theme;
 
 /// Somebody on a channel.
@@ -191,7 +190,6 @@ pub fn note(app: &App) -> String {
 }
 
 pub fn panel(app: &mut App, ui: &mut Ui) {
-    let is_automated = app.is_automated();
     let is_connected = app.control.srs.is_connected();
     if !is_connected && app.session.as_ref().is_some_and(Session::is_live) {
         return offer(app, ui, tr!("Speak with the pilots through SRS."));
@@ -204,20 +202,14 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         let (rect, _) = draw::row(ui, 26.0, Sense::hover());
         draw::put(ui, egui::pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, draw::cut(ui, &trouble, draw::body(), theme::WARN, rect.width() - 16.0));
     }
-    let is_moving = session.moment.is_playing && !is_automated;
-    let mut is_anyone_heard = false;
     for channel in 0..radio.channels().len() {
-        is_anyone_heard |= channel_row(ui, radio, channel, session.time_s(), is_moving);
+        channel_row(ui, radio, channel, session.time_s());
     }
     talk_row(ui, radio);
     if is_connected && settings_row(ui) {
         app.pending.push(Action::ConnectRadio);
     }
-    let is_changing = is_moving || radio.is_talking();
     app.control.is_talk_row_shown = true;
-    if is_anyone_heard && is_changing {
-        ui.ctx().request_repaint_after(Duration::from_millis(100));
-    }
 }
 
 /// A line of text, and the way to the real radio.
@@ -236,8 +228,7 @@ fn offer(app: &mut App, ui: &mut Ui, text: &str) {
     }
 }
 
-/// Returns whether something is heard there.
-fn channel_row(ui: &mut Ui, radio: &mut dyn Radio, index: usize, time_s: f64, is_moving: bool) -> bool {
+fn channel_row(ui: &mut Ui, radio: &mut dyn Radio, index: usize, time_s: f64) {
     let (rect, _) = draw::row(ui, ROW_HEIGHT, Sense::hover());
     let channel = &radio.channels()[index];
     let is_talking = radio.is_talking() && channel.is_speaking;
@@ -261,12 +252,7 @@ fn channel_row(ui: &mut Ui, radio: &mut dyn Radio, index: usize, time_s: f64, is
         draw::Segment { text: tr!("TX"), is_on: channel.is_speaking, fill_on: draw::PRIMARY, tooltip: &tooltip },
     ];
     let (switches_rect, clicked) = draw::segments(ui, egui::pos2(rect.right() - 8.0, rect.center().y), ui.id().with(("radio", index)), &switches);
-    let mut text_right = switches_rect.left() - 8.0;
-    if is_voice {
-        let wave = Rect::from_min_size(egui::pos2(text_right - 34.0, rect.center().y - 8.0), Vec2::new(34.0, 16.0));
-        draw_wave(ui, wave, is_moving || is_talking);
-        text_right = wave.left() - 8.0;
-    }
+    let text_right = switches_rect.left() - 8.0;
     let text_left = (rect.left() + 78.0).max(frequency_rect.right() + 8.0);
     let line = |text: &str, color: Color32, y: f32| draw::put(ui, egui::pos2(text_left, rect.top() + y), Align2::LEFT_CENTER, draw::cut(ui, text, draw::body(), color, text_right - text_left));
     line(&channel.name, theme::TEXT, 12.5);
@@ -285,18 +271,6 @@ fn channel_row(ui: &mut Ui, radio: &mut dyn Radio, index: usize, time_s: f64, is
             }
         }
         None => {}
-    }
-    is_voice
-}
-
-/// The bars of a voice, those of the mock-up when nothing moves.
-fn draw_wave(ui: &Ui, rect: Rect, is_moving: bool) {
-    const HEIGHTS: [f32; 8] = [4.0, 9.0, 14.0, 7.0, 12.0, 15.0, 8.0, 5.0];
-    let time_s = ui.input(|input| input.time) as f32;
-    for (i, height) in HEIGHTS.into_iter().enumerate() {
-        let swing = if is_moving { 0.65 + 0.35 * (time_s * (7.0 + i as f32 * 1.3) + i as f32 * 2.1).sin() } else { 1.0 };
-        let half = height * swing / 2.0;
-        ui.painter().vline(rect.left() + 2.0 + 4.0 * i as f32, rect.center().y - half..=rect.center().y + half, Stroke::new(2.0_f32, draw::VOICE));
     }
 }
 
