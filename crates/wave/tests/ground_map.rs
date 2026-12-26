@@ -5,7 +5,7 @@ mod support;
 use std::time::Instant;
 use support::{Even, Sample, approach, pulse_level_db, radar_of};
 use wave::Radar;
-use wave::ground::{FalsePlot, Ground, Improvement, Level, Plan, SECTORS, Site, Terrain, Wind, improvement, mean_level};
+use wave::ground::{FalsePlot, Ground, Improvement, Level, Plan, Reflectivity, SECTORS, Site, Terrain, Wind, improvement};
 
 const SENAKI: [f64; 2] = [0.0, 0.0];
 const KOBULETI: [f64; 2] = [-8.306_564 * 1852.0, -18.6 * 1852.0];
@@ -109,15 +109,15 @@ fn over_an_even_sea_the_levels_follow_the_distance_and_the_wind() {
     for range_m in [5000.0, 12_000.0, 18_000.0] {
         let steps = 720;
         let mean = (0..steps).map(|step| map.level(f64::from(step) * 0.5, range_m).sea).sum::<f64>() / f64::from(steps);
-        let of_look = mean_level(&radar, site, BREEZE, &terrain, [5000.0, -3000.0 + range_m]);
+        let of_look = Reflectivity::new(&radar, BREEZE).mean_level(site, &terrain, [5000.0, -3000.0 + range_m]);
         assert!(of_look.land == 0.0 && (wave::to_db(mean / of_look.sea)).abs() < 0.7, "{range_m} m: {} dB apart", wave::to_db(mean / of_look.sea));
     }
     // the horizon of a mast of 25 m is at 20.6 km
     assert!(map.level(90.0, 20_000.0).sea > 0.0 && map.level(90.0, 27_000.0) == Level::default());
-    assert_eq!(mean_level(&radar, site, BREEZE, &terrain, [5000.0, 20_000.0]), Level::default());
+    assert_eq!(Reflectivity::new(&radar, BREEZE).mean_level(site, &terrain, [5000.0, 20_000.0]), Level::default());
     let facing = |bearing_deg: f64| {
         let place = [5000.0 + 10_000.0 * bearing_deg.to_radians().sin(), -3000.0 + 10_000.0 * bearing_deg.to_radians().cos()];
-        wave::to_db(mean_level(&radar, site, Wind { speed_mps: 7.0, from_deg: Some(270.0) }, &terrain, place).sea)
+        wave::to_db(Reflectivity::new(&radar, Wind { speed_mps: 7.0, from_deg: Some(270.0) }).mean_level(site, &terrain, place).sea)
     };
     assert!((facing(270.0) - facing(90.0) - 6.0).abs() < 0.01);
 }
@@ -126,7 +126,7 @@ fn over_an_even_sea_the_levels_follow_the_distance_and_the_wind() {
 fn a_radar_in_flight_receives_the_land_below_it() {
     let radar = Radar { is_airborne: true, tilt_deg: 0.0, beam_height_deg: 40.0, ..approach() };
     let site = Site { position: [0.0, 0.0], antenna_altitude_m: 9000.0, pulse_level_db: pulse_level_db(&radar) };
-    let level_db = |distance_m: f64| wave::to_db(mean_level(&radar, site, BREEZE, &Even { is_sea: false }, [distance_m, 0.0]).land);
+    let level_db = |distance_m: f64| wave::to_db(Reflectivity::new(&radar, BREEZE).mean_level(site, &Even { is_sea: false }, [distance_m, 0.0]).land);
     assert!(level_db(100_000.0) > level_db(200_000.0) + 5.0 && level_db(200_000.0) > level_db(380_000.0) + 5.0);
     assert!(level_db(420_000.0) < -200.0, "past the horizon");
 }
