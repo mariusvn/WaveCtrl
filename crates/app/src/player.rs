@@ -377,11 +377,12 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
         let link = live.as_ref().map(|live| link_of(live, &clock));
         if wishes != inspected.wishes {
             inspected.wishes = wishes.clone();
-            let picture = {
+            // the pictures of before are freed once the interface can read again
+            let (picture, _forgotten) = {
                 let mut moment = given.moment.lock().expect("the interface does not panic while reading");
-                forget_unwanted(&mut moment, wishes);
+                let forgotten = forget_unwanted(&mut moment, wishes);
                 moment.number += 1;
-                moment.picture.clone()
+                (moment.picture.clone(), forgotten)
             };
             repaint();
             inspected.follow(&replay, &picture, mission.is_some());
@@ -426,11 +427,9 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
     }
 }
 
-/// What was worked out for another radar or another aircraft is not shown for this one.
-fn forget_unwanted(moment: &mut Moment, wishes: Wishes) {
-    if wishes.watched != moment.wishes.watched {
-        moment.video.clear();
-    }
+/// What was worked out for another radar or another aircraft is not shown for this one. Returns the pictures that go, heavy to free.
+fn forget_unwanted(moment: &mut Moment, wishes: Wishes) -> Vec<Arc<VideoPicture>> {
+    let forgotten = if wishes.watched != moment.wishes.watched { std::mem::take(&mut moment.video) } else { Vec::new() };
     let radar_of = |wishes: &Wishes| wishes.inspected.as_ref().map(|(radar, _)| *radar);
     if radar_of(&wishes) != radar_of(&moment.wishes) {
         (moment.beam, moment.study) = (None, None);
@@ -444,6 +443,7 @@ fn forget_unwanted(moment: &mut Moment, wishes: Wishes) {
         moment.attempts = Arc::default();
     }
     moment.wishes = wishes;
+    forgotten
 }
 
 /// The aircraft of a pilot. DCS counts its aircraft from 0x01000000, Tacview from 1; the name tells when they do not agree.
