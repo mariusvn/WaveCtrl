@@ -76,8 +76,9 @@ const MIN_SAMPLE_GAP_S: f64 = 1e-6;
 
 /// Slower than this, what turns or climbs does not lean on the air.
 const LEAST_FLIGHT_MPS: f64 = 25.0;
-/// A turn is measured over this long before and after: headings are rounded, and the bank would tremble.
-const TURN_MEASURED_S: f64 = 1.5;
+/// A turn is measured over the time before: headings are rounded, and the bank would tremble. Never over what comes later, which a mission
+/// that goes on does not know yet.
+const TURN_MEASURED_S: f64 = 3.0;
 const MAX_DEDUCED_BANK_DEG: f64 = 80.0;
 const GRAVITY_MPS2: f64 = 9.81;
 
@@ -160,10 +161,9 @@ impl Object {
             return state;
         }
         let first = self.samples[..next_index].iter().rposition(|sample| sample.time_s <= time_s - TURN_MEASURED_S).unwrap_or(0);
-        let end = next_index + self.samples[next_index..].iter().take_while(|sample| sample.time_s < time_s + TURN_MEASURED_S).count() + 1;
-        let around = &self.samples[first..end.min(self.samples.len())];
-        let turned_deg: f64 = around.windows(2).map(|pair| signed_turn_deg(f64::from(pair[1].heading_deg) - f64::from(pair[0].heading_deg))).sum();
-        let lasted_s = around[around.len() - 1].time_s - around[0].time_s;
+        let lately = &self.samples[first..(next_index + 1).min(self.samples.len())];
+        let turned_deg: f64 = lately.windows(2).map(|pair| signed_turn_deg(f64::from(pair[1].heading_deg) - f64::from(pair[0].heading_deg))).sum();
+        let lasted_s = lately[lately.len() - 1].time_s - lately[0].time_s;
         let turn_rate_per_s = if lasted_s < MIN_SAMPLE_GAP_S { 0.0 } else { turned_deg.to_radians() / lasted_s };
         let bank_deg = (speed_mps * turn_rate_per_s / GRAVITY_MPS2).atan().to_degrees();
         State {
@@ -441,10 +441,13 @@ mod tests {
             Sample::new(time_s, position, 10.0 * time_s, (3.0 * time_s * 10.0).round() / 10.0 - 20.0)
         };
         let object = Object { samples: (0..80).map(turning).collect(), ..aircraft() };
-        for time_s in [0.0, 6.7, 10.0, 19.75] {
+        for time_s in [3.0, 6.7, 10.0, 19.75] {
             let state = object.state_at(time_s).unwrap();
             assert!((state.roll_deg - 46.9).abs() < 1.0 && (state.pitch_deg - 2.86).abs() < 0.1, "at {time_s} s: {state:?}");
         }
+        // what comes later changes nothing
+        let known_until = |count: usize| Object { samples: object.samples[..count].to_vec(), ..aircraft() };
+        assert_eq!(known_until(42).state_at(10.1), known_until(80).state_at(10.1));
         // what stands or rolls does not lean
         let slow = Object { samples: vec![sample(0.0, 0.0, 0.0, 0.0), sample(1.0, 10.0, 0.0, 40.0)], ..aircraft() };
         assert_eq!(slow.state_at(0.5).unwrap().roll_deg, 0.0);
