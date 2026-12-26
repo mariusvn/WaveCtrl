@@ -82,6 +82,13 @@ fn read(app: &mut App, map: &MapChoice) -> Option<MapFile> {
     }))
 }
 
+/// The files of the user that gave nothing: their names and where they should be.
+pub fn unreadable(app: &App) -> Vec<(String, PathBuf)> {
+    let is_empty = |file: &Option<MapFile>| file.as_ref().is_some_and(|file| file.lines.is_empty() && file.names.is_empty());
+    let empty = app.sectors.files.iter().zip(&app.preferences.maps).filter(|(file, map)| map.path.is_absolute() && is_empty(file));
+    empty.map(|(_, map)| (map.name(), map.path.clone())).collect()
+}
+
 fn remove(app: &mut App, index: usize) {
     app.preferences.maps.remove(index);
     app.sectors.files.remove(index);

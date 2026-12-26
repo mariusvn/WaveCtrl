@@ -37,11 +37,13 @@ pub struct Preferences {
     pub procedures: Option<PathBuf>,
     /// Those of the Sectors panel, from the highest.
     pub maps: Vec<MapChoice>,
+    /// Where DCS is, when it was not found by itself.
+    pub dcs_folder: Option<PathBuf>,
 }
 
 impl Default for Preferences {
     fn default() -> Preferences {
-        Preferences { interface_size: 100, colour_vision: ColourVision::Usual, is_north_magnetic: false, reopens_last: false, moves_at_turns: false, procedures: None, maps: Vec::new() }
+        Preferences { interface_size: 100, colour_vision: ColourVision::Usual, is_north_magnetic: false, reopens_last: false, moves_at_turns: false, procedures: None, maps: Vec::new(), dcs_folder: None }
     }
 }
 
@@ -253,7 +255,7 @@ mod tests {
 
     #[test]
     fn preferences_come_back_and_a_damaged_file_gives_the_usual_ones() {
-        let chosen = Preferences { interface_size: 125, colour_vision: ColourVision::RedGreen, is_north_magnetic: true, reopens_last: true, moves_at_turns: true, procedures: Some("group.ron".into()), maps: vec![MapChoice { path: "maps/class-b.geojson".into(), is_shown: false }] };
+        let chosen = Preferences { interface_size: 125, colour_vision: ColourVision::RedGreen, is_north_magnetic: true, reopens_last: true, moves_at_turns: true, procedures: Some("group.ron".into()), maps: vec![MapChoice { path: "maps/class-b.geojson".into(), is_shown: false }], dcs_folder: Some("D:/DCS World".into()) };
         assert_eq!(Preferences::from_setting(&chosen.to_setting()), chosen);
         let chart = Chart { variation_deg: 6.5, ..Chart::default() };
         assert_eq!((chosen.north_deg(&chart), Preferences::default().north_deg(&chart)), (6.5, 0.0));

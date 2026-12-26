@@ -184,7 +184,9 @@ Le panneau **Secteurs**, à droite, dessine l'espace aérien du théâtre : appr
 
 La touche **Fin** montre de près l'aéroport le plus proche du centre de l'écran ; Home revient en arrière. En zoomant à la molette, on y arrive aussi.
 
-Si DCS est installé sur ce PC, avec la carte, vous voyez le vrai sol de DCS : tarmacs, axes des taxiways, lignes et numéros des parkings, marques de la piste. Sans DCS, il reste la piste.
+Si DCS est installé sur ce PC, avec la carte, vous voyez le vrai sol de DCS : tarmacs, axes des taxiways, lignes et numéros des parkings, marques de la piste. Sans DCS, il reste la piste en service.
+
+**Calques manquants**, en jaune après les menus, prévient qu'il manque quelque chose à la carte : DCS ou sa carte n'a pas été trouvé, ou une de vos cartes a été déplacée. Cliquez dessus pour voir ce qui manque et quoi faire. **Choisir le dossier de DCS…** sert pour un DCS installé sur un autre disque, ou pour un Mac ou un Linux qui peut ouvrir ce dossier. DCS n'a pas besoin d'être lancé. Tout le reste fonctionne sans lui.
 
 Le radar sol montre les avions des aéroports de votre camp : un carré, un trait vers l'avant, des points derrière. Le nombre est la vitesse en nœuds. L'indicatif ou le code ne s'écrit que si le transpondeur répond. Un aéroport est à vous si les premiers avions garés là étaient de votre camp. Un avion au sol ne se sélectionne pas encore.
 

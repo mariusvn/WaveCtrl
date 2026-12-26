@@ -180,7 +180,9 @@ The **Sectors** panel, on the right, draws the airspace of the theatre: approach
 
 The **End** key shows from close the airport nearest to the middle of the scope; Home goes back. The wheel gets there too.
 
-If DCS is installed on this computer, with the map, you see the real ground of DCS: aprons, axes of the taxiways, lines and numbers of the stands, marks of the runway. Without DCS, the runway remains.
+If DCS is installed on this computer, with the map, you see the real ground of DCS: aprons, axes of the taxiways, lines and numbers of the stands, marks of the runway. Without DCS, the runway in use remains.
+
+**Missing Layers**, in yellow after the menus, says that something of the map is not there: DCS or its map was not found, or one of your own maps was moved. Click it to see what is missing and what to do. **Choose the Folder of DCS…** is for a DCS on another disk, or on a Mac or Linux computer that can open its folder. DCS does not have to be running. Everything else works without it.
 
 The surface radar shows the aircraft at the airports of your side: a square, a line ahead, dots behind. The number is the speed in knots. The callsign or the code is written only if the transponder answers. An airport is yours if the first aircraft parked there were of your side. An aircraft on the ground cannot be selected yet.
 

@@ -1,6 +1,7 @@
 //! What is being worked on: a recording played as if it were live, with its exercise, and what the controller does with it.
 
 use crate::dcs_pavement::Pavements;
+use crate::missing;
 use crate::player::{Mission, Moment, Player};
 use crate::practice;
 use crate::saved_session::{self, SavedSession};
@@ -53,6 +54,7 @@ pub struct Opened {
     plans_of_airports: Vec<Plan>,
     pavements: Option<Pavements>,
     ranges: Option<MapFile>,
+    missing: Option<missing::Reason>,
     /// Of the airfields of the chart, by their index: the wind of the exercise chose their runway.
     decided_runways: Vec<usize>,
     pub exercise: Exercise,
@@ -92,6 +94,8 @@ pub struct Session {
     pub pavements: Option<Pavements>,
     /// Those of the NTTR as DCS draws them, in flat metres; none elsewhere, or without DCS.
     pub ranges: Option<MapFile>,
+    /// Why those layers of DCS are not there, when they should be.
+    pub missing: Option<missing::Reason>,
     /// Airfields whose runway the wind or the user chose: the traffic does not change it.
     decided_runways: Vec<usize>,
     pub exercise: Exercise,
@@ -235,6 +239,7 @@ pub fn build(files: Files, chart: &Chart, side: Side) -> Result<Opened, String> 
         centre,
         plans_of_airports: Vec::new(),
         ranges: None,
+        missing: None,
         pavements: None,
         decided_runways,
         exercise,
@@ -244,6 +249,21 @@ pub fn build(files: Files, chart: &Chart, side: Side) -> Result<Opened, String> 
         side,
         mission: None,
     })
+}
+
+/// What the map of DCS on this computer has of this chart, whose runways take the places of those of DCS: plans of the airports, their
+/// ground, the ranges. Without them, why.
+fn layers_of_dcs(chart: &mut Arc<Chart>) -> (Vec<Plan>, Option<Pavements>, Option<MapFile>, Option<missing::Reason>) {
+    let found = crate::dcs_ground::of_chart(chart);
+    let reason = missing::reason(chart, found.is_some());
+    let Some((map, plans)) = found else { return (Vec::new(), None, None, reason) };
+    let ranges = (chart.name == "Nevada").then(|| crate::dcs_ranges::read(&map)).flatten();
+    for airfield in &mut Arc::make_mut(chart).airfields {
+        if let Some(plan) = surface::plan_of(&plans, airfield) {
+            plan.correct(airfield);
+        }
+    }
+    (plans, Some(Pavements::new(map)), ranges, reason)
 }
 
 /// None when there is no terrain.
@@ -281,18 +301,7 @@ impl Opened {
     /// Takes the plans of the airports from the DCS of this computer, if there is one: its runways are then those of the chart, to the
     /// metre. Reads many files: not from the interface's thread.
     pub fn read_plans(&mut self) {
-        let Some((map, plans)) = crate::dcs_ground::of_chart(&self.chart) else { return };
-        self.plans_of_airports = plans;
-        if self.chart.name == "Nevada" {
-            self.ranges = crate::dcs_ranges::read(&map);
-        }
-        self.pavements = Some(Pavements::new(map));
-        let chart = Arc::make_mut(&mut self.chart);
-        for airfield in &mut chart.airfields {
-            if let Some(plan) = surface::plan_of(&self.plans_of_airports, airfield) {
-                plan.correct(airfield);
-            }
-        }
+        (self.plans_of_airports, self.pavements, self.ranges, self.missing) = layers_of_dcs(&mut self.chart);
     }
 
     /// Where one stopped the last time; none at the very end, where nothing is left to do.
@@ -367,6 +376,7 @@ impl Session {
             centre: opened.centre,
             plans_of_airports: opened.plans_of_airports,
             ranges: opened.ranges,
+            missing: opened.missing,
             pavements: opened.pavements,
             decided_runways: opened.decided_runways,
             explains: false,
@@ -455,6 +465,11 @@ impl Session {
             self.decided_runways.push(airfield);
         }
         self.follow();
+    }
+
+    /// Same as `Opened::read_plans`, once DCS is elsewhere: a moment of the interface's thread, after a click.
+    pub fn read_dcs(&mut self) {
+        (self.plans_of_airports, self.pavements, self.ranges, self.missing) = layers_of_dcs(&mut self.chart);
     }
 
     /// Puts the points and the circuits of the user's group on the chart.
@@ -742,6 +757,21 @@ mod tests {
         3,T=44.0|42.7|1500|0|0|0|801849.97|-211556.14|0,Type=Ground+Vehicle,Name=Ural,Color=Red\n\
         4,T=42.7|42.9|3200|0|0|90|692663.73|-202529.23|90,Type=Air+FixedWing,Name=Su-25,Color=Red\n\
         5,T=42.7|42.9|7000|0|0|90|692663.73|-202529.23|90,Type=Air+FixedWing,Name=Su-27,Color=Red\n#60\n";
+
+    /// `cargo test -p wavectrl once_dcs_is_found -- --ignored`
+    #[test]
+    #[ignore = "needs DCS on this computer"]
+    fn the_ground_appears_once_dcs_is_found() {
+        use crate::control::dcs_towers::look_in;
+        look_in(Some("nowhere".into()));
+        let mut opened = open_alone("no-dcs", DCS.as_bytes());
+        opened.read_plans();
+        let mut session = Session::new(opened, 0.0, || {});
+        assert_eq!((session.plans_of_airports.len(), session.missing.clone()), (0, Some(missing::Reason::NoDcs)));
+        look_in(None);
+        session.read_dcs();
+        assert!(session.plans_of_airports.len() > 10 && session.pavements.is_some() && session.missing.is_none());
+    }
 
     #[test]
     fn a_recording_of_dcs_opens_over_its_theatre() {

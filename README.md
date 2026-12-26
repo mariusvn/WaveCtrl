@@ -35,6 +35,8 @@ both. It proposes the frequencies of the airfields around you. When a pilot spea
 Press End, and you are above the airport. If DCS is on your computer, this is its own ground: the axes of the taxiways, the numbers of the stands, the
 marks of the runway. When somebody is about to land on a runway that is not free, it turns red.
 
+Without DCS, only the runway in use is drawn. **Missing Layers**, in yellow after the menus, says what else is not there, and lets you say where DCS is.
+
 ![Nellis from close: painted lines, numbered stands, aircraft on the parking](docs/ground.webp)
 
 ## The airspace is already there

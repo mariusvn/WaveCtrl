@@ -85,6 +85,9 @@ pub struct App {
     pub pending: Vec<Action>,
     shortcuts_open: bool,
     about_open: bool,
+    pub missing_open: bool,
+    /// Why the folder that was chosen there is not that of DCS.
+    pub missing_problem: Option<String>,
     pub preferences_open: bool,
     pub preferences: preferences::Preferences,
     /// Of the user's group.
@@ -156,6 +159,8 @@ impl App {
             pending: args.exec.iter().map(find).collect(),
             shortcuts_open: false,
             about_open: false,
+            missing_open: false,
+            missing_problem: None,
             preferences_open: false,
             preferences: Default::default(),
             procedures: None,
@@ -175,6 +180,9 @@ impl App {
         if let Some(storage) = cc.storage.filter(|_| !automated) {
             app.restore(storage);
         }
+        // a disk that is away: DCS may be where it usually is
+        let kept_folder = app.preferences.dcs_folder.clone().filter(|folder| folder.is_dir());
+        control::dcs_towers::look_in(args.dcs.or(kept_folder));
         if let Some(path) = args.procedures.or(app.preferences.procedures.clone()) {
             app.take_procedures(Some(path));
         }
@@ -372,12 +380,26 @@ impl App {
         self.preferences.procedures = path.map(|path| std::path::absolute(&path).unwrap_or(path));
         if let (Some(session), Some(procedures)) = (&mut self.session, &self.procedures) {
             session.take_procedures(procedures);
-            self.chart = session.chart.clone();
-            let rings_centre = self.map_shapes.rings_centre;
-            self.map_shapes = MapShapes::new(&self.chart);
-            self.map_shapes.rings_centre = rings_centre;
-            control::sectors::place(self);
+            self.follow_chart();
         }
+    }
+
+    /// Looks for the map of DCS again, for what is open.
+    pub fn read_dcs(&mut self) {
+        if let Some(session) = &mut self.session {
+            session.read_dcs();
+            self.follow_chart();
+        }
+    }
+
+    /// The chart of the session was changed: what is drawn from it follows.
+    fn follow_chart(&mut self) {
+        let Some(session) = &self.session else { return };
+        self.chart = session.chart.clone();
+        let rings_centre = self.map_shapes.rings_centre;
+        self.map_shapes = MapShapes::new(&self.chart);
+        self.map_shapes.rings_centre = rings_centre;
+        control::sectors::load(self);
     }
 
     // ---------------- actions ----------------
@@ -628,7 +650,7 @@ impl App {
         }
     }
 
-    /// Returns the right end of the last title.
+    /// And after them the notice of the missing layers. Returns the right end of the last title.
     fn menus(&mut self, ui: &mut Ui) -> f32 {
         use Action::*;
         egui::MenuBar::new().ui(ui, |ui| {
@@ -663,7 +685,8 @@ impl App {
                 ui.menu_button(tr!("Help"), |ui| self.menu_groups(ui, &[&[ShowWelcome, CommandPalette, Shortcuts], &[About]])).response,
             ];
             ui::bars::open_menus_on_hover(ui, &titles);
-            titles[titles.len() - 1].rect.right()
+            let menus_right = titles[titles.len() - 1].rect.right();
+            crate::missing::notice(self, ui).unwrap_or(menus_right)
         })
         .inner
     }
@@ -801,6 +824,7 @@ impl eframe::App for App {
         self.keymap.window(&ctx, &mut self.shortcuts_open);
         self.about(&ctx);
         preferences::show(self, &ctx);
+        crate::missing::show(self, &ctx);
         views::save_dialog(self, &ctx);
         // those of the command line are for the recording that is being opened
         if !self.pending.is_empty() && !(self.is_automated() && self.opening.is_some()) {

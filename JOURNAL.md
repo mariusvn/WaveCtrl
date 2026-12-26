@@ -98,6 +98,12 @@ The two cross-builds were made again with the live missions and the twelve theat
 
 The graphics card's own time was not measured: this machine has none.
 
+## Without DCS
+Asked by the owner, whose group will often control from a computer that does not have it.
+Works: "Missing Layers" in yellow after the menus when the map of DCS was not found, or when a file of the user could not be read; a click says what is missing and what to do, and the folder of DCS can be chosen, which also serves on macOS and Linux. `--dcs nowhere` shows the program as it is without DCS.
+Choice: nothing of DCS is copied, not even in a file to be shared: its licence (3.1) is for personal use, and what one learns of the program to work with it is not to be passed on without need. OpenStreetMap could give the ground to everybody; it is not done.
+To do: the names of the ranges of the NTTR were placed after the F10 map of DCS; a public source should replace it.
+
 ## No more phrases in the Approach view
 Asked by the owner: the panel that wrote what to say on a precision approach is gone, and the choice of its words. The group flies overheads by day and the ILS by night; nobody is talked down. The code of the phrases stays for now, unused by the window: the tower view to come takes it or deletes it.
 

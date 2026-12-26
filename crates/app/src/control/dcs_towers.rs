@@ -3,6 +3,7 @@
 
 use picture::{Chart, geometry};
 use std::path::{Path, PathBuf};
+use std::sync::{PoisonError, RwLock};
 
 /// An airfield and the frequencies that most aircraft can tune, in MHz.
 #[derive(Clone, PartialEq, Debug)]
@@ -96,8 +97,19 @@ fn entries(text: &str) -> Vec<Entry> {
     entries
 }
 
-/// Where DCS says it is, then where it usually is.
+/// Where the user says that DCS is: nowhere else is looked at then.
+static CHOSEN: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Only there from now on; none: where it usually is.
+pub fn look_in(folder: Option<PathBuf>) {
+    *CHOSEN.write().unwrap_or_else(PoisonError::into_inner) = folder;
+}
+
+/// Where the user says that it is, else where DCS says it is, then where it usually is.
 pub fn installations() -> Vec<PathBuf> {
+    if let Some(chosen) = &*CHOSEN.read().unwrap_or_else(PoisonError::into_inner) {
+        return Some(chosen.clone()).filter(|folder| folder.is_dir()).into_iter().collect();
+    }
     let mut folders: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
     {

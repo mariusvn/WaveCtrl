@@ -16,6 +16,7 @@ mod debrief;
 mod fonts;
 mod french;
 mod labels;
+mod missing;
 mod mode;
 mod panels;
 #[cfg(test)]
@@ -60,9 +61,11 @@ pub struct Args {
     procedures: Option<PathBuf>,
     /// Files of lines, with those of the preferences.
     maps: Vec<PathBuf>,
+    /// The folder of DCS, instead of looking for it; one that does not exist shows what is seen without DCS.
+    dcs: Option<PathBuf>,
 }
 
-const USAGE: &str = "usage: wavectrl [recording.acmi] [--connect host[:port]] [--procedures file.ron] [--map file.geojson]... [--at seconds] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action]";
+const USAGE: &str = "usage: wavectrl [recording.acmi] [--connect host[:port]] [--procedures file.ron] [--map file.geojson]... [--dcs folder] [--at seconds] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action]";
 
 fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args::default();
@@ -74,6 +77,7 @@ fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             "--script" => args.script = Some(value()?),
             "--connect" => args.connect = Some(value()?),
             "--procedures" => args.procedures = Some(value()?.into()),
+            "--dcs" => args.dcs = Some(value()?.into()),
             "--map" => args.maps.push(value()?.into()),
             "--exec" => args.exec = value()?.split(',').map(str::to_string).collect(),
             "--lang" => args.language = Some(i18n::Language::from_code(&value()?).ok_or("--lang en|fr")?),

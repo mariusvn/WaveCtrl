@@ -50,4 +50,39 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Undo: {order}", "Annuler : {order}"),
     ("Redo: {order}", "Refaire : {order}"),
     ("Identity", "Identité"),
+    ("Missing Layers", "Calques manquants"),
+    ("Click to see what is missing, and what to do", "Cliquez pour voir ce qui manque, et quoi faire"),
+    (
+        "Some layers of {theatre} are read from the map of DCS, which was not found:",
+        "Certains calques de {theatre} sont lus dans la carte de DCS, qui n'a pas été trouvée :",
+    ),
+    ("Ground of the airports", "Sol des aéroports"),
+    ("only the runway in use is drawn", "seule la piste en service est dessinée"),
+    ("Frequencies of the airfields", "Fréquences des aéroports"),
+    ("to be typed in Radio…", "à saisir dans Radio…"),
+    ("Ranges of the NTTR", "Zones de tir du NTTR"),
+    ("restricted areas instead", "zones réglementées à la place"),
+    (
+        "DCS was not found on this computer. If it is on another disk, or in a folder that this computer can open, choose that folder. DCS does not have to be running.",
+        "DCS n'a pas été trouvé sur cet ordinateur. S'il est sur un autre disque, ou dans un dossier que cet ordinateur peut ouvrir, choisissez ce dossier. DCS n'a pas besoin d'être lancé.",
+    ),
+    (
+        "DCS is in {folder}, without this map. Install it from the Module Manager of DCS, then open the mission again.",
+        "DCS est dans {folder}, sans cette carte. Installez-la depuis le gestionnaire de modules de DCS, puis rouvrez la mission.",
+    ),
+    (
+        "If the map is installed, this recording does not say where it is on it: take one that DCS made with Tacview.",
+        "Si la carte est installée, c'est que cet enregistrement ne dit pas où il se trouve dessus : prenez-en un fait par DCS avec Tacview.",
+    ),
+    (
+        "Without DCS, everything else works: radars, relief, sectors, labels, orders and the radio.",
+        "Sans DCS, tout le reste fonctionne : radars, relief, secteurs, étiquettes, ordres et radio.",
+    ),
+    (
+        "These maps of yours could not be read. Put the file back in its place, or take it out of the Sectors panel:",
+        "Ces cartes à vous n'ont pas pu être lues. Remettez le fichier à sa place, ou retirez-le du panneau Secteurs :",
+    ),
+    ("Choose the Folder of DCS…", "Choisir le dossier de DCS…"),
+    ("DCS is not in {folder}: its folder has one called Mods.", "DCS n'est pas dans {folder} : son dossier en contient un nommé Mods."),
+    ("The map of DCS was found: its layers are there", "La carte de DCS a été trouvée : ses calques sont là"),
 ];
