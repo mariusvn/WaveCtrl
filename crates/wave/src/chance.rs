@@ -104,11 +104,13 @@ fn direction(word: u32) -> (f32, f32) {
 pub fn exp_f32(x: f32) -> f32 {
     let clamped = if x > 80.0 { 80.0 } else { x };
     let clamped = if clamped > -80.0 { clamped } else { -80.0 };
-    let steps = clamped * std::f32::consts::LOG2_E;
-    let whole = (if steps < 0.0 { steps - 0.5 } else { steps + 0.5 }) as i32;
-    let rest = (clamped - whole as f32 * 0.693_359_4) + whole as f32 * 2.121_944_4e-4;
+    // so large that nothing is left under the unit: the whole number stands in the last bits
+    const TO_WHOLE: f32 = 12_582_912.0;
+    let shifted = clamped * std::f32::consts::LOG2_E + TO_WHOLE;
+    let whole = shifted - TO_WHOLE;
+    let rest = (clamped - whole * 0.693_359_4) + whole * 2.121_944_4e-4;
     let series = 1.0 + rest * (1.0 + rest * (0.5 + rest * (1.0 / 6.0 + rest * (1.0 / 24.0 + rest * (1.0 / 120.0 + rest * (1.0 / 720.0))))));
-    let power = series * f32::from_bits(((whole + 127) << 23) as u32);
+    let power = series * f32::from_bits((shifted.to_bits().wrapping_sub(TO_WHOLE.to_bits()).wrapping_add(127)) << 23);
     if x > -80.0 { power } else { 0.0 }
 }
 
@@ -120,16 +122,49 @@ pub fn turn_f32(turns: f64) -> (f32, f32) {
     let half = rest * std::f32::consts::PI;
     let square = half * half;
     let sine = half
-        * (1.0 + square * (-1.0 / 6.0 + square * (1.0 / 120.0 + square * (-1.0 / 5040.0 + square * (1.0 / 362_880.0 - square / 39_916_800.0)))));
+        * (1.0
+            + square
+                * (-1.0 / 6.0 + square * (1.0 / 120.0 + square * (-1.0 / 5040.0 + square * (1.0 / 362_880.0 - square / 39_916_800.0)))));
     let cosine = 1.0
         + square
-            * (-0.5 + square * (1.0 / 24.0 + square * (-1.0 / 720.0 + square * (1.0 / 40_320.0 + square * (-1.0 / 3_628_800.0 + square / 479_001_600.0)))));
+            * (-0.5
+                + square
+                    * (1.0 / 24.0
+                        + square * (-1.0 / 720.0 + square * (1.0 / 40_320.0 + square * (-1.0 / 3_628_800.0 + square / 479_001_600.0)))));
     (cosine * cosine - sine * sine, 2.0 * sine * cosine)
 }
 
 /// 1/ln 2 and ln 2 in two parts, the first with zeros enough at its end for an exact product by an exponent.
 const LN_2_HIGH: f64 = 6.931_471_803_691_238e-1;
 const LN_2_LOW: f64 = 1.908_214_929_270_587_7e-10;
+
+/// 1 / (first + step × index): the shares of the terms of a series, worked out beforehand as a division is slow.
+const fn shares<const COUNT: usize>(first: usize, step: usize) -> [f64; COUNT] {
+    let mut shares = [0.0; COUNT];
+    let mut index = 0;
+    while index < COUNT {
+        shares[index] = 1.0 / (first + step * index) as f64;
+        index += 1;
+    }
+    shares
+}
+
+/// Each term of the sine and of the cosine against the one before: 1 / (n (n + 1)).
+const fn shares_of_pairs<const COUNT: usize>(first: usize) -> [f64; COUNT] {
+    let mut shares = [0.0; COUNT];
+    let mut index = 0;
+    while index < COUNT {
+        let order = first + 2 * index;
+        shares[index] = 1.0 / (order * (order + 1)) as f64;
+        index += 1;
+    }
+    shares
+}
+
+const SHARES_OF_EXP: [f64; 13] = shares(1, 1);
+const SHARES_OF_LN: [f64; 11] = shares(3, 2);
+const SHARES_OF_SINE: [f64; 8] = shares_of_pairs(2);
+const SHARES_OF_COSINE: [f64; 9] = shares_of_pairs(1);
 
 /// eˣ, within 2 units of the last place.
 pub fn exp(x: f64) -> f64 {
@@ -145,7 +180,7 @@ pub fn exp(x: f64) -> f64 {
     let steps = x * std::f64::consts::LOG2_E;
     let whole = (if steps < 0.0 { steps - 0.5 } else { steps + 0.5 }) as i64;
     let rest = (x - whole as f64 * LN_2_HIGH) - whole as f64 * LN_2_LOW;
-    let series = (1..=13).rev().fold(1.0, |sum, order| 1.0 + sum * rest / order as f64);
+    let series = SHARES_OF_EXP.iter().rev().fold(1.0, |sum, share| 1.0 + sum * rest * share);
     series * f64::from_bits(((whole + 1023) as u64) << 52)
 }
 
@@ -166,7 +201,7 @@ pub fn ln(value: f64) -> f64 {
     let mantissa = f64::from_bits((bits - (exponent << 52)) as u64);
     let ratio = (mantissa - 1.0) / (mantissa + 1.0);
     let square = ratio * ratio;
-    let series = (1..=11).rev().fold(0.0, |sum, order| (sum + 1.0 / (2 * order + 1) as f64) * square);
+    let series = SHARES_OF_LN.iter().rev().fold(0.0, |sum, share| (sum + share) * square);
     let exponent = exponent as f64;
     exponent * LN_2_HIGH + (2.0 * ratio + (2.0 * ratio * series + exponent * LN_2_LOW))
 }
@@ -177,8 +212,8 @@ pub fn sin_cos(angle: f64) -> (f64, f64) {
     let quarters = (if steps < 0.0 { steps - 0.5 } else { steps + 0.5 }) as i64;
     let rest = (angle - quarters as f64 * 1.570_796_326_734_125_6) - quarters as f64 * 6.077_100_506_506_192e-11;
     let square = rest * rest;
-    let sine = rest * (1..=8).rev().fold(1.0, |sum, order| 1.0 - sum * square / (2 * order * (2 * order + 1)) as f64);
-    let cosine = (1..=9).rev().fold(1.0, |sum, order| 1.0 - sum * square / ((2 * order - 1) * 2 * order) as f64);
+    let sine = rest * SHARES_OF_SINE.iter().rev().fold(1.0, |sum, share| 1.0 - sum * square * share);
+    let cosine = SHARES_OF_COSINE.iter().rev().fold(1.0, |sum, share| 1.0 - sum * square * share);
     match quarters & 3 {
         0 => (sine, cosine),
         1 => (cosine, -sine),
@@ -201,8 +236,15 @@ mod tests {
             let (sine, cosine) = sin_cos(x * 11.0);
             assert!((sine - (x * 11.0).sin()).abs() < 1e-14 && (cosine - (x * 11.0).cos()).abs() < 1e-14, "sin {x}");
             let short = x as f32 * 0.2;
-            assert!((exp_f32(short) as f64 / (short as f64).exp() - 1.0).abs() < 4e-7 || short < -80.0 || short > 80.0, "short exp {short}");
-            assert!((ln_f32(positive as f32) as f64 - (positive as f32 as f64).ln()).abs() < 4e-7 * positive.ln().abs().max(1.0) || positive > 1e38 || positive < 1e-37);
+            assert!(
+                (exp_f32(short) as f64 / (short as f64).exp() - 1.0).abs() < 4e-7 || short < -80.0 || short > 80.0,
+                "short exp {short}"
+            );
+            assert!(
+                (ln_f32(positive as f32) as f64 - (positive as f32 as f64).ln()).abs() < 4e-7 * positive.ln().abs().max(1.0)
+                    || positive > 1e38
+                    || positive < 1e-37
+            );
             let (cosine, sine) = turn_f32(x);
             let angle = std::f64::consts::TAU * x;
             assert!((cosine as f64 - angle.cos()).abs() < 5e-7 && (sine as f64 - angle.sin()).abs() < 5e-7, "turn {x}");
@@ -222,9 +264,11 @@ mod tests {
             let (sine, cosine) = sin_cos(x);
             let (turned, other) = turn_f32(x);
             let short = [exp_f32(x as f32), ln_f32(x.abs() as f32 + 0.1), turned, other].map(|value| value.to_bits() as u64);
-            [exp(x).to_bits(), ln(x.abs() + 0.1).to_bits(), sine.to_bits(), cosine.to_bits(), key(&short)].iter().fold(state, |state, word| mix(state ^ word))
+            [exp(x).to_bits(), ln(x.abs() + 0.1).to_bits(), sine.to_bits(), cosine.to_bits(), key(&short)]
+                .iter()
+                .fold(state, |state, word| mix(state ^ word))
         });
-        assert_eq!((of_rows, of_functions), (0x1d24_527c_a36b_50c4, 0xc06a_f2e4_31ae_b9d6), "{of_rows:#x}, {of_functions:#x}");
+        assert_eq!((of_rows, of_functions), (0x1d24_527c_a36b_50c4, 0xf942_421c_b866_ea73), "{of_rows:#x}, {of_functions:#x}");
     }
 
     #[test]
