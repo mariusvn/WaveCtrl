@@ -27,6 +27,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("December", "décembre"),
     ("No radar of your side in this recording: the scope stays empty", "Aucun radar de votre camp dans cet enregistrement : l'écran reste vide"),
     ("Taken back where you stopped, at {time}", "Repris où vous vous étiez arrêté, à {time}"),
+    ("No flight plan came with this mission: flights are tracks, with the code they answer", "Pas de plan de vol avec cette mission : les vols sont des pistes, avec le code qu'ils répondent"),
     ("No flight plan came with this recording: flights are tracks, with the code they answer", "Pas de plan de vol avec cet enregistrement : les vols sont des pistes, avec le code qu'ils répondent"),
     ("What you did on this recording could not be read: {error}", "Ce que vous aviez fait sur cet enregistrement n'a pas pu être lu : {error}"),
     ("What you did on this recording was damaged on the disk; the file is kept as {file}", "Ce que vous aviez fait sur cet enregistrement était abîmé sur le disque ; le fichier est gardé : {file}"),

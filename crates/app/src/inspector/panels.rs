@@ -88,7 +88,7 @@ fn radar(app: &mut App, ui: &mut Ui) {
             (tr!("Turns in"), tr!("{seconds} s", seconds = i18n::format_decimal(sheet.turn_s, 1))),
             (tr!("Known to see"), reference),
         ] {
-            widgets::pair(ui, 78.0, label, &value, theme::TEXT);
+            widgets::pair(ui, 86.0, label, &value, theme::TEXT);
         }
     });
     draw_pattern(ui, Rect::from_min_size(pos2(ui.max_rect().right() - PATTERN.x - 8.0, top - 4.0), PATTERN), &sheet.pattern);

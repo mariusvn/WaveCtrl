@@ -29,7 +29,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Never known", "Jamais connue"),
     ("{distance} NM, up to {height}", "{distance} NM, jusqu'à {height}"),
     ("none", "aucun"),
-    ("Kind", "Genre"),
+    ("Kind", "Type"),
     ("Turns in", "Tourne en"),
     ("Echoes", "Échos"),
     ("Transponder", "Transpondeur"),

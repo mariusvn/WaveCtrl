@@ -14,7 +14,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Height", "Hauteur"),
     ("{speed} kt", "{speed} kt"),
     ("nothing", "rien"),
-    ("Why not", "Pourquoi pas"),
+    ("Why not", "Raison"),
     ("Missing", "Il manque"),
     ("{radar}, last {count} turns, against what it needs", "{radar}, {count} derniers tours, face à ce qu'il faut"),
     ("never seen", "jamais vu"),
