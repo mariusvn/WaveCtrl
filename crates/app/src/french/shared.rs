@@ -97,6 +97,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Shared, hosted by {host}, {delay} ms", "Partagé, hôte {host}, {delay} ms"),
     ("Shared by a server, {delay} ms", "Partagé par un serveur, {delay} ms"),
     ("The host began another mission: you keep your position", "L'hôte a commencé une autre mission : vous gardez votre position"),
+    ("The host began another mission: choose a position there", "L'hôte a commencé une autre mission : choisissez-y une position"),
     ("No news of the host", "Aucune nouvelle de l'hôte"),
     ("The traffic goes on by prediction. What you do now waits.", "Le trafic continue par prédiction. Ce que vous faites attend."),
     ("No radar picture", "Plus d'image radar"),

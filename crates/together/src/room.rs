@@ -214,8 +214,18 @@ impl Room {
     }
 
     /// What is left when another mission begins: people, posts and what they agreed on. The tracks of the former one mean nothing any more.
-    pub fn for_another_mission(&mut self) {
+    /// `first`: what the mission comes with. On another map the posts and the areas are its own, and one keeps those that are there too.
+    pub fn for_another_mission(&mut self, first: Room, is_same_map: bool) {
         self.steps.clear();
+        self.plans = first.plans;
+        if !is_same_map {
+            (self.positions, self.areas, self.fields) = (first.positions, first.areas, first.fields);
+            self.marks.clear();
+            for member in &mut self.members {
+                member.positions.retain(|code| self.positions.iter().any(|position| position.code == *code));
+            }
+            return;
+        }
         self.marks.retain(|mark| mark.kind != MarkKind::Here);
         for area in &mut self.areas {
             (area.state, area.until_s, area.asked_by) = (Default::default(), None, None);
@@ -229,5 +239,32 @@ impl Room {
             To::Everybody => true,
             To::Position(code) => self.answering(code).is_some_and(|member| member.id == id),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn post(code: &str) -> Position {
+        Position { code: code.into(), name: code.into(), ..Position::default() }
+    }
+
+    fn area(name: &str) -> Area {
+        Area { name: name.into(), state: picture::AreaState::Hot, ..Area::default() }
+    }
+
+    #[test]
+    fn on_another_map_the_areas_and_the_posts_are_its_own() {
+        let member = Member { id: 1, positions: vec!["NT".into(), "GC".into()], ..Member::default() };
+        let former = Room { positions: vec![post("NT"), post("GC")], areas: vec![area("R-61A")], members: vec![member], marks: vec![Mark { kind: MarkKind::Zone, ..Mark::default() }], ..Room::default() };
+        let first = Room { positions: vec![post("GC"), post("ST")], ..Room::default() };
+        let mut same = former.clone();
+        same.for_another_mission(first.clone(), true);
+        assert_eq!((same.areas[0].name.as_str(), same.areas[0].state, same.marks.len(), same.members[0].positions.len()), ("R-61A", picture::AreaState::Cold, 1, 2));
+        let mut other = former;
+        other.for_another_mission(first, false);
+        assert!(other.areas.is_empty() && other.marks.is_empty() && other.positions.len() == 2);
+        assert_eq!(other.members[0].positions, ["GC"]);
     }
 }

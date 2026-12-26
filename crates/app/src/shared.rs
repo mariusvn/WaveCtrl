@@ -387,7 +387,13 @@ fn follow_joining(app: &mut App, ctx: &egui::Context) {
 fn opened(app: &mut App, is_first: bool) {
     use crate::mode::{Mode, Panel};
     if !is_first {
-        app.status = Some((tr!("The host began another mission: you keep your position").to_string(), false));
+        app.shared.placed_for = None;
+        if view(app).is_some_and(|shared| shared.own().is_none()) {
+            app.status = Some((tr!("The host began another mission: choose a position there").to_string(), false));
+            positions_dialog(app);
+        } else {
+            app.status = Some((tr!("The host began another mission: you keep your position").to_string(), false));
+        }
         return;
     }
     app.mode = Mode::Control;

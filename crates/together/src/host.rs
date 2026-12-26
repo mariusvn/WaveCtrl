@@ -474,8 +474,8 @@ impl Desk {
                     place.room = Room { name: place.room.name.clone(), members: std::mem::take(&mut place.room.members), next_number: first.next_number.max(1), ..first };
                 }
                 first => {
-                    place.room.for_another_mission();
-                    place.room.plans = first.map(|first| first.plans).unwrap_or_default();
+                    let is_same_map = place.mission.as_ref().is_some_and(|former| former.chart.name == mission.chart.name && former.placement == mission.placement);
+                    place.room.for_another_mission(first.unwrap_or_default(), is_same_map);
                 }
             }
         }
