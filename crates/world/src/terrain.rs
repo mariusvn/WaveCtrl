@@ -1,6 +1,7 @@
 //! Heights of the ground on a regular grid.
 
 use crate::Flat;
+use std::sync::Arc;
 
 const MAGIC: &[u8; 8] = b"WCTERR01";
 const HEADER_BYTES: usize = 40;
@@ -8,6 +9,7 @@ const HEADER_BYTES: usize = 40;
 const MAX_SIDE_CELLS: u32 = 32_768;
 const MAX_EXTENT_M: f64 = 1e8;
 
+/// A copy shares the heights: it costs nothing.
 #[derive(Clone, Debug)]
 pub struct Terrain {
     columns: usize,
@@ -16,7 +18,7 @@ pub struct Terrain {
     south_m: f64,
     cell_m: f64,
     /// Row by row from the south, each from the west; empty when the ground is flat.
-    heights: Vec<i16>,
+    heights: Arc<[i16]>,
 }
 
 impl Terrain {
@@ -55,12 +57,12 @@ impl Terrain {
     /// `heights` row by row from the south, each from the west; the first one stands at `west_m`, `south_m`. Two of each at least.
     pub fn from_heights(columns: usize, rows: usize, west_m: f64, south_m: f64, cell_m: f64, heights: Vec<i16>) -> Terrain {
         assert!(columns > 1 && rows > 1 && heights.len() == columns * rows, "{columns} by {rows} heights expected, not {}", heights.len());
-        Terrain { columns, rows, west_m, south_m, cell_m, heights }
+        Terrain { columns, rows, west_m, south_m, cell_m, heights: heights.into() }
     }
 
     /// Height 0 everywhere: for a recording that comes without its terrain.
     pub fn flat() -> Terrain {
-        Terrain { columns: 0, rows: 0, west_m: 0.0, south_m: 0.0, cell_m: 1.0, heights: Vec::new() }
+        Terrain { columns: 0, rows: 0, west_m: 0.0, south_m: 0.0, cell_m: 1.0, heights: Arc::default() }
     }
 
     pub fn is_flat(&self) -> bool {
@@ -178,5 +180,11 @@ mod tests {
         let terrain = Terrain::flat();
         assert!(terrain.is_flat());
         assert_eq!(terrain.height_m([12_345.0, -6_789.0]), 0.0);
+    }
+
+    #[test]
+    fn a_copy_shares_the_heights() {
+        let terrain = Terrain::from_heights(2, 2, 0.0, 0.0, 10.0, vec![1, 2, 3, 4]);
+        assert_eq!(terrain.clone().heights().as_ptr(), terrain.heights().as_ptr());
     }
 }
