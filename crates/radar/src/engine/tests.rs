@@ -225,6 +225,22 @@ fn two_aircraft_side_by_side_are_one_echo_and_apart_two() {
 }
 
 #[test]
+fn whoever_gave_the_echo_that_goes_with_an_answer_was_detected() {
+    let pair = [Flight { squawks: vec![(0.0, Some(4201))], ..Flight::default() }, Flight { altitude_m: 3010.0, ..Flight::default() }];
+    let sky = Sky::new("Approach", &pair);
+    let detections = |turn: u64| {
+        sky.with_looks(turn, |looks| {
+            let mut findings = Findings::default();
+            OurModel.observe(looks, &mut findings);
+            assert_eq!(findings.plots.len(), 1, "the two are one echo, and it goes with the answer");
+            findings.detected
+        })
+    };
+    let of_the_silent_one = (0..50).filter(|&turn| detections(turn).contains(&1)).count();
+    assert!((10..=40).contains(&of_the_silent_one), "{of_the_silent_one}");
+}
+
+#[test]
 fn the_height_of_two_echoes_in_one_is_that_of_their_middle() {
     let at = |altitude_m: f64| Flight { altitude_m, range_nm: 30.0, ..Flight::default() };
     let sky = Sky::new("FPS-117", &[at(4000.0), at(7000.0)]);

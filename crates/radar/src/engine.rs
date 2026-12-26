@@ -299,7 +299,7 @@ impl Detector for OurModel {
             for (answer, (asked, &index)) in work.answers.iter().zip(work.asked.iter().zip(&askers)) {
                 if answer.is_heard {
                     findings.detected.push(index);
-                    join(&looks[index], asked, answer, &mut seen, &mut findings.plots);
+                    join(&looks[index], asked, answer, &mut seen, findings);
                 }
             }
             for Seen { look, plot } in seen {
@@ -604,7 +604,7 @@ fn turning<'a>(look: &'a Look, machine: &'a Machine, echoing: &'a Echoing) -> Op
 }
 
 /// An answer goes with the echo of the same place, or makes a plot by itself.
-fn join(look: &Look, asked: &Asked, answer: &answer::Answer, seen: &mut Vec<Seen>, plots: &mut Vec<Plot>) {
+fn join(look: &Look, asked: &Asked, answer: &answer::Answer, seen: &mut Vec<Seen>, findings: &mut Findings) {
     let radar = look.model.radar;
     let (range_m, bearing_deg) = ((asked.slant_range_m + answer.range_error_m).max(NEAREST_M), asked.bearing_deg + answer.bearing_error_deg);
     let (sine, cosine) = bearing_deg.to_radians().sin_cos();
@@ -623,8 +623,13 @@ fn join(look: &Look, asked: &Asked, answer: &answer::Answer, seen: &mut Vec<Seen
         is_near.then_some(along_m + across_m)
     };
     let nearest = (0..seen.len()).filter_map(|index| Some((index, near_m(&seen[index].plot)?))).min_by(|a, b| a.1.total_cmp(&b.1));
-    let echo = nearest.map(|(index, _)| seen.remove(index).plot);
-    plots.push(Plot {
+    let echo = nearest.map(|(index, _)| {
+        // it may be the echo of a neighbour, which the radar has then detected too
+        let Seen { look, plot } = seen.remove(index);
+        findings.detected.push(look);
+        plot
+    });
+    findings.plots.push(Plot {
         time_s: look.time_s,
         radar: look.radar,
         antenna: look.antenna,
