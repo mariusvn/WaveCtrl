@@ -143,9 +143,10 @@ impl<'a> Lookout<'a> {
         }
     }
 
-    fn sweep(&self, antenna: Antenna, from_s: f64, to_s: f64, beam: u32) -> Sweep<'a> {
+    /// `beam_deg`: where the first beam is at `from_s`; `beam`: which one of them.
+    fn sweep(&self, antenna: Antenna, (from_s, to_s, beam_deg): (f64, f64, f64), beam: u32) -> Sweep<'a> {
         let site = &self.stage.sites[self.radar];
-        let from_deg = self.beams.beam_deg(from_s) + self.beams.origin_deg(antenna.facing_deg) + self.beams.spacing_deg * beam as f64;
+        let from_deg = beam_deg + self.beams.origin_deg(antenna.facing_deg) + self.beams.spacing_deg * beam as f64;
         Sweep {
             from_s,
             to_s,
@@ -164,11 +165,13 @@ impl<'a> Lookout<'a> {
     /// Those of all its beams until `to_s`; before turning them there.
     fn false_plots(&self, from_s: f64, to_s: f64, detector: &dyn Detector, plots: &mut Vec<Plot>) {
         let Some(antenna) = self.antenna else { return };
-        for beam in 0..self.beams.count() {
-            let sweep = self.sweep(antenna, from_s, to_s, beam);
-            let known = plots.len();
-            detector.false_plots(&sweep, plots);
-            plots[known..].iter_mut().for_each(|plot| plot.false_per_m2 = detector.false_plots_per_m2(&sweep, plot.slant_range_m, plot.outwards) as f32);
+        for stroke in self.beams.strokes(from_s, to_s) {
+            for beam in 0..self.beams.count() {
+                let sweep = self.sweep(antenna, stroke, beam);
+                let known = plots.len();
+                detector.false_plots(&sweep, plots);
+                plots[known..].iter_mut().for_each(|plot| plot.false_per_m2 = detector.false_plots_per_m2(&sweep, plot.slant_range_m, plot.outwards) as f32);
+            }
         }
     }
 
@@ -315,7 +318,7 @@ fn look(lookout: &Lookout, detector: &dyn Detector, passes: &[&Pass]) -> Finding
     let mut findings = Findings::default();
     detector.observe(&looks, &mut findings);
     if let Some(first) = passes.first() {
-        let sweep = lookout.sweep(first.antenna, first.time_s, first.time_s, 0);
+        let sweep = lookout.sweep(first.antenna, (first.time_s, first.time_s, lookout.beams.beam_deg(first.time_s)), 0);
         findings.plots.iter_mut().for_each(|plot| plot.false_per_m2 = detector.false_plots_per_m2(&sweep, plot.slant_range_m, plot.outwards) as f32);
     }
     findings
@@ -576,6 +579,26 @@ mod tests {
         assert!(made_up.iter().all(|plot| plot.false_per_m2 == 0.5) && true_ones.iter().all(|plot| plot.false_per_m2 == 0.0));
         // 37 degrees and a kilometre apart, each with the next
         assert!(true_ones.iter().any(|plot| plot.chance > 1.0));
+    }
+
+    /// The ground of the sample, seen by the second radar of a side: its beam starts anywhere.
+    #[test]
+    fn the_false_plots_of_a_sector_come_from_where_it_looks() {
+        let trailer = |id: u64| Object { id: ObjectId(id), kind: "Patriot str".into(), side: Some(Side::Blue), samples: vec![Sample::new(0.0, [0.0, 0.0], 0.0, 20.0)], ..Object::default() };
+        let recording = Recording { duration_s: 60.0, objects: vec![trailer(1), trailer(2)], ..Recording::default() };
+        let stations = crate::sites::stations(&recording, &[], Side::Blue);
+        let terrain = Terrain::parse(include_bytes!("../../../samples/senaki.terrain")).unwrap();
+        let stage = Stage::new(Arc::new(World { recording, terrain, stations, airports: Vec::new() }), Side::Blue);
+        for radar in 0..2 {
+            let mut plots = Vec::new();
+            for number in 0..14 {
+                let mut stream = Stream::new(number);
+                stream.advance(&stage, &OurModel, radar, u64::MAX, None);
+                plots.extend(stream.plots.into_iter().map(|(_, plot)| (plot.outwards[0].atan2(plot.outwards[1]).to_degrees() - 20.0 + 180.0).rem_euclid(360.0) - 180.0));
+            }
+            let (left, right) = plots.iter().fold((0.0f64, 0.0f64), |(left, right), &aside_deg| (left.min(aside_deg), right.max(aside_deg)));
+            assert!(plots.len() > 100 && left >= -45.0 && right <= 45.0 && left < -30.0 && right > 30.0, "radar {radar}: {} from {left} to {right}", plots.len());
+        }
     }
 
     /// Computed in one go, or tick after tick as a mission does.
