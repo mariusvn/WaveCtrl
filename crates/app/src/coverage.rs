@@ -2,6 +2,7 @@
 //! their radars are, what they can do, and the map of the terrain. The truth about aircraft is not read here.
 
 mod chance;
+mod outline;
 mod profile;
 
 use crate::app::App;
@@ -122,7 +123,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     refresh(app);
     if app.coverage.shown == Shown::Chance {
-        app.polar_layers = chance::layer(app, ui.ctx()).into_iter().collect();
+        app.polar_layers = chance::layers(app, ui.ctx());
     }
     exchange_scopes(app);
     if !app.is_view_placed {
@@ -145,6 +146,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         && let Some(at) = response.interact_pointer_pos()
     {
         app.coverage.point = Some(app.view.to_flat(at));
+    }
+    if app.coverage.shown == Shown::Chance
+        && let Some(place) = response.hover_pos().map(|pointer| app.view.to_flat(pointer))
+        && chance::is_between_lobes(app, ui.ctx(), place)
+    {
+        response.clone().on_hover_text_at_pointer(tr!("The wave bounced off the ground cancels it here"));
     }
     if app.session.is_some() {
         altitude_slider(app, ui, response.rect);
@@ -328,7 +335,11 @@ fn point_lines(app: &mut App, ctx: &egui::Context) -> (String, Option<String>) {
     // not worked out yet
     let Some(seen) = seen.iter().find(|seen| seen.radar == chosen) else { return Default::default() };
     let Some(above) = seen.above else { return (tr!("Out of range of {radar}", radar = name), None) };
-    let from = above.half_from_m.map_or_else(|| tr!("At no altitude 1 turn in 2").to_string(), |from_m| tr!("1 turn in 2 from {height}", height = widgets::feet(from_m / METRES_PER_FOOT)));
+    let from = match (seen.again_from_m, above.half_from_m) {
+        (Some(again_from_m), _) => tr!("between two lobes here; seen again from {height}", height = widgets::feet(again_from_m / METRES_PER_FOOT)),
+        (None, Some(from_m)) => tr!("First seen from {height}, 1 turn in 2", height = widgets::feet(from_m / METRES_PER_FOOT)),
+        (None, None) => tr!("At no altitude 1 turn in 2").to_string(),
+    };
     (tr!("{radar}: {chance}", radar = name, chance = chance::chance_text(above.chance, &widgets::feet(app.coverage.altitude_ft))), Some(from))
 }
 
@@ -528,7 +539,7 @@ fn chosen_point_by_chance(app: &mut App, ui: &mut Ui) {
     };
     let rows: Vec<Vec<Cell>> = seen.iter().map(row).collect();
     let selected = seen.iter().position(|seen| seen.radar == app.coverage.chosen_radar);
-    let columns = [Column::left(tr!("Radar"), 140.0), Column::right(tr!("1 turn in 2 from"), 120.0), Column::right(tr!("At {height}", height = widgets::feet(app.coverage.altitude_ft)), 120.0)];
+    let columns = [Column::left(tr!("Radar"), 140.0), Column::right(tr!("First seen from"), 120.0), Column::right(tr!("At {height}", height = widgets::feet(app.coverage.altitude_ft)), 120.0)];
     if let Some(clicked) = widgets::table(ui, &columns, &rows, selected) {
         app.coverage.chosen_radar = seen[clicked].radar;
     }

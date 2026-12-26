@@ -26,6 +26,9 @@ struct Peak {
 #[derive(Default)]
 pub(super) struct Scratch {
     smooth: Vec<f32>,
+    amplitudes: Vec<f32>,
+    /// Middle of each row.
+    beams: Vec<f64>,
     peaks: Vec<Peak>,
 }
 
@@ -39,7 +42,9 @@ impl Receiver {
         if !map.score.iter().any(|score| *score > 1.0) {
             return;
         }
-        self.smooth(map, &mut scratch.smooth);
+        scratch.beams.clear();
+        scratch.beams.extend((0..map.rows).map(|row| self.row_beams(map, row)));
+        self.smooth(map, scratch);
         self.find_peaks(map, scratch);
         for index in 0..scratch.peaks.len() {
             detections.push(self.detection(radar, map, &scratch.peaks, index));
@@ -48,25 +53,28 @@ impl Receiver {
     }
 
     /// Amplitudes over the noise, averaged over half a beam and over the repetition rates, whose filters do not lose the same.
-    fn smooth(&self, map: &Map, smooth: &mut Vec<f32>) {
+    fn smooth(&self, map: &Map, scratch: &mut Scratch) {
+        let Scratch { smooth, amplitudes, beams: middles, .. } = scratch;
+        amplitudes.clear();
+        amplitudes.extend(map.power.iter().map(|power| amplitude(*power)));
         smooth.clear();
         smooth.resize(map.power.len(), 0.0);
         let spacing = 1.0 / self.dwell.rows_per_beam();
         let reach = (spacing * self.dwell.pattern.len() as f64).max(0.5);
         for row in 0..map.rows {
-            let beams = self.row_beams(map, row);
+            let sums = &mut smooth[row * map.cells..(row + 1) * map.cells];
             let mut whole = 0.0;
             for other in 0..map.rows {
-                let weight = (1.0 - (self.row_beams(map, other) - beams).abs() / reach) as f32;
+                let weight = (1.0 - (middles[other] - middles[row]).abs() / reach) as f32;
                 if weight <= 0.0 {
                     continue;
                 }
                 whole += weight;
-                for cell in 0..map.cells {
-                    smooth[row * map.cells + cell] += weight * amplitude(map.power[other * map.cells + cell]);
+                for (sum, amplitude) in sums.iter_mut().zip(&amplitudes[other * map.cells..(other + 1) * map.cells]) {
+                    *sum += weight * amplitude;
                 }
             }
-            smooth[row * map.cells..(row + 1) * map.cells].iter_mut().for_each(|value| *value /= whole);
+            sums.iter_mut().for_each(|value| *value /= whole);
         }
     }
 
@@ -76,7 +84,9 @@ impl Receiver {
         for row in 0..map.rows {
             for cell in 0..map.cells {
                 let own = smooth[map.at(row, cell)];
-                if own <= 0.0 || !self.is_seen_near(map, row, cell) {
+                // most cells fall here
+                let is_under = (cell > 0 && smooth[map.at(row, cell - 1)] >= own) || (cell + 1 < map.cells && smooth[map.at(row, cell + 1)] > own);
+                if own <= 0.0 || is_under {
                     continue;
                 }
                 let is_summit = (row.saturating_sub(1)..(row + 2).min(map.rows)).all(|other_row| {
@@ -86,7 +96,7 @@ impl Receiver {
                         other < own || (other == own && (other_row, other_cell) >= (row, cell))
                     })
                 });
-                if is_summit {
+                if is_summit && is_seen_near(map, &scratch.beams, row, cell) {
                     summits.push(Peak { row, cell, amplitude: own });
                 }
             }
@@ -98,12 +108,6 @@ impl Receiver {
                 scratch.peaks.push(summit);
             }
         }
-    }
-
-    /// Whether the decision was taken at that cell, within half a beam.
-    fn is_seen_near(&self, map: &Map, row: usize, cell: usize) -> bool {
-        let beams = self.row_beams(map, row);
-        (0..map.rows).any(|other| map.score[map.at(other, cell)] > 1.0 && (self.row_beams(map, other) - beams).abs() <= 0.5)
     }
 
     fn are_two(&self, map: &Map, smooth: &[f32], strong: Peak, weak: Peak) -> bool {
@@ -213,9 +217,12 @@ impl Receiver {
         };
         let mut middle = 0.0;
         for step in [0.2, 0.04] {
-            let values: [f64; 9] = std::array::from_fn(|index| fit(middle + (index as f64 - 4.0) * step).0);
-            let best = (1..8).max_by(|a, b| values[*a].total_cmp(&values[*b])).unwrap_or(4);
-            let (before, at, after) = (values[best - 1], values[best], values[best + 1]);
+            let value = |index: usize| fit(middle + (index as f64 - 4.0) * step).0;
+            let inner: [f64; 7] = std::array::from_fn(|index| value(index + 1));
+            let best = 1 + (0..7).max_by(|a, b| inner[*a].total_cmp(&inner[*b])).unwrap_or(3);
+            // the ends only serve a middle that lies beside them
+            let at = |index: usize| if (1..8).contains(&index) { inner[index - 1] } else { value(index) };
+            let (before, at, after) = (at(best - 1), at(best), at(best + 1));
             let bend = before - 2.0 * at + after;
             let part = if bend < 0.0 { (0.5 * (before - after) / bend).clamp(-1.0, 1.0) } else { 0.0 };
             middle += (best as f64 - 4.0 + part) * step;
@@ -339,6 +346,11 @@ const BEARING_ERROR_BEAMS: f64 = 0.55;
 const RANGE_ERROR_CELLS: [f64; 2] = [1.3, 0.8];
 /// What the rounding of the beam and of the pulse leaves to the strongest echoes.
 const LEAST_ERROR: f64 = 0.01;
+
+/// Whether the decision was taken at that cell, within half a beam; `beams`: the middles of the rows.
+fn is_seen_near(map: &Map, beams: &[f64], row: usize, cell: usize) -> bool {
+    (0..map.rows).any(|other| map.score[map.at(other, cell)] > 1.0 && (beams[other] - beams[row]).abs() <= 0.5)
+}
 
 /// Amplitude over the noise.
 fn amplitude(power: f32) -> f32 {

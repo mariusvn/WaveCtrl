@@ -139,7 +139,7 @@ impl Replay {
         self.end_s = self.end_s.max(settled_s);
         let old_s = self.end_s - FULL_DETAIL_S;
         if old_s - self.thinned_until_s >= THIN_EVERY_S {
-            Arc::make_mut(&mut self.stage.world).recording.thin(self.thinned_until_s, old_s);
+            self.stage.thin(self.thinned_until_s, old_s);
             // a line between two samples begins before
             self.front.doubt(self.thinned_until_s - THIN_EVERY_S);
             self.thinned_until_s = old_s;
@@ -258,13 +258,9 @@ impl Replay {
     /// aircraft now: a pilot parked beside the runway is not the one who lands.
     pub fn track_of(&self, id: ObjectId, picture: &Picture) -> Option<u32> {
         let index = self.stage.flyers.iter().position(|flyer| flyer.id == id)?;
-        let is_seen_by = |(radar, site): (usize, &Site)| {
-            let last_seen_s = f64::from(self.now.last_seen_s[radar][index]);
-            picture.time_s - last_seen_s <= SEEN_LATELY_TURNS * site.model.turn_s + SEEN_LATELY_MARGIN_S
-        };
         let aircraft = &self.stage.world.recording.objects[self.stage.flyers[index].object];
         let place = aircraft.state_at(picture.time_s)?.position;
-        if !self.stage.sites.iter().enumerate().any(is_seen_by) {
+        if !self.is_seen_lately(index, picture.time_s) {
             return None;
         }
         let code = aircraft.squawk_at(picture.time_s);
@@ -273,6 +269,13 @@ impl Replay {
         let gap_m = |track: &Track| distance_m(track.position, place);
         let nearest = picture.tracks.iter().filter(is_possible).min_by(|a, b| gap_m(a).total_cmp(&gap_m(b)))?;
         (gap_m(nearest) < SAME_PLACE_M).then_some(nearest.number)
+    }
+
+    /// A beam found that aircraft within the last turns of its radar.
+    fn is_seen_lately(&self, flyer: usize, time_s: f64) -> bool {
+        self.stage.sites.iter().zip(&self.now.last_seen_s).any(|(site, last_seen_s)| {
+            time_s - f64::from(last_seen_s[flyer]) <= SEEN_LATELY_TURNS * site.model.turn_s + SEEN_LATELY_MARGIN_S
+        })
     }
 
     /// Where an aircraft is on the ground of an airport, if the last picture shows it there.
@@ -296,7 +299,7 @@ impl Replay {
             let is_parked = state.altitude_m - ground_m < PARKED_HEIGHT_M && speed_kt < PARKED_SPEED_KT;
             // everybody on the side knows where their radar aircraft is
             let is_radar = watching.iter().any(|(_, site, antenna)| site.carrier == Some(flyer.object) && antenna.is_ok());
-            if is_parked || is_radar {
+            if is_parked || is_radar || self.is_seen_lately(index, time_s) {
                 continue;
             }
             let by_radar: Vec<(String, Reason)> = watching

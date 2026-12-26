@@ -70,6 +70,8 @@ pub struct Plot {
 
 /// Errors, in standard deviations, by which a plot at the edge of a transponder's range may be inside in truth.
 const EDGE_ERRORS: f64 = 3.0;
+/// Beside the antenna an error may be larger than the distance: no plot is nearer than this, whatever was measured.
+pub(crate) const NEAREST_M: f64 = 1.0;
 /// Of the slant range: an aircraft is never taken to be higher above the antenna than this, or it would have no distance.
 const STEEPEST: f64 = 0.98;
 
@@ -96,8 +98,9 @@ impl Plot {
     /// Where the aircraft is if it flies at that altitude, and how many metres farther it seems for each metre that it flies higher.
     pub(crate) fn place_at(&self, altitude_m: f64) -> (Flat, f64) {
         let level_m = altitude_m - self.antenna.altitude_m;
-        let ground_m = |above_m: f64| (self.slant_range_m * self.slant_range_m - above_m * above_m).max(0.0).sqrt();
-        let most_m = STEEPEST * self.slant_range_m;
+        let slant_range_m = self.slant_range_m.max(NEAREST_M);
+        let ground_m = |above_m: f64| (slant_range_m * slant_range_m - above_m * above_m).max(0.0).sqrt();
+        let most_m = STEEPEST * slant_range_m;
         let above_m = (level_m - drop_m(ground_m(level_m.clamp(-most_m, most_m)))).clamp(-most_m, most_m);
         let distance_m = ground_m(above_m);
         let position = [0, 1].map(|axis| self.antenna.position[axis] + self.outwards[axis] * distance_m);
@@ -146,7 +149,7 @@ pub(crate) fn measure(look: &Look, answer: &Answer) -> Plot {
     let [east, north] = [0, 1].map(|axis| (state.position[axis] - antenna.position[axis]) / ground_m);
     let slant_m = ground_m.hypot(state.altitude_m - antenna.altitude_m - drop_m(ground_m));
     let mut chance = Chance::new([look.radar as u64, look.turn, look.entropy]);
-    let slant_range_m = slant_m + chance.error() * model.error_range_m;
+    let slant_range_m = (slant_m + chance.error() * model.error_range_m).max(NEAREST_M);
     let (sine, cosine) = (chance.error() * model.error_bearing_deg.to_radians()).sin_cos();
 
     let code = look.squawk().filter(|_| answer.has_answered);
@@ -310,5 +313,10 @@ mod tests {
         assert!(measured.place_at(0.0).0[0] > 14_300.0);
         // no height is absurd enough to lose it
         assert!(measured.place_at(50_000.0).0[0] > 1000.0);
+        // nor a range short enough
+        for slant_range_m in [0.0, -36.0] {
+            let (place, farther) = plot(90.0, slant_range_m, None).place_at(6000.0);
+            assert!((0.0..1.0).contains(&place[0]) && farther.is_finite(), "{place:?} {farther}");
+        }
     }
 }

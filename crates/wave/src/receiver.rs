@@ -35,7 +35,11 @@ const SEA_SPREAD_MPS: f64 = 1.0;
 const PATCH_BEAMS: f64 = 1.0;
 const PATCH_CELLS: i64 = 2;
 const NARROW: usize = 32;
+/// Two aircraft side by side.
+const MIDDLE: usize = 48;
 const WIDE: usize = 128;
+const NARROW_TESTED: usize = NARROW - UNTESTED;
+const MIDDLE_TESTED: usize = MIDDLE - UNTESTED;
 
 /// The echo of one aircraft, or of anything else that is a point.
 #[derive(Clone, Copy)]
@@ -111,6 +115,7 @@ pub struct Evidence {
 #[derive(Default)]
 pub struct Workspace {
     narrow: Tile<NARROW>,
+    middle: Tile<MIDDLE>,
     wide: Tile<WIDE>,
     map: Map,
     met_beams: Vec<f64>,
@@ -257,11 +262,16 @@ impl Receiver {
         self.cell_m
     }
 
-    /// Whether two aircraft must be in the same look: closer than that, one changes what the radar makes of the other.
+    /// How far from an aircraft another one still changes what the radar makes of it: along the ray in metres, and across it in degrees.
+    pub fn reach(&self) -> (f64, f64) {
+        ((kernel::MARGIN + 3) as f64 * self.cell_m, 2.5 * self.beam_width_deg)
+    }
+
+    /// Whether two aircraft must be in the same look: closer than `reach`.
     pub fn are_together(&self, one: (f64, f64), other: (f64, f64)) -> bool {
         let ((one_m, one_deg), (other_m, other_deg)) = (one, other);
         let apart_deg = (one_deg - other_deg + 180.0).rem_euclid(360.0) - 180.0;
-        (one_m - other_m).abs() < (kernel::MARGIN + 3) as f64 * self.cell_m && apart_deg.abs() < 2.5 * self.beam_width_deg
+        (one_m - other_m).abs() < self.reach().0 && apart_deg.abs() < self.reach().1
     }
 
     /// The pulses and the cells to play for aircraft at these places (range in metres, bearing in degrees), the first being met during that
@@ -280,7 +290,7 @@ impl Receiver {
         let rows = (self.dwell.first_row_from(beams(right_deg) + reach) - first_row).max(1) as usize;
         let (near, far) = ((near_m / self.cell_m).round() as i64, (far_m / self.cell_m).round() as i64);
         let wanted = far - near + 1 + 2 * PATCH_CELLS;
-        let narrow = (NARROW - UNTESTED) as i64;
+        let narrow = NARROW_TESTED as i64;
         let (first_cell, cells) =
             if wanted <= narrow { ((near + far).div_euclid(2) - narrow / 2, narrow) } else { (near - PATCH_CELLS, wanted) };
         Patch { first_row, rows, first_cell, cells: cells as usize, middle_beams: beams(0.5 * (left_deg + right_deg)) }
@@ -322,18 +332,24 @@ impl Receiver {
         Wanted { filters, wants_raw, leaves_still_out }: Wanted,
         workspace: &mut Workspace,
     ) {
-        let Workspace { narrow, wide, map, met_beams, .. } = workspace;
+        let Workspace { narrow, middle, wide, map, met_beams, .. } = workspace;
         met_beams.clear();
         met_beams.extend(returns.iter().map(|one| self.beams_near(patch.middle_beams, one.bearing_deg)));
         map.reset(patch.first_row, patch.rows, patch.first_cell, patch.cells, filters, wants_raw);
-        let job = Job { radar, first_row: patch.first_row, rows: patch.rows, returns, met_beams, ground, wants_raw, leaves_still_out };
+        let job = Job { radar, first_row: patch.first_row, rows: patch.rows, returns, met_beams, ground, wants_raw, leaves_still_out, reach: 0 };
         let margin = kernel::MARGIN as i64;
-        if patch.cells <= NARROW - UNTESTED {
+        if patch.cells <= NARROW_TESTED {
             kernel::play(self, &job, patch.first_cell - margin, narrow, map);
             return;
         }
+        let job = Job { reach: WIDE, ..job };
         for first in (0..patch.cells).step_by(WIDE - UNTESTED) {
-            kernel::play(self, &job, patch.first_cell + first as i64 - margin, wide, map);
+            let first_cell = patch.first_cell + first as i64 - margin;
+            match patch.cells - first {
+                ..=NARROW_TESTED => kernel::play(self, &job, first_cell, narrow, map),
+                ..=MIDDLE_TESTED => kernel::play(self, &job, first_cell, middle, map),
+                _ => kernel::play(self, &job, first_cell, wide, map),
+            }
         }
     }
 

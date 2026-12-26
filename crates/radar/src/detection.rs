@@ -30,6 +30,7 @@ pub struct Antenna {
 }
 
 /// One radar whose beam passes over one aircraft.
+#[derive(Clone, Copy)]
 pub struct Look<'a> {
     pub time_s: f64,
     /// Turns of the radar since second 0.

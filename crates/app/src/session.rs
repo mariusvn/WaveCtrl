@@ -263,7 +263,7 @@ pub fn build(files: Files, chart: &Chart, side: Side) -> Result<Opened, String> 
         }
     }
     let airports = placed.airfields.iter().map(|airfield| Airport { position: airfield.position, elevation_m: airfield.elevation_ft * METRES_PER_FOOT }).collect();
-    let world = World { recording, terrain, stations, airports };
+    let world = World { recording, terrain: terrain.with_sea(&placed.sea), stations, airports };
     Ok(Opened {
         path: files.path,
         key: files.key,
@@ -364,7 +364,12 @@ impl Opened {
         if let Some(time_s) = self.resumes_at_s() {
             return Some((tr!("Taken back where you stopped, at {time}", time = clock_text(start_unix_s, time_s)), false));
         }
-        self.exercise.plans.is_empty().then(|| (tr!("No flight plan came with this recording: flights are tracks, with the code they answer").to_string(), false))
+        let without_plans = if self.mission.is_some() {
+            tr!("No flight plan came with this mission: flights are tracks, with the code they answer")
+        } else {
+            tr!("No flight plan came with this recording: flights are tracks, with the code they answer")
+        };
+        self.exercise.plans.is_empty().then(|| (without_plans.to_string(), false))
     }
 }
 

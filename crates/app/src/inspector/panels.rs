@@ -9,6 +9,7 @@ use crate::control::radars::kind_text;
 use crate::debrief::words;
 use crate::mode::Panel;
 use crate::widgets::{self, Cell, Column, GOOD};
+use egui::scroll_area::ScrollBarVisibility;
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use i18n::tr;
 use picture::geometry::{METRES_PER_NM, MPS_PER_KNOT, bearing_deg, distance_m};
@@ -84,7 +85,7 @@ fn radar(app: &mut App, ui: &mut Ui) {
         let rows = [
             (tr!("Wave"), format!("{wave}, {}", tr!("{frequency} MHz", frequency = i18n::group_digits(sheet.frequency_mhz.round() as i64)))),
             (tr!("Power"), power),
-            (tr!("Pulses"), tr!("{rate} a second", rate = rates.join(", "))),
+            (tr!("Pulses"), tr!("{rate} /s", rate = rates.join(", "))),
             (tr!("Beam"), tr!("{width}° wide, {height}° high", width = i18n::format_decimal(sheet.beam_width_deg, 1), height = i18n::format_decimal(sheet.beam_height_deg, 1))),
             (tr!("Turns in"), tr!("{seconds} s", seconds = i18n::format_decimal(sheet.turn_s, 1))),
             (tr!("Known to see"), reference),
@@ -99,7 +100,7 @@ fn radar(app: &mut App, ui: &mut Ui) {
         ];
         for ((label, value), tooltip) in rows.into_iter().zip(tooltips) {
             let top = ui.cursor().min;
-            widgets::pair(ui, 78.0, label, &value, theme::TEXT);
+            widgets::pair(ui, 86.0, label, &value, theme::TEXT);
             let row = Rect::from_min_max(top, pos2(top.x + width, ui.cursor().min.y));
             ui.interact(row, ui.id().with(("sheet", label)), Sense::hover()).on_hover_text(tooltip);
         }
@@ -160,6 +161,17 @@ enum Seen {
     ByNone,
 }
 
+impl Seen {
+    /// Under "Seen".
+    fn text(self) -> &'static str {
+        match self {
+            Seen::Here => tr!("Yes"),
+            Seen::ByAnother => tr!("by another"),
+            Seen::ByNone => tr!("by none"),
+        }
+    }
+}
+
 struct InRange {
     aim: Aim,
     name: String,
@@ -194,9 +206,9 @@ fn aircraft(app: &mut App, ui: &mut Ui) {
     }
     let row = |one: &InRange| {
         let (name, seen) = match one.seen {
-            Seen::Here => (Cell::new(&one.name), Cell::new(tr!("Yes"))),
-            Seen::ByAnother => (Cell::new(&one.name), Cell::weak(tr!("by another"))),
-            Seen::ByNone => (Cell::colored(&one.name, app.theme.unseen), Cell::weak(tr!("by none"))),
+            Seen::Here => (Cell::new(&one.name), Cell::new(one.seen.text())),
+            Seen::ByAnother => (Cell::new(&one.name), Cell::weak(one.seen.text())),
+            Seen::ByNone => (Cell::colored(&one.name, app.theme.unseen), Cell::weak(one.seen.text())),
         };
         vec![name, Cell::new(charts::miles(one.distance_m)), Cell::new(bearing_text(app, one.bearing_deg)), seen]
     };
@@ -217,11 +229,21 @@ fn choose_aircraft(app: &mut App, ui: &Ui, rect: Rect) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("{}: {chosen}", tr!("Aircraft"))));
     let mut clicked = None;
     const WIDTH: f32 = 210.0;
+    const ROWS_SHOWN: usize = 14;
     draw::popup(&response).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-        egui::ScrollArea::vertical().max_height(14.0 * widgets::ROW_HEIGHT).show(ui, |ui| {
+        let all = in_range(app);
+        let first_unseen = all.iter().position(|one| one.seen == Seen::ByNone);
+        let is_longer = all.len() + usize::from(first_unseen.is_some()) > ROWS_SHOWN;
+        // a bar that waits for the mouse would not say that the list goes on
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        let bar = if is_longer { ScrollBarVisibility::AlwaysVisible } else { ScrollBarVisibility::AlwaysHidden };
+        egui::ScrollArea::vertical().max_height(ROWS_SHOWN as f32 * widgets::ROW_HEIGHT).scroll_bar_visibility(bar).show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for InRange { aim, name, distance_m, seen, .. } in in_range(app) {
-                let note = if seen == Seen::Here { charts::miles(distance_m) } else { tr!("not seen").to_string() };
+            for (index, InRange { aim, name, distance_m, seen, .. }) in all.into_iter().enumerate() {
+                if first_unseen == Some(index) {
+                    draw::menu_title(ui, WIDTH, tr!("Seen by no radar"));
+                }
+                let note = if seen == Seen::Here { charts::miles(distance_m) } else { seen.text().to_string() };
                 if draw::menu_row(ui, WIDTH, &name, &note, app.inspector.aim.as_ref() == Some(&aim)) {
                     clicked = Some(aim);
                 }
@@ -238,14 +260,14 @@ fn choose_aircraft(app: &mut App, ui: &Ui, rect: Rect) {
 /// How strong the beam is at each height, from the side.
 fn draw_pattern(ui: &Ui, rect: Rect, pattern: &[(f32, f32)]) {
     const SHOWN_DB: f32 = 30.0;
-    let length = (rect.width() - 14.0).min(rect.height() - 20.0);
+    // the angles are written around it, clear of the widest beam
+    let length = (rect.width() - 30.0).min(rect.height() - 34.0);
     let origin = pos2(rect.left() + 4.0, rect.bottom() - 12.0);
     let towards = |elevation_deg: f32, length: f32| origin + Vec2::angled(-elevation_deg.to_radians()) * length;
     for elevation_deg in [0.0, 15.0, 30.0, 45.0] {
         ui.painter().line_segment([origin, towards(elevation_deg, length)], Stroke::new(1.0_f32, Color32::from_rgb(0x2f, 0x34, 0x3a)));
         if elevation_deg > 0.0 {
-            let place = towards(elevation_deg, length) + vec2(if elevation_deg > 40.0 { 2.0 } else { -4.0 }, -7.0);
-            charts::text(ui, place, Align2::CENTER_CENTER, &format!("{elevation_deg}°"), 10.5, theme::WEAK);
+            charts::text(ui, towards(elevation_deg, length + 13.0), Align2::CENTER_CENTER, &format!("{elevation_deg}°"), 10.5, theme::WEAK);
         }
     }
     let edge = pattern.iter().filter(|(elevation_deg, _)| *elevation_deg <= 45.0).map(|&(elevation_deg, decibels)| towards(elevation_deg, length * (1.0 + decibels / SHOWN_DB).max(0.0)));
@@ -416,4 +438,52 @@ pub fn pass_text(session: &crate::session::Session, pass: &Pass) -> String {
         Some(Miss::NoCrossing) => tr!("lost among its neighbours or the noise"),
     };
     format!("{text}\n{why}")
+}
+
+/// What the last plot said. While a mission goes on, where the track is, without the errors of one radar.
+fn measures(app: &App, ui: &mut Ui) {
+    let columns = [Column::left(tr!("Measure"), 117.0), Column::right(tr!("Value"), 92.0), Column::right(tr!("Error"), 171.0)];
+    let unknown = |why: &str| [Cell::weak(tr!("not measured")), Cell::weak(why)];
+    let Some(radar) = super::radars(app).get(app.inspector.radar) else { return };
+    let why_no_altitude = if radar.measures_altitude { String::new() } else { tr!("2D radar").to_string() };
+    let rows = if let Some(study) = study(app) {
+        let Some(measured) = &study.measured else { return ui::panels::message(ui, tr!("Not seen in the last turn: nothing is measured")) };
+        let error_nm = i18n::format_decimal(measured.error_distance_m / METRES_PER_NM, 2);
+        let speed = measured.closing_mps.map_or_else(
+            || unknown(""),
+            |(closing_mps, error_mps)| {
+                let error = tr!("± {error} kt", error = (error_mps / MPS_PER_KNOT).round());
+                [Cell::new(tr!("{speed} kt", speed = charts::signed(closing_mps / MPS_PER_KNOT, 0).trim_start_matches('+'))), Cell::weak(error)]
+            },
+        );
+        let altitude = measured.altitude_ft.map_or_else(|| unknown(&why_no_altitude), |(altitude_ft, error_ft)| [Cell::new(widgets::feet(altitude_ft)), Cell::weak(tr!("± {error} ft", error = i18n::group_digits(error_ft.round() as i64)))]);
+        let code = measured.code.map_or_else(|| [Cell::weak(tr!("no answer")), Cell::new("")], |code| [Cell::new(format!("{code:04}")), Cell::new("")]);
+        vec![
+            (tr!("Distance"), [Cell::new(charts::miles(measured.distance_m)), Cell::weak(tr!("± {error} NM", error = error_nm))]),
+            (tr!("Bearing"), [Cell::new(precise_bearing(app, measured.bearing_deg)), Cell::weak(format!("± {}°", i18n::format_decimal(measured.error_bearing_deg, 2)))]),
+            (tr!("Speed towards it"), speed),
+            (tr!("Altitude"), altitude),
+            (tr!("Code"), code),
+        ]
+    } else {
+        let Some(Aim::Track(number)) = app.inspector.aim else { return nothing(ui) };
+        let (Some(contact), Some(place)) = (contact_of(app, number), target_place(app)) else { return nothing(ui) };
+        let altitude = contact.track.altitude_ft.map_or_else(|| unknown(&why_no_altitude), |altitude_ft| [Cell::new(widgets::feet(altitude_ft)), Cell::new("")]);
+        let code = contact.track.code.map_or_else(|| [Cell::weak(tr!("no answer")), Cell::new("")], |code| [Cell::new(format!("{code:04}")), Cell::new("")]);
+        vec![
+            (tr!("Distance"), [Cell::new(charts::miles(distance_m(radar.position, place))), Cell::new("")]),
+            (tr!("Bearing"), [Cell::new(bearing_text(app, bearing_deg(radar.position, place))), Cell::new("")]),
+            (tr!("Altitude"), altitude),
+            (tr!("Code"), code),
+        ]
+    };
+    let rows: Vec<Vec<Cell>> = rows.into_iter().map(|(name, [value, error])| vec![Cell::new(name), value, error]).collect();
+    widgets::table(ui, &columns, &rows, None);
+}
+
+/// "354.9°", magnetic.
+fn precise_bearing(app: &App, bearing_deg: f64) -> String {
+    let tenths = ((bearing_deg - app.chart.variation_deg).rem_euclid(360.0) * 10.0).round() as u32 % 3600;
+    let tenths = if tenths == 0 { 3600 } else { tenths };
+    format!("{}°", i18n::format_decimal(f64::from(tenths) / 10.0, 1))
 }

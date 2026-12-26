@@ -67,7 +67,7 @@ Longitude and latitude are in degrees, altitude in metres above the sea, U and V
 | Key | Used for |
 |---|---|
 | `Type` | tags joined by `+`. `Air` makes an aircraft, `Rotorcraft`, `Drone`, `Heavy`, `Light` choose the size of the echo of an unknown type, `Parachutist` is left out, `Bullseye` marks the bullseye |
-| `Name` | the DCS type. It chooses the shape that sends the echo back (`crates/wave/data/bodies.bin`), or makes the object a radar (`crates/wave/data/radars.ron`) |
+| `Name` | the DCS type. It chooses the shape that gives the echo (`docs/radar/targets.md`), or makes the object a radar (`crates/wave/data/radars.ron`) |
 | `Pilot` | the name of a radar. Never shown for an aircraft |
 | `Color` | the side, `Blue` or `Red`. It wins over `Coalition` |
 | `Coalition` | the side when there is no colour: `Allies` or `Blue`, `Enemies` or `Red`, `Neutrals` or `Neutral` |

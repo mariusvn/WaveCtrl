@@ -101,6 +101,15 @@ fn the_other_values_are_sound() {
     }
 }
 
+/// It flies over what it looks for: what it is said to cover must not be left to its side lobes.
+#[test]
+fn a_radar_in_flight_looks_down_as_far_as_it_says() {
+    for radar in Radar::all().iter().filter(|radar| radar.is_airborne) {
+        let all_db = (0..=10).map(|step| radar.pattern_db(radar.lowest_elevation_deg * f64::from(step) / 10.0));
+        assert!(all_db.clone().all(|strength_db| strength_db > -6.1), "{}: {:.0?}", name(radar), all_db.collect::<Vec<_>>());
+    }
+}
+
 #[test]
 #[ignore = "prints the table of the budgets"]
 fn budgets() {

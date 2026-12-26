@@ -11,7 +11,7 @@ use ui::theme;
 pub const LEAST_WIDTH: f32 = 130.0;
 const MOST_WIDTH: f32 = 350.0;
 /// Under this width the line would be too short to aim at.
-const LEAST_WIDTH_WITH_LINE: f32 = 230.0;
+pub const LEAST_WIDTH_WITH_LINE: f32 = 230.0;
 const SPEED_WIDTH: f32 = 34.0;
 
 /// "05:00", "1:05:00".

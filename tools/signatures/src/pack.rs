@@ -1,6 +1,6 @@
 //! Twelve centres for each shape, one byte for each cell and band: what the program carries (crates/wave/src/body/shapes.rs reads it).
 
-use crate::cells::{AZIMUTHS, BANDS, CELL_AZIMUTH_DEG, CELL_ELEVATION_DEG, Cells, ELEVATIONS, is_up_to_date, result_path};
+use crate::cells::{AZIMUTHS, BANDS, CELL_AZIMUTH_DEG, CELL_ELEVATION_DEG, Cells, ELEVATIONS, is_up_to_date, optics_key, result_path};
 use crate::shape::{Form, Shape};
 use crate::vector::*;
 use std::path::Path;
@@ -53,7 +53,7 @@ fn centres_of(shape: &Shape, results: &Path) -> Result<(Vec<Place>, Vec<u8>), St
     let mut bands = Vec::new();
     for (band, _) in BANDS {
         let path = result_path(results, shape, band);
-        if !is_up_to_date(&path, &shape.key) {
+        if !is_up_to_date(&path, &optics_key(shape)) {
             return Err(format!("{} is missing or old", path.display()));
         }
         bands.push(Cells::read(&path)?);

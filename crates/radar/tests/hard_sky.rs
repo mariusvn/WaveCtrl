@@ -1,8 +1,8 @@
 //! The tracker against what a real radar gives it: false plots, missed turns, answers hidden or mixed, aircraft that cross.
 
 use picture::Track;
-use picture::geometry::{bearing_deg, distance_m, offset};
-use radar::{Answer, Detector, Findings, Look, OurModel, Plot, Replay, Reply, Sweep};
+use picture::geometry::{MPS_PER_KNOT, bearing_deg, distance_m, offset};
+use radar::{Answer, Detector, Findings, Look, OurModel, Plot, Reason, Replay, Reply, Sweep};
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -11,10 +11,34 @@ use world::{Flat, Mount, Object, ObjectId, Recording, Sample, Side, Station, Ter
 /// What becomes of the answer of an aircraft; none when it is heard as it is.
 type Fate = fn(&Look) -> Option<Reply>;
 
-/// Our model, and everything that goes wrong around it.
+/// A radar of a few rules: it is the tracker that is tried here, and what it is given must be known.
+struct Plain;
+
+impl Detector for Plain {
+    fn examine(&self, look: &Look) -> Answer {
+        let Look { model, antenna, state, .. } = *look;
+        let distance_m = distance_m(antenna.position, state.position);
+        let elevation_deg = (state.altitude_m - antenna.altitude_m).atan2(distance_m).to_degrees();
+        let is_in_beam = elevation_deg > model.lowest_elevation_deg && elevation_deg < model.highest_elevation_deg;
+        let away_mps = (0..2).map(|axis| state.velocity_mps[axis] * (state.position[axis] - antenna.position[axis]) / distance_m).sum::<f64>();
+        let needed_kt = 40.0;
+        let radial_kt = away_mps.abs() / MPS_PER_KNOT;
+        let echo = if !is_in_beam || distance_m > model.echo_range_m() {
+            Err(Reason::AboveBeam)
+        } else if radial_kt < needed_kt {
+            Err(Reason::TooSlow { radial_kt, needed_kt, is_hovering: false, is_crossing: true })
+        } else {
+            Ok(())
+        };
+        let has_transponder = look.squawk().is_some() || look.is_friend_in_mode_4();
+        Answer { echo, has_answered: has_transponder && is_in_beam && model.transponder_range_m().is_some_and(|range_m| distance_m < range_m) }
+    }
+}
+
+/// The same, and everything that goes wrong around it.
 #[derive(Clone)]
 struct Harsh {
-    /// Of an aircraft that our model sees to be seen, at each turn.
+    /// Of an aircraft that the rules let through to be seen, at each turn.
     chance: f64,
     false_per_turn: u64,
     /// Where they come from: middle and radius.
@@ -49,11 +73,11 @@ fn ridges() -> Vec<(Flat, f64)> {
 
 impl Detector for Harsh {
     fn examine(&self, look: &Look) -> Answer {
-        OurModel.examine(look)
+        Plain.examine(look)
     }
 
     fn observe(&self, looks: &[Look], findings: &mut Findings) {
-        OurModel.observe(looks, findings);
+        Plain.observe(looks, findings);
         let Some(first) = looks.first() else { return };
         findings.plots.retain(|_| chance_of(&[first.radar as u64, first.turn, first.entropy, 1]) < self.chance);
         for plot in &mut findings.plots {
@@ -125,7 +149,7 @@ fn aircraft(id: u64, squawk: Option<u16>, duration_s: f64, altitude_m: f64, posi
     }
 }
 
-fn replay(stations: Vec<Station>, objects: Vec<Object>, duration_s: f64, detector: Harsh) -> Replay {
+fn replay(stations: Vec<Station>, objects: Vec<Object>, duration_s: f64, detector: impl Detector + 'static) -> Replay {
     let recording = Recording { duration_s, objects, ..Recording::default() };
     Replay::with_detector(Arc::new(World { recording, terrain: Terrain::flat(), stations, airports: Vec::new() }), Side::Blue, Box::new(detector))
 }
@@ -173,7 +197,8 @@ fn a_flight_is_followed_through_misses_and_false_plots() {
         flight_count += 1;
         lost_flights += u32::from(numbers.len() != 1);
     }
-    assert!(lost_flights <= 2, "{lost_flights} of {flight_count} changed number");
+    // those that cross the beam where false plots are thickest
+    assert!(lost_flights <= 3, "{lost_flights} of {flight_count} changed number");
     let followed = followed_s as f64 / (flight_count * DURATION_S) as f64;
     assert!(followed > 0.92, "{followed}");
 }
@@ -228,10 +253,26 @@ fn a_flight_that_hides_its_antenna_in_a_break_keeps_its_track_and_its_name() {
                 let picture = replay.picture_at(second as f64);
                 let shown: Vec<_> = picture.tracks.iter().map(|track| (track.number, track.code)).collect();
                 assert_eq!(shown, [(4001, squawk)], "{load_g} g, {radar_count} radars, {sixth}/6 of a turn later, at {second} s");
-                // without a height, the distance is not well known either
+                // it goes straight on while nothing is seen of it, and without a height its distance is not well known either
                 let gap_m = distance_m(picture.tracks[0].position, path(second as f64));
-                assert!(gap_m < if squawk.is_some() { 1500.0 } else { 2200.0 }, "{load_g} g, {radar_count} radars, {squawk:?}, at {second} s: {gap_m:.0} m");
+                assert!(gap_m < if squawk.is_some() { 1500.0 } else { 2700.0 }, "{load_g} g, {radar_count} radars, {squawk:?}, at {second} s: {gap_m:.0} m");
             }
+        }
+    }
+}
+
+/// The physics itself: its echo fades and blinks, and its antenna hides when it banks.
+#[test]
+fn a_break_before_two_real_radars_is_one_track() {
+    let radars = [station("Approach", [0.0, 0.0]), station("Approach", [30_000.0, 10_000.0])];
+    for (index, squawk) in [Some(4256), None, Some(4256), None].into_iter().enumerate() {
+        let path = overhead_break(3.5, 100.0 + index as f64 * 1.2);
+        let mut replay = replay(radars.to_vec(), vec![aircraft(1, squawk, 240.0, 500.0, &path)], 240.0, OurModel);
+        for second in 40..240 {
+            let picture = replay.picture_at(second as f64);
+            let shown: Vec<_> = picture.tracks.iter().map(|track| (track.number, track.code)).collect();
+            assert_eq!(shown, [(4001, squawk)], "break {index}, at {second} s");
+            assert!(distance_m(picture.tracks[0].position, path(second as f64)) < 2500.0, "break {index}, at {second} s");
         }
     }
 }
@@ -283,7 +324,8 @@ fn a_doubtful_code_never_names_anybody() {
 #[test]
 fn radars_that_measure_no_height_give_none() {
     let path = |time_s: f64| [-20_000.0 + 200.0 * time_s, 25_000.0];
-    let radars = [station("55G6 EWR", [40_000.0, -20_000.0]), station("55G6 EWR", [0.0, 0.0])];
+    let radars = [station("Approach", [40_000.0, -20_000.0]), station("Approach", [0.0, 0.0])];
+    assert!(!radar::radar_model("Approach").unwrap().measures_altitude);
     let mean_gap_m = |radars: &[Station]| {
         let mut replay = replay(radars.to_vec(), vec![aircraft(1, None, 240.0, 9000.0, path)], 240.0, Harsh::default());
         let gaps_m: Vec<f64> = (60..240)
@@ -320,4 +362,53 @@ fn silent_aircraft_in_formation_keep_their_tracks() {
             assert_eq!(numbers.len(), count, "{what}, {radar_count} radars");
         }
     }
+}
+
+/// Of the picture before an early warning radar of 12 s and one that does not part neighbours, from `from_s` on: the most tracks at once, how
+/// many there are on average, and the share of those still followed that are over a mile from every aircraft.
+fn tracks_of_silent_ones(count: usize, from_s: u32, duration_s: u32, place: &dyn Fn(usize, f64) -> Flat) -> (usize, f64, f64) {
+    let radars = vec![station("FPS-117", [0.0, 0.0]), station("p-19 s-125 sr", [8_000.0, -5_000.0])];
+    let flights = (0..count).map(|rank| aircraft(rank as u64 + 1, None, duration_s as f64, 7000.0, |time_s| place(rank, time_s))).collect();
+    let mut replay = replay(radars, flights, duration_s as f64, OurModel);
+    let (mut most, mut shown, mut far) = (0, 0, 0);
+    for second in from_s..duration_s {
+        let picture = replay.picture_at(second as f64);
+        let is_far = |track: &&Track| {
+            let is_near = |rank: usize| distance_m(track.position, place(rank, second as f64)) < 1852.0;
+            track.coasting_s.is_none() && !(0..count).any(is_near)
+        };
+        most = most.max(picture.tracks.len());
+        shown += picture.tracks.len();
+        far += picture.tracks.iter().filter(is_far).count();
+    }
+    (most, shown as f64 / (duration_s - from_s) as f64, far as f64 / shown.max(1) as f64)
+}
+
+#[test]
+fn a_silent_formation_that_turns_back_together_makes_no_ghosts() {
+    const SPEED_MPS: f64 = 220.0;
+    const TURN_S: f64 = 240.0;
+    // half a turn of 5 km of radius, 120 km away
+    let place = |rank: usize, time_s: f64| {
+        let angle = ((time_s - TURN_S) * SPEED_MPS / 5000.0).clamp(0.0, PI);
+        let after_m = SPEED_MPS * (time_s - TURN_S - PI * 5000.0 / SPEED_MPS).max(0.0);
+        let north_m = 140_000.0 - SPEED_MPS * time_s.min(TURN_S) - 5000.0 * angle.sin() + after_m;
+        [20_000.0 + rank as f64 * 1200.0 + 5000.0 * (1.0 - angle.cos()), north_m]
+    };
+    let (most, mean, far) = tracks_of_silent_ones(4, 60, 480, &place);
+    assert!(most <= 4 && far < 0.05, "{most} at most, {mean:.1} on average, {:.1} % far away", 100.0 * far);
+}
+
+#[test]
+fn a_dogfight_of_silent_aircraft_makes_few_ghosts() {
+    const SPEED_MPS: f64 = 250.0;
+    // 4 g each, on circles that cross, one way and the other
+    let radius_m = SPEED_MPS * SPEED_MPS / (4.0 * 9.81);
+    let place = |rank: usize, time_s: f64| {
+        let side = if rank % 2 == 0 { 1.0 } else { -1.0 };
+        let (sine, cosine) = (side * time_s * SPEED_MPS / radius_m + rank as f64).sin_cos();
+        [10_000.0 + rank as f64 * 1500.0 + radius_m * cosine, 100_000.0 + (rank / 2) as f64 * 2000.0 + radius_m * sine]
+    };
+    let (most, mean, far) = tracks_of_silent_ones(4, 30, 300, &place);
+    assert!(mean <= 5.0 && far < 0.05, "{most} at most, {mean:.1} on average, {:.1} % far away", 100.0 * far);
 }

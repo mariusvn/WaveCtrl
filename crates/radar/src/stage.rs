@@ -4,9 +4,8 @@ use crate::detection::{Antenna, Look};
 use crate::model::{RadarModel, Reason, radar_model, radar_models};
 use crate::plot::mix;
 use crate::scan::Beams;
-use crate::engine::machine;
 use crate::sites::{carried_antenna, is_during, station_on, working_periods};
-use crate::stand::{Posting, Stand, postings};
+use crate::stand::{Moorings, Posting, Stand, postings_after, prepare, prepare_aside};
 use picture::{RadarState, RadarStatus};
 use std::sync::Arc;
 use wave::body::{Body, body_of};
@@ -28,6 +27,8 @@ pub(crate) struct Site {
     pub beams: Beams,
     /// Where it stands, one after the other.
     pub postings: Vec<Posting>,
+    /// Of its carrier until the samples that were thinned.
+    moorings: Option<Moorings>,
 }
 
 pub(crate) struct Flyer {
@@ -56,8 +57,8 @@ impl Site {
             Some(index) => (working_periods(model, &world.recording.objects[index]), None),
             None => (vec![(f64::NEG_INFINITY, f64::INFINITY)], crate::sites::antenna_at(world, &station, 0.0)),
         };
-        let postings = postings_of(world, &station, model);
-        Site { station, model, carrier, periods, fixed_antenna, beams, postings }
+        let postings = postings_of(world, &station, model, None);
+        Site { station, model, carrier, periods, fixed_antenna, beams, postings, moorings: None }
     }
 
     pub fn antenna_at(&self, world: &World, time_s: f64) -> Option<Antenna> {
@@ -74,17 +75,25 @@ impl Site {
         let index = self.postings.partition_point(|posting| posting.from_s <= time_s).saturating_sub(1);
         &self.postings[index].stand
     }
+
+    /// Where it works before that moment: a ship under way will only be at anchor after the end of what is known of it.
+    fn stands_until(&self, end_s: f64) -> impl Iterator<Item = &Arc<Stand>> {
+        let is_used = move |posting: &&Posting| {
+            let works = |&(from_s, to_s): &(f64, f64)| from_s < posting.to_s && posting.from_s < to_s && from_s <= end_s;
+            posting.from_s <= end_s && self.periods.iter().any(works)
+        };
+        self.postings.iter().filter(is_used).map(|posting| &posting.stand)
+    }
 }
 
-fn postings_of(world: &World, station: &Station, model: &RadarModel) -> Vec<Posting> {
-    let pulse_level_db = machine(model.radar).pulse_level_db;
-    let postings = postings(world, station.mount, model.radar, Wind::default(), pulse_level_db);
+fn postings_of(world: &World, station: &Station, model: &RadarModel, moorings: Option<&Moorings>) -> Vec<Posting> {
+    let postings = postings_after(moorings, world, station.mount, model.radar, Wind::default(), None);
     if !postings.is_empty() {
         return postings;
     }
     // a carrier that was announced and never placed: it does not work either
     let nowhere = Antenna { position: [0.0, 0.0], altitude_m: 0.0, facing_deg: 0.0 };
-    let stand = Stand::shared(model.radar, nowhere, true, &world.terrain, Wind::default(), pulse_level_db);
+    let stand = Stand::shared_at_level(model.radar, nowhere, true, &world.terrain, Wind::default(), None);
     vec![Posting { from_s: f64::NEG_INFINITY, to_s: f64::INFINITY, stand }]
 }
 
@@ -106,6 +115,9 @@ impl Stage {
         }
         let flyers = objects.iter().enumerate().filter(|(_, object)| is_flyer(object));
         let flyers = flyers.map(|(index, object)| Flyer { id: object.id, object: index, body: body_of(&object.kind, &object.tags), entropy: entropy_of(object) }).collect();
+        // the grounds of all radars together: the first picture needs them
+        let stands: Vec<Arc<Stand>> = sites.iter().flat_map(|site: &Site| site.stands_until(world.recording.duration_s)).cloned().collect();
+        prepare(&stands);
         let models = sites.iter().map(|site| site.model).collect();
         Stage { side, sites, models, flyers, world }
     }
@@ -146,7 +158,7 @@ impl Stage {
                 for (model, station) in radars_of(&station) {
                     let beams = Beams::new(model.scan, model.turn_s, self.sites.len() as f64 * PHASE_STEP_DEG);
                     self.models.push(model);
-                    self.sites.push(Site { station, model, carrier: Some(index), periods: Vec::new(), fixed_antenna: None, beams, postings: Vec::new() });
+                    self.sites.push(Site { station, model, carrier: Some(index), periods: Vec::new(), fixed_antenna: None, beams, postings: Vec::new(), moorings: None });
                 }
             }
         }
@@ -154,10 +166,24 @@ impl Stage {
         for site in &mut self.sites {
             if let Some(carrier) = site.carrier {
                 site.periods = working_periods(site.model, &objects[carrier]);
-                site.postings = postings_of(world, &site.station, site.model);
+                site.postings = postings_of(world, &site.station, site.model, site.moorings.as_ref());
             }
         }
+        // the first look at a new radar would wait for its machine and its ground, and the picture with it
+        let known_s = world.recording.duration_s;
+        prepare_aside(self.sites.iter().flat_map(|site| site.stands_until(known_s)).cloned());
         changed_s
+    }
+
+    /// Keeps fewer samples between two moments (`Recording::thin`); the radars stay where they stood.
+    pub fn thin(&mut self, from_s: f64, to_s: f64) {
+        let recording = &mut Arc::make_mut(&mut self.world).recording;
+        for site in &mut self.sites {
+            if let Some(carrier) = site.carrier {
+                site.moorings = Moorings::followed(site.moorings.as_ref(), &recording.objects[carrier], to_s);
+            }
+        }
+        recording.thin(from_s, to_s);
     }
 
     pub fn carrier(&self, site: &Site) -> Option<&Object> {
@@ -239,11 +265,15 @@ impl Stage {
     }
 }
 
-/// Each radar of a station, with its name: that of the station, and its kind too when there are several.
+/// Each radar of a station, with its own mast and its name: that of the station, and its kind too when there are several.
 pub(crate) fn radars_of(station: &Station) -> Vec<(&'static RadarModel, Station)> {
     let models: Vec<&RadarModel> = radar_models(&station.kind).collect();
     let named = |model: &RadarModel| if models.len() > 1 { format!("{} {}", station.name, model.shown_as()) } else { station.name.clone() };
-    models.iter().map(|&model| (model, Station { name: named(model), ..station.clone() })).collect()
+    let on_its_mast = |model: &RadarModel| match station.mount {
+        Mount::Object { id, .. } => Mount::Object { id, mast_m: model.mast_m },
+        fixed => fixed,
+    };
+    models.iter().map(|&model| (model, Station { name: named(model), mount: on_its_mast(model), ..station.clone() })).collect()
 }
 
 pub(crate) fn entropy_of(object: &Object) -> u64 {
@@ -270,4 +300,72 @@ fn changed_s(recording: &Recording, piece: &Object) -> f64 {
 
 pub(crate) fn is_flyer(object: &Object) -> bool {
     object.is_aircraft() && !object.has_tag("Parachutist")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use world::{Sample, Terrain};
+
+    fn alone(kind: &str, tags: &[&str], samples: Vec<Sample>) -> Stage {
+        let object = Object { id: ObjectId(1), kind: kind.into(), tags: tags.iter().map(|tag| tag.to_string()).collect(), side: Some(Side::Blue), samples, ..Object::default() };
+        let recording = Recording { duration_s: 200.0, objects: vec![object], ..Recording::default() };
+        let stations = crate::sites::stations(&recording, &[], Side::Blue);
+        let terrain = Terrain::parse(include_bytes!("../../../samples/senaki.terrain")).unwrap();
+        Stage::new(Arc::new(World { recording, terrain, stations, airports: Vec::new() }), Side::Blue)
+    }
+
+    #[test]
+    fn each_radar_of_a_ship_has_its_own_mast_for_its_wave_as_for_its_ground() {
+        for kind in ["TICONDEROG", "Stennis", "MOSCOW", "PIOTR"] {
+            let stage = alone(kind, &["Sea"], vec![Sample::new(0.0, [-60_000.0, 0.0], 0.0, 0.0)]);
+            assert!(stage.sites.len() > 1, "{kind}");
+            for site in &stage.sites {
+                let heights_m = [stage.antenna_at(site, 100.0), site.stand_at(100.0).antenna].map(|antenna| antenna.unwrap().altitude_m);
+                assert_eq!(heights_m, [site.model.mast_m; 2], "{kind}, {}", site.station.name);
+            }
+        }
+    }
+
+    /// A ship that slows down to a stop, followed for an hour: its samples are thinned in the middle of its stay.
+    #[test]
+    fn a_ship_at_anchor_keeps_its_stand_when_its_past_is_thinned() {
+        let place_m = |time_s: f64| -60_000.0 + if time_s < 600.0 { 8.0 * time_s - time_s * time_s / 150.0 } else { 2400.0 + 8.0 * (time_s - 3000.0).max(0.0) };
+        let samples = |from: u32, to: u32| (from..to).map(|second| Sample::new(f64::from(second), [place_m(second.into()), 0.0], 0.0, 90.0)).collect::<Vec<_>>();
+        let told = |stage: &Stage| -> Vec<(f64, f64, u64)> { stage.sites[0].postings.iter().map(|posting| (posting.from_s, posting.to_s, posting.stand.key)).collect() };
+        let whole = told(&alone("MOSCOW", &["Sea"], samples(0, 3600)));
+        // under way, at anchor, under way, and maybe at anchor
+        assert_eq!(whole.len(), 4, "{whole:?}");
+        let mut live = alone("MOSCOW", &["Sea"], samples(0, 100));
+        for minute in 1..36 {
+            let known = &live.world.recording.objects[0];
+            let piece = Object { samples: samples(minute * 100, (minute + 1) * 100), ..known.clone() };
+            live.grow(Recording { duration_s: f64::from(minute + 1) * 100.0, objects: vec![piece], ..Recording::default() });
+            let to_s = f64::from(minute * 100) - 300.0;
+            live.thin((to_s - 100.0).max(0.0), to_s.max(0.0));
+        }
+        assert!(live.world.recording.objects[0].samples.len() < 1000);
+        assert_eq!(told(&live), whole);
+    }
+
+    #[test]
+    fn no_ground_is_made_for_where_a_ship_never_stands() {
+        let sails = |from: u32, to: u32| (from..to).map(|second| Sample::new(f64::from(second), [-60_000.0 + 9.0 * f64::from(second), 0.0], 0.0, 90.0)).collect::<Vec<_>>();
+        let fixed = |stage: &Stage| stage.sites[0].postings.iter().filter(|posting| posting.stand.antenna.is_some()).map(|posting| posting.stand.is_ready()).collect::<Vec<_>>();
+        // `alone` ends at 200 s: under way until then, or at anchor since 160 s
+        assert_eq!(fixed(&alone("MOSCOW", &["Sea"], sails(0, 200))), [false]);
+        assert_eq!(fixed(&alone("MOSCOW", &["Sea"], sails(0, 100))), [true]);
+    }
+
+    #[test]
+    fn the_ground_of_a_radar_that_comes_is_made_before_anybody_looks() {
+        let mut stage = alone("Su-27", &["Air"], vec![Sample::new(0.0, [0.0, 9000.0], 5000.0, 0.0)]);
+        let came = Object { id: ObjectId(2), kind: "Dog Ear radar".into(), side: Some(Side::Blue), samples: vec![Sample::new(201.0, [777.0, 0.0], 0.0, 0.0)], ..Object::default() };
+        stage.grow(Recording { duration_s: 202.0, objects: vec![came], ..Recording::default() });
+        let start = std::time::Instant::now();
+        while !stage.sites[0].postings[0].stand.is_ready() {
+            assert!(start.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
 }
