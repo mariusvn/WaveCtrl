@@ -112,8 +112,10 @@ Done: `crates/together` (room, rules, host, guests, code, router), `crates/app/s
   that no radar sees. Codes are found on both sides, rightly: a transponder answers whoever asks.
 - Twelve random controllers over slow links that are cut end with the same room. A slow guest gets the newest picture. A host that stopped badly is found again with the same codes.
 - Live, with `fake_tacview`: the server begins another mission, on the same map and on another one; blue and red guests follow.
-- One hour of eleven robots that write and speak without a pause, eight of them giving orders too: the host stays at 28 threads, 2 % of a core, and goes from 174 to 178 MB.
-  The four hours of the plan were not run. It showed that a cut link kept its position from everybody for three minutes: anybody may take it over now.
+- Four hours of eleven robots that write and speak without a pause, eight of them giving orders too: no panic, nobody cut, 28 threads throughout.
+  The host goes from 173 to 191 MB and from 2 to 3 % of a core, with 12 600 orders given: orders are never forgotten, which probably explains it (not measured).
+  Whoever joins at the end is in within two seconds. An earlier hour had shown that a cut link kept its position from everybody for three minutes:
+  anybody may take it over now.
 - Against an invented router (UPnP): port opened, refused, address shared by several homes, router that only opens for ever.
 - With virtual sound devices, two windows and a key that is really held: the voice of one comes out of the other, 205 ms later, and nothing of its beginning is lost.
 - Against an invented SRS server: Blackjack and Creech Tower held together tune their four frequencies by themselves, and one word goes out on all four.
