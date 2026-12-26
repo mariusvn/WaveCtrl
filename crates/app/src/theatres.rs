@@ -490,7 +490,7 @@ mod tests {
         let approach = wave::radar::radars_of("Approach").next().unwrap();
         let ground_at = |place| {
             let position = on_map(place);
-            let antenna = radar::Antenna { position, altitude_m: terrain.height_m(position) + approach.mast_m };
+            let antenna = radar::Antenna { position, altitude_m: terrain.height_m(position) + approach.mast_m, facing_deg: 0.0 };
             let stand = radar::Stand::shared(approach, antenna, false, &terrain, Default::default(), 208.0);
             let ground = stand.ground().unwrap();
             println!("{:.1} false plots a turn, {:.1} MB", ground.expected_false_plots(), ground.bytes() as f64 / 1e6);
