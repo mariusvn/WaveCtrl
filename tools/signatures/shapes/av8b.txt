@@ -1,0 +1,14 @@
+# AV-8B. Public: 14.12 m long, 9.25 m of span, 22.6 m2 of high drooping wing, very large intakes.
+kinds AV8BNA
+length_m 14.12
+median_m2 4 assumed, with its large intakes
+tube fuselage - 2 0,-.1,.05,.05 1,0,.32,.35 2.6,.05,.5,.65 3.8,0,1.05,.75 6,0,1.1,.78 9,.05,.75,.7 12,.15,.35,.4 14,.25,.12,.15
+tube canopy - 2 1.6,.5,.05,.05 2.5,.8,.38,.42 3.5,.85,.36,.38 5,.75,.12,.12
+wing wing m .1 5.5,.8,.75 8.6,4.62,-.05 3.6 1.2
+wing tail m .07 11.6,.3,.35 13.0,2.12,-.2 1.8 .7
+wing fin - .07 10.2,0,.55 12.6,0,2.35 2.6 .9
+tube tank m 2 y2.4 4.8,-.45,.03,.03 5.8,-.45,.3,.3 8.4,-.45,.3,.3 9.8,-.45,.05,.05
+cavity intake m 3.6,1.02,0 -1,0,0 .7 .94 1 3300
+cavity cockpit - 2.4,0,.85 -.7,0,.7 .7 .95 .3
+cavity radome - 1,0,0 -1,0,0 .25 .56 .5
+cavity nozzle m 8.2,.95,-.2 .8,.6,0 .2 .5 1 5000

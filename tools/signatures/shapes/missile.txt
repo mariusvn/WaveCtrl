@@ -1,0 +1,13 @@
+# An air to air missile of 3.66 m and 18 cm.
+class missile
+length_m 3.66
+median_m2 .05 assumed
+tube body - 2 0,0,.01,.01 .25,0,.06,.06 .5,0,.09,.09 3.66,0,.09,.09
+wing wing m .02 1.5,.09,0 1.9,.27,0 .5 .1
+wing wing_up - .02 1.5,0,.09 1.9,0,.27 .5 .1
+wing wing_down - .02 1.5,0,-.09 1.9,0,-.27 .5 .1
+wing tail m .02 3.2,.09,0 3.4,.3,0 .42 .2
+wing tail_up - .02 3.2,0,.09 3.4,0,.3 .42 .2
+wing tail_down - .02 3.2,0,-.09 3.4,0,-.3 .42 .2
+cavity seeker - .3,0,0 -1,0,0 .012 .13 .5
+cavity nozzle - 3.66,0,0 1,0,0 .01 .12 1

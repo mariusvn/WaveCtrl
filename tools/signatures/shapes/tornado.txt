@@ -1,0 +1,15 @@
+# Tornado. Public: 16.72 m long, 13.9 m of span spread and 8.6 m swept, a very large fin. Drawn with its wing at 45 degrees.
+kinds Tornado GR4 | Tornado IDS
+length_m 16.72
+median_m2 7 the popular 6 to 8
+tube fuselage - 3 0,-.15,.02,.02 1.3,-.05,.42,.4 3,0,.6,.72 5,.05,.75,.85 7.5,0,1.25,.85 12,0,1.15,.8 16,.05,.9,.5
+tube canopy - 2 2.8,.65,.05,.05 3.8,.88,.4,.42 5.8,.88,.4,.38 7.4,.8,.12,.12
+wing glove m .06 5.9,1.2,.6 7.6,1.8,.6 4.0 3.0
+wing wing m .09 7.6,1.8,.6 11.9,6.0,.45 2.8 1.2
+wing tail m .05 12.9,1.1,.05 15.2,3.4,.05 3.1 1.2
+wing fin - .06 9.8,0,.75 14.1,0,4.1 5.0 1.9
+tube tank m 2 y2.5 6,-.5,.03,.03 7.2,-.5,.33,.33 10.4,-.5,.36,.36 12.2,-.5,.05,.05
+cavity intake m 5.6,1.1,.05 -1,0,0 .5 .8 1 5000
+cavity exhaust m 16,.45,.05 1,0,0 .35 .67 1 7000
+cavity cockpit - 4,0,.95 -.7,0,.7 .8 1 .3
+cavity radome - 1.5,0,-.05 -1,0,0 .36 .68 .5

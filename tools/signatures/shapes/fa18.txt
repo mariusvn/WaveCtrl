@@ -1,0 +1,17 @@
+# F/A-18C. Public: 17.07 m long, 11.43 m of span, 37.2 m2 of wing swept by 20 degrees, two fins canted by 20 degrees.
+kinds FA-18C_hornet | F/A-18C | F/A-18A
+length_m 17.07
+median_m2 3 assumed, from the F-16; popular figures say 1
+tube fuselage - 2 0,0,.02,.02 1,0,.34,.33 3,0,.54,.6 5,.05,.6,.75 7.5,.05,.78,.75 10,0,1.4,.65 13,0,1.25,.6 16.2,0,.95,.45
+tube canopy - 2 3.4,.55,.05,.05 4.4,.75,.38,.42 6,.75,.38,.42 7.8,.6,.1,.12
+wing wing m .04 8.9,1.35,.25 10.6,5.7,.12 4.0 1.7
+wing strake m .02 4.3,.5,.3 8.9,1.5,.3 4.6 .3
+wing tail m .04 14.3,1.1,-.1 16.0,3.29,-.2 2.3 1.0
+wing fin m .05 11.6,1.0,.6 13.4,1.88,3.0 2.4 1.1
+tube tip_missile m 2 y5.75 9.8,.1,.02,.02 10.1,.1,.064,.064 12.6,.1,.064,.064 12.7,.1,.05,.05
+tube tank m 2 y2.6 5.8,-.85,.03,.03 7,-.85,.33,.33 10,-.85,.35,.35 11.4,-.85,.05,.05
+wing pylon m .05 8.8,2.6,-.5 8.9,2.6,.1 2.2 2.4
+cavity intake m 8.6,1.0,-.25 -1,0,0 .36 .68 1 4500
+cavity exhaust m 16.9,.45,0 1,0,0 .32 .64 1 6000
+cavity cockpit - 4.6,0,.75 -.7,0,.7 .7 .95 .3
+cavity radome - 1.7,0,0 -1,0,0 .36 .68 .5

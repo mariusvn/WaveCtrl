@@ -1,0 +1,12 @@
+# Hawk. Public: 11.85 m long, 9.39 m of span, 16.7 m2 of low wing. The C-101 and the MB-339 only share its general outline.
+kinds Hawk | C-101CC@12.5 | C-101EB@12.5 | MB-339A@10.97 | MB-339APAN@10.97
+length_m 11.85
+median_m2 2 assumed, smaller than a fighter
+tube fuselage - 2 0,-.2,.03,.03 1,-.05,.28,.32 2.8,.05,.42,.7 4.6,.05,.72,.72 7,.05,.62,.6 9.5,.1,.4,.42 11.2,.15,.24,.26
+tube canopy - 2 1.8,.5,.05,.05 2.7,.85,.32,.4 4.6,.95,.32,.38 6,.8,.1,.1
+wing wing m .1 4.4,.55,-.5 6.5,4.7,-.35 2.7 .95
+wing tail m .08 9.6,.25,.25 10.8,2.2,-.05 1.5 .6
+wing fin - .09 8.4,0,.4 10.8,0,2.6 2.5 .9
+cavity intake m 4.3,.78,.1 -1,0,0 .16 .45 1 5000
+cavity exhaust - 11.2,0,.15 1,0,0 .15 .44 1 7000
+cavity cockpit - 2.7,0,.95 -.7,0,.7 .8 1 .3

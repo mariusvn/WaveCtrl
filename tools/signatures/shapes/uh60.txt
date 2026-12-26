@@ -1,0 +1,16 @@
+# UH-60. Public: body of 15.26 m, 2.36 m wide, main rotor of 16.36 m at 258 turns a minute, tail rotor of 3.35 m.
+kinds UH-60A | UH-60L | SH-60B
+class helicopter
+length_m 15.26
+median_m2 8 between Skolnik's 3 for any helicopter and the 13 dBsm of one published calculation
+tube fuselage - 3 0,-.35,.1,.1 .8,-.3,.7,.55 2,-.1,1.1,.92 3.5,0,1.18,1.0 7,0,1.18,1.0 8.6,.1,.85,.8 10,.25,.5,.55 13.6,.4,.25,.35
+tube doghouse - 3 3,1.0,.3,.1 4,1.3,.95,.42 7,1.3,1.0,.45 9,1.0,.4,.3
+wing fin - .12 12.6,0,.55 14.5,0,2.75 1.7 .95
+wing stabilator m .12 13.8,.2,.25 14,2.19,.25 1.05 .8
+tube hub - 2 4.6,2.1,.02,.1 4.8,2.1,.35,.2 5.4,2.1,.35,.2 5.6,2.1,.02,.1
+tube wheel m 2 y1.35 2.6,-1.3,.1,.15 2.8,-1.3,.13,.33 3.2,-1.3,.13,.33 3.4,-1.3,.1,.15
+rotor main - 5.1,0,2.2 .05,0,1 8.18 4 .53 .095 4.3
+rotor tail_rotor - 14.6,.35,2.6 0,1,.2 1.68 4 .25 .095 19.8
+cavity cockpit - 1.6,0,.3 -.8,0,.5 1.5 1.3 .4
+cavity intake m 3.7,.95,1.35 -1,0,0 .15 .44 1 12000
+cavity exhaust m 8.4,.85,1.35 .8,.5,0 .15 .44 1

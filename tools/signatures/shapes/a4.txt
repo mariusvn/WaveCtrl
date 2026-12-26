@@ -1,0 +1,13 @@
+# A-4. Public: 12.22 m long, 8.38 m of span, 24.2 m2 of low delta wing. The A-6 only shares its general outline.
+kinds A-4E-C | A-6E@16.69
+length_m 12.22
+median_m2 4 assumed, a little larger than an F-16
+tube fuselage - 2 0,0,.05,.05 1,0,.38,.42 3,0,.55,.75 4.6,0,.85,.75 7,.05,.8,.72 9.5,.1,.55,.55 11.6,.15,.3,.3
+tube canopy - 2 2,.55,.05,.05 2.8,.8,.34,.38 3.8,.8,.32,.35 9,.7,.25,.2
+wing wing m .07 4.2,.65,-.55 8.1,4.19,-.45 4.6 .9
+wing tail m .06 9.4,.25,.45 10.9,1.72,.45 1.7 .6
+wing fin - .06 7.6,0,.65 10.7,0,2.85 3.3 1.0
+tube tank m 2 y1.9 3.4,-.95,.03,.03 4.4,-.95,.27,.27 7.2,-.95,.27,.27 8.6,-.95,.05,.05
+cavity intake m 4.2,.86,.2 -1,0,0 .25 .56 1 5000
+cavity exhaust - 11.6,0,.15 1,0,0 .25 .56 1 7000
+cavity cockpit - 2.8,0,.85 -.7,0,.7 .45 .75 .3

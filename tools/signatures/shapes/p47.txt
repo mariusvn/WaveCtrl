@@ -1,0 +1,12 @@
+# P-47D. Public: 11.02 m long, 12.43 m of span, 27.9 m2 of wing, a radial engine and a propeller of 3.96 m. The F4U is alike; the Mosquito, of wood, is not.
+kinds P-47D-30 | P-47D-40 | F4U-1D@10.2 | MosquitoFBMkVI@12.5
+length_m 11.02
+median_m2 3 assumed, larger than a P-51
+tube fuselage - 2 .3,0,.6,.65 1.2,0,.68,.8 3,0,.66,.9 5,0,.6,.85 8,.1,.32,.5 10.8,.2,.06,.15
+tube canopy - 2 4,.8,.05,.05 4.7,1.0,.3,.35 6,.95,.25,.27 7.4,.75,.05,.05
+wing wing m .14 2.8,.6,-.4 3.3,6.2,.05 3.2 1.4
+wing tail m .1 9.0,.15,.35 9.4,2.45,.35 1.5 .75
+wing fin - .1 8.7,0,.5 9.7,0,2.2 1.9 .9
+rotor propeller - 0,0,0 1,0,0 1.98 4 .35 .08 20
+cavity engine - .3,0,0 -1,0,0 1.0 1.15 .5
+cavity cockpit - 4.5,0,1.05 -.6,0,.8 .4 .7 .3
