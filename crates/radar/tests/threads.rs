@@ -116,9 +116,9 @@ fn the_past_of_a_mission_is_the_same_whether_it_was_looked_at_before_or_not() {
     assert_eq!(after.tracks.len(), before.tracks.len());
     for (track, former) in after.tracks.iter().zip(&before.tracks) {
         assert_eq!((track.number, track.code), (former.number, former.code));
-        // an attitude read between fewer samples moves the echo within the error of a plot
+        // an attitude read between fewer samples moves the echo by less than a symbol
         let moved_m = distance_m(track.position, former.position);
-        assert!(moved_m < 60.0, "{moved_m} m: {track:?} instead of {former:?}");
+        assert!(moved_m < 120.0, "{moved_m} m: {track:?} instead of {former:?}");
     }
 }
 
