@@ -11,7 +11,7 @@ const LENGTH_S: usize = 240;
 /// One sample a second along a path.
 fn aircraft(id: u64, squawk: Option<u16>, position_at: impl Fn(f64) -> Flat) -> Object {
     let samples = (0..=LENGTH_S).map(|second| second as f64);
-    let samples = samples.map(|time_s| Sample { time_s, position: position_at(time_s), altitude_m: 5000.0, heading_deg: 90.0 }).collect();
+    let samples = samples.map(|time_s| Sample::new(time_s, position_at(time_s), 5000.0, 90.0)).collect();
     Object { id: ObjectId(id), kind: "MiG-29S".into(), tags: vec!["Air".into(), "FixedWing".into()], squawks: vec![(0.0, squawk)], samples, ..Object::default() }
 }
 
@@ -129,7 +129,7 @@ fn overhead_break(break_s: f64, squawk: Option<u16>) -> Object {
     let mut samples = Vec::new();
     for step in 0..=(LENGTH_S as f64 / STEP_S) as usize {
         if step % 20 == 0 {
-            samples.push(Sample { time_s: step as f64 * STEP_S, position, altitude_m: 470.0, heading_deg: heading_deg.rem_euclid(360.0) });
+            samples.push(Sample::new(step as f64 * STEP_S, position, 470.0, heading_deg));
         }
         if step as f64 * STEP_S >= break_s && heading_deg > -90.0 {
             // level, the load beyond 1 g turns the aircraft

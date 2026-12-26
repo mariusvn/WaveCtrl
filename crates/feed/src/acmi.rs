@@ -20,8 +20,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 
-use world::recording::{order_codes, order_samples};
-use world::{Event, EventKind, Flat, Object, ObjectId, Recording, Sample, Side};
+use world::recording::{order_codes, order_samples, stored_heading_deg};
+use world::{Attitude, Event, EventKind, Flat, Object, ObjectId, Recording, Sample, Side};
 
 use crate::projection::{Geographic, TangentPlane};
 use crate::{Damage, Loaded, MAX_DAMAGES_KEPT};
@@ -32,6 +32,7 @@ const HEADER: &str = "FileType=text/acmi/tacview";
 const MAX_FLAT_M: f64 = 1e8;
 const MAX_ALTITUDE_M: f64 = 1e7;
 const MAX_ANGLE_DEG: f64 = 1e4;
+const MAX_PRESSURE_HPA: f64 = 1100.0;
 /// Four months.
 const MAX_TIME_S: f64 = 1e7;
 /// A frame that comes later than this after the one before is damage, unless the next one agrees with it.
@@ -196,6 +197,9 @@ struct Cursor {
     longitude_deg: Option<f64>,
     latitude_deg: Option<f64>,
     altitude_m: Option<f64>,
+    /// Once the source gave a place for them.
+    roll_deg: Option<f64>,
+    pitch_deg: Option<f64>,
     yaw_deg: Option<f64>,
     east_m: Option<f64>,
     north_m: Option<f64>,
@@ -254,6 +258,7 @@ pub struct Reader {
     /// Second 0 of the recording, once something was taken.
     start_s: Option<f64>,
     title: String,
+    pressure_hpa: Option<f64>,
     /// `ReferenceTime`.
     reference_unix_s: i64,
     reference: Geographic,
@@ -354,6 +359,7 @@ impl Reader {
                 "ReferenceLongitude" => self.reference[0] = parse_number(value, MAX_ANGLE_DEG)?.unwrap_or(0.0),
                 "ReferenceLatitude" => self.reference[1] = parse_number(value, MAX_ANGLE_DEG)?.unwrap_or(0.0),
                 "Title" => self.title = unescaped(value).into_owned(),
+                "QNH" => self.pressure_hpa = parse_number(value, MAX_PRESSURE_HPA)?.filter(|&pressure_hpa| pressure_hpa > 0.0),
                 "Event" => self.read_event(value),
                 _ => {}
             }
@@ -507,7 +513,7 @@ impl Reader {
         objects.sort_unstable_by_key(|object| object.id);
         let ends_s = objects.iter().flat_map(|object| [object.samples.last().map(|sample| sample.time_s), object.removed_s]).flatten();
         let duration_s = ends_s.chain(events.last().map(|event| event.time_s)).fold(0.0, f64::max);
-        Recording { title: self.title.clone(), start_unix_s: self.reference_unix_s + start_s as i64, duration_s, objects, events, anchors }
+        Recording { title: self.title.clone(), start_unix_s: self.reference_unix_s + start_s as i64, duration_s, objects, events, anchors, pressure_hpa: self.pressure_hpa }
     }
 
     /// Lays the positions to be taken on the flat map. Returns the anchors to be taken.
@@ -618,6 +624,11 @@ impl Cursor {
         self.longitude_deg = transform.longitude_deg.or(self.longitude_deg);
         self.latitude_deg = transform.latitude_deg.or(self.latitude_deg);
         self.altitude_m = transform.altitude_m.or(self.altitude_m);
+        if transform.has_attitude_fields {
+            // DCS leaves out a zero that was never anything else
+            self.roll_deg = transform.roll_deg.or(self.roll_deg).or(Some(0.0));
+            self.pitch_deg = transform.pitch_deg.or(self.pitch_deg).or(Some(0.0));
+        }
         self.yaw_deg = transform.yaw_deg.or(self.yaw_deg);
         self.east_m = transform.east_m.or(self.east_m);
         self.north_m = transform.north_m.or(self.north_m);
@@ -645,7 +656,8 @@ impl Life {
             position,
             altitude_m: self.cursor.altitude_m.unwrap_or(0.0),
             // not a number until `fill_headings`, when the source gives none
-            heading_deg: self.cursor.heading_deg.or(self.cursor.yaw_deg).map_or(f64::NAN, normalised_heading_deg),
+            heading_deg: self.cursor.heading_deg.or(self.cursor.yaw_deg).map_or(f32::NAN, stored_heading_deg),
+            attitude: self.cursor.roll_deg.zip(self.cursor.pitch_deg).map_or(Attitude::UNKNOWN, |(roll_deg, pitch_deg)| Attitude::new(roll_deg, pitch_deg)),
         });
     }
 
@@ -693,14 +705,14 @@ fn fill_headings(samples: &mut [Sample], former: Option<&Sample>) {
     if !samples.iter().any(|sample| sample.heading_deg.is_nan()) {
         return;
     }
-    let mut heading_deg = former.map_or(f64::NAN, |former| former.heading_deg);
+    let mut heading_deg = former.map_or(f32::NAN, |former| former.heading_deg);
     for index in 0..samples.len() {
         if samples[index].heading_deg.is_nan() {
             let from = index.checked_sub(1).map(|before| &samples[before]).or(former).unwrap_or(&samples[0]).position;
             let to = samples[(index + 1).min(samples.len() - 1)].position;
             let (east_m, north_m) = (to[0] - from[0], to[1] - from[1]);
             if east_m.hypot(north_m) >= MIN_MOVE_FOR_HEADING_M {
-                heading_deg = normalised_heading_deg(east_m.atan2(north_m).to_degrees());
+                heading_deg = stored_heading_deg(east_m.atan2(north_m).to_degrees());
             }
             samples[index].heading_deg = heading_deg;
         } else {
@@ -712,12 +724,6 @@ fn fill_headings(samples: &mut [Sample], former: Option<&Sample>) {
     for sample in samples.iter_mut().take_while(|sample| sample.heading_deg.is_nan()) {
         sample.heading_deg = first_known_deg.unwrap_or(0.0);
     }
-}
-
-fn normalised_heading_deg(heading_deg: f64) -> f64 {
-    let turned_deg = heading_deg.rem_euclid(360.0);
-    // the remainder of a tiny negative number rounds up to 360 itself
-    if turned_deg >= 360.0 { 0.0 } else { turned_deg }
 }
 
 /// The properties of one line that matter here, as written.
@@ -758,10 +764,14 @@ struct Transform {
     longitude_deg: Option<f64>,
     latitude_deg: Option<f64>,
     altitude_m: Option<f64>,
+    roll_deg: Option<f64>,
+    pitch_deg: Option<f64>,
     yaw_deg: Option<f64>,
     east_m: Option<f64>,
     north_m: Option<f64>,
     heading_deg: Option<f64>,
+    /// It has room for roll and pitch, even when they are empty.
+    has_attitude_fields: bool,
     /// It has room for `U|V`, even when both are empty because unchanged.
     has_flat_fields: bool,
 }
@@ -775,21 +785,26 @@ impl Transform {
             *fields.get_mut(count).ok_or(WRONG_COUNT)? = field;
             count += 1;
         }
-        let (yaw, east, north, heading) = match count {
-            3 => ("", "", "", ""),
-            5 => ("", fields[3], fields[4], ""),
-            6 => (fields[5], "", "", ""),
-            9 => (fields[5], fields[6], fields[7], fields[8]),
+        let ([roll, pitch, yaw], [east, north, heading]) = match count {
+            3 => ([""; 3], [""; 3]),
+            5 => ([""; 3], [fields[3], fields[4], ""]),
+            6 => ([fields[3], fields[4], fields[5]], [""; 3]),
+            9 => ([fields[3], fields[4], fields[5]], [fields[6], fields[7], fields[8]]),
             _ => return Err(WRONG_COUNT),
         };
+        // seldom read before: a damaged one must not cost the position
+        let angle_deg = |text: &str| parse_number(text, MAX_ANGLE_DEG).unwrap_or(None);
         Ok(Transform {
             longitude_deg: parse_number(fields[0], MAX_ANGLE_DEG)?,
             latitude_deg: parse_number(fields[1], MAX_ANGLE_DEG)?,
             altitude_m: parse_number(fields[2], MAX_ALTITUDE_M)?,
+            roll_deg: angle_deg(roll),
+            pitch_deg: angle_deg(pitch),
             yaw_deg: parse_number(yaw, MAX_ANGLE_DEG)?,
             east_m: parse_number(east, MAX_FLAT_M)?,
             north_m: parse_number(north, MAX_FLAT_M)?,
             heading_deg: parse_number(heading, MAX_ANGLE_DEG)?,
+            has_attitude_fields: count == 6 || count == 9,
             has_flat_fields: count == 5 || count == 9,
         })
     }

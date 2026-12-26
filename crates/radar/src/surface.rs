@@ -116,7 +116,7 @@ mod tests {
     use world::{Recording, Sample, Terrain};
 
     fn aircraft(side: Side, from_s: f64, east_m: f64, altitude_m: f64) -> Object {
-        let sample = |time_s: f64, east_m: f64| Sample { time_s, position: [east_m, 0.0], altitude_m, heading_deg: 90.0 };
+        let sample = |time_s: f64, east_m: f64| Sample::new(time_s, [east_m, 0.0], altitude_m, 90.0);
         Object { kind: "F-16C_50".into(), side: Some(side), samples: vec![sample(from_s, east_m), sample(from_s + 100.0, east_m + 500.0)], ..Object::default() }
     }
 

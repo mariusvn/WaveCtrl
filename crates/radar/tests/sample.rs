@@ -98,7 +98,10 @@ fn two_helicopters_are_hidden_each_for_its_own_reason() {
 
 #[test]
 fn an_aircraft_that_crosses_the_beams_disappears() {
-    let mut replay = replay_of(sample());
+    // for the AWACS alone: the others look at it from elsewhere
+    let world = sample();
+    let stations = world.stations.iter().filter(|station| station.name == "Magic 1-1").cloned().collect();
+    let mut replay = replay_of(World { stations, ..world });
     let crossing = (100..400).step_by(10).any(|time_s| {
         replay.picture_at(time_s as f64);
         let is_crossing = |hidden: &Hidden| {
@@ -122,13 +125,18 @@ fn the_picture_of_the_mock_ups() {
     }
     let echo = |pilot: &str| track_near(&picture, &truth(replay.world(), pilot, 300.0)).unwrap_or_else(|| panic!("{pilot} is not seen"));
     assert!((echo("Red 33").altitude_ft.unwrap() - 24_000.0).abs() < 1000.0);
-    assert!((echo("Red 47").altitude_ft.unwrap() - 8500.0).abs() < 1000.0);
-    // across the beam of the only radar that measures heights
-    assert_eq!(echo("Red 41").altitude_ft, None);
+    // three times the error that the table gives to the radar aircraft which measures it
+    let altitude_ft = echo("Red 47").altitude_ft.unwrap();
+    assert!((altitude_ft - 8500.0).abs() < 3000.0, "{altitude_ft} ft");
+    // across the beam of the AWACS: its height comes from the metric radar alone, which is rough and turns slowly. Without one for 15 s, it is
+    // not told
+    assert!(echo("Red 41").altitude_ft.is_none_or(|altitude_ft| (altitude_ft - 9000.0).abs() < 2000.0), "{:?}", echo("Red 41"));
     for pilot in ["Red 33", "Red 41", "Red 47"] {
         assert_eq!((echo(pilot).code, echo(pilot).is_friend), (None, false));
-        println!("{pilot} is P{}", echo(pilot).number);
     }
+    // the exercise declares the first echo from the north by the number that the tracker gives it
+    let exercise = std::fs::read_to_string(samples().join("senaki.exercise.ron")).unwrap();
+    assert!(exercise.contains(&format!("subject: Track({}), order: Declare(identity: Hostile", echo("Red 33").number)), "Red 33 is P{}", echo("Red 33").number);
 
     let radars: Vec<(&str, &str, bool)> =
         picture.radars.iter().map(|radar| (radar.name.as_str(), radar.kind.as_str(), radar.state == RadarState::Working)).collect();
@@ -159,7 +167,10 @@ fn no_track_without_an_aircraft() {
             .collect();
         assert!(picture.tracks.len() <= places.len(), "{} tracks for {} aircraft at {time_s} s", picture.tracks.len(), places.len());
         for track in picture.tracks.iter().filter(|track| track.coasting_s.is_none()) {
-            assert!(places.iter().any(|&place| distance_m(place, track.position) < 1.5 * METRES_PER_NM), "at {time_s} s: {track:?}");
+            // a 55G6 alone holds what is far, between slow turns and half a mile off
+            let is_far = distance_m([0.0, 0.0], track.position) > 60.0 * METRES_PER_NM;
+            let most_m = if is_far { 3.5 } else { 1.5 } * METRES_PER_NM;
+            assert!(places.iter().any(|&place| distance_m(place, track.position) < most_m), "at {time_s} s: {track:?}");
         }
     }
 }
@@ -201,7 +212,7 @@ fn disguised(mut world: World) -> World {
             object.side = Some(Side::Neutral);
         }
         // types of the same echo
-        for (before, after) in [("F-16C_50", "F-16A"), ("Su-27", "Su-33"), ("MiG-29S", "MiG-29A"), ("Su-24M", "Su-24MR"), ("C-130", "KC130")] {
+        for (before, after) in [("F-16C_50", "F-16A"), ("Su-27", "J-11A"), ("MiG-29S", "MiG-29A"), ("Su-24M", "Su-24MR"), ("C-130", "KC130")] {
             if object.kind == before {
                 object.kind = after.into();
             }
@@ -252,7 +263,7 @@ fn what_draws_does_not_depend_on_what_knows() {
         let text = std::fs::read_to_string(&manifest).unwrap();
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or_default();
-            for secret in ["world", "feed", "radar"] {
+            for secret in ["world", "feed", "radar", "wave"] {
                 let is_named = line.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')).any(|word| word == secret);
                 assert!(!is_named, "{} names {secret}: {line}", manifest.display());
             }

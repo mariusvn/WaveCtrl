@@ -169,9 +169,19 @@ def state(flight, t):
 WAYS = {flight[0]: overhead(flight, BREAKS[flight[0]]) for flight in FLIGHTS if flight[0] in BREAKS}
 
 
-def position(east, north, altitude, heading):
+def bank(flight, t, tick=0.5):
+    """Degrees, right wing down is positive: what a level turn needs at that speed."""
+    before, after = state(flight, max(t - tick, 0)), state(flight, t + tick)
+    if before[4] or after[4]:
+        return 0.0
+    speed = math.hypot(after[0] - before[0], after[1] - before[1]) / (t + tick - max(t - tick, 0))
+    turn = math.radians((after[3] - before[3] + 180) % 360 - 180) / (t + tick - max(t - tick, 0))
+    return math.degrees(math.atan(speed * turn / GRAVITY))
+
+
+def position(east, north, altitude, heading, roll=0.0):
     latitude, longitude = LAT0 + north / NM / 60, LON0 + east / NM / (60 * math.cos(math.radians(LAT0)))
-    return f"T={longitude - 41:.7f}|{latitude - 42:.7f}|{altitude:.1f}|0|0|{heading:.1f}|{east:.1f}|{north:.1f}|{heading:.1f}"
+    return f"T={longitude - 41:.7f}|{latitude - 42:.7f}|{altitude:.1f}|{round(roll, 1) or 0}|0|{heading:.1f}|{east:.1f}|{north:.1f}|{heading:.1f}"
 
 
 def write_recording():
@@ -195,7 +205,7 @@ def write_recording():
             if ident in landed:
                 continue
             east, north, altitude, heading, on_ground = state(flight, t)
-            line = f"{ident:x},{position(east, north, altitude, heading)}"
+            line = f"{ident:x},{position(east, north, altitude, heading, bank(flight, t))}"
             if t == 0:
                 line += f",Type=Air+{'Rotorcraft' if kind in HELICOPTERS else 'FixedWing'},Name={kind},Pilot={pilot},Group={pilot[:-2]},Color={side},Coalition={'Allies' if side == 'Blue' else 'Enemies'},Country={'us' if side == 'Blue' else 'ru'}"
                 line += f",Squawk={squawk}" if squawk else ""

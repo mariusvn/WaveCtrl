@@ -29,7 +29,7 @@ pub fn stations(recording: &Recording, airfield_radars: &[AirfieldRadar], side: 
 pub(crate) fn station_on(carrier: &Object, model: &RadarModel, side: Side) -> Station {
     Station {
         // the callsign of one's own radar aircraft is known; a radar without a name is called by its kind
-        name: if carrier.pilot.is_empty() { model.shown_as.clone() } else { carrier.pilot.clone() },
+        name: if carrier.pilot.is_empty() { model.shown_as().to_string() } else { carrier.pilot.clone() },
         kind: carrier.kind.clone(),
         mount: Mount::Object { id: carrier.id, mast_m: model.mast_m },
         side,
@@ -39,7 +39,7 @@ pub(crate) fn station_on(carrier: &Object, model: &RadarModel, side: Side) -> St
 /// The antenna of a station at a moment; none when it is not there yet, or not any more.
 pub fn antenna_at(world: &World, station: &Station, time_s: f64) -> Option<Antenna> {
     match station.mount {
-        Mount::Fixed { position, mast_m } => Some(Antenna { position, altitude_m: world.terrain.height_m(position) + mast_m }),
+        Mount::Fixed { position, mast_m } => Some(Antenna { position, altitude_m: world.terrain.height_m(position) + mast_m, facing_deg: 0.0 }),
         Mount::Object { id, mast_m } => {
             let (carrier, model) = (world.recording.object(id)?, radar_model(&station.kind)?);
             if !is_during(&working_periods(model, carrier), time_s) {
@@ -85,7 +85,7 @@ pub(crate) fn is_during(periods: &[(f64, f64)], time_s: f64) -> bool {
 pub(crate) fn carried_antenna(terrain: &Terrain, model: &RadarModel, mast_m: f64, state: &State) -> Antenna {
     // on the ground, our terrain and the simulator's may differ by some metres: the antenna never sinks into either
     let foot_m = if model.is_airborne { state.altitude_m } else { state.altitude_m.max(terrain.height_m(state.position)) };
-    Antenna { position: state.position, altitude_m: foot_m + mast_m }
+    Antenna { position: state.position, altitude_m: foot_m + mast_m, facing_deg: state.heading_deg }
 }
 
 #[cfg(test)]
@@ -94,7 +94,7 @@ mod tests {
     use world::Sample;
 
     fn carrier(places_m: &[(f64, f64)]) -> Object {
-        let sample = |&(time_s, east_m): &(f64, f64)| Sample { time_s, position: [east_m, 0.0], altitude_m: 0.0, heading_deg: 90.0 };
+        let sample = |&(time_s, east_m): &(f64, f64)| Sample::new(time_s, [east_m, 0.0], 0.0, 90.0);
         Object { samples: places_m.iter().map(sample).collect(), ..Object::default() }
     }
 

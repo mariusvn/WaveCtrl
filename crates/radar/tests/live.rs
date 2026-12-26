@@ -1,11 +1,12 @@
 //! A mission followed while it is flown gives the pictures of its whole recording, and no more.
 
 use feed::live::Telemetry;
+use picture::Picture;
 use picture::chart::AirfieldRadar;
 use radar::{Replay, stations};
 use std::sync::Arc;
 use std::time::Duration;
-use world::{Recording, Side, Terrain, World};
+use world::{Object, ObjectId, Recording, Sample, Side, Terrain, World};
 
 const SAMPLE: &str = include_str!("../../../samples/senaki.acmi");
 
@@ -104,4 +105,31 @@ fn a_radar_that_comes_later_begins_to_see() {
     let picture = replay.picture_at(80.0);
     assert_eq!((picture.radars.len(), picture.tracks.len(), picture.radars[0].contacts), (1, 1, 1));
     assert!(replay.picture_at(20.0).radars.is_empty());
+}
+
+/// The simulator gives identifiers again: a radar that comes later may stand before the others in the file, never in the mission.
+#[test]
+fn a_radar_that_comes_later_looks_as_in_the_recording() {
+    let radar = |id: u64, kind: &str, from_s: f64, east_m: f64| {
+        Object { id: ObjectId(id), kind: kind.into(), side: Some(Side::Blue), samples: vec![Sample::new(from_s, [east_m, 0.0], 10.0, 0.0)], ..Object::default() }
+    };
+    let samples = (0..=200).map(|second| Sample::new(f64::from(second), [-20_000.0 + 200.0 * f64::from(second), 30_000.0], 6000.0, 90.0)).collect();
+    let flying = Object { id: ObjectId(9), kind: "Su-27".into(), tags: vec!["Air".into(), "FixedWing".into()], side: Some(Side::Red), samples, ..Object::default() };
+    let whole = Recording { duration_s: 200.0, objects: vec![radar(3, "Dog Ear radar", 50.0, 9000.0), radar(7, "55G6 EWR", 0.0, 0.0), flying], ..Recording::default() };
+    let piece = |from_s: f64, to_s: f64| {
+        let part = |object: &Object| Object { samples: object.samples.iter().copied().filter(|sample| sample.time_s > from_s && sample.time_s <= to_s).collect(), ..object.clone() };
+        Recording { duration_s: to_s, objects: whole.objects.iter().map(part).filter(|object| !object.samples.is_empty()).collect(), ..Recording::default() }
+    };
+    let mut mission = Replay::of_mission(Arc::new(world_of(piece(-1.0, 10.0))), Side::Blue, 8.0);
+    let mut recording = Replay::new(Arc::new(world_of(whole.clone())), Side::Blue);
+    let mut seen_count = 0;
+    for step in 2..=40 {
+        let known_s = f64::from(step) * 5.0;
+        mission.grow(piece(known_s - 5.0, known_s), known_s - 2.0);
+        let told = |picture: &Picture| picture.tracks.iter().map(|track| (track.number, track.position, track.altitude_ft, track.velocity_mps)).collect::<Vec<_>>();
+        let (live, read) = (told(&mission.picture_at(known_s - 2.0)), told(&recording.picture_at(known_s - 2.0)));
+        assert_eq!(live, read, "at {known_s} s");
+        seen_count += live.len();
+    }
+    assert!(seen_count > 30);
 }
