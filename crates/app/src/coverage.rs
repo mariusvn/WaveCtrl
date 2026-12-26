@@ -2,6 +2,7 @@
 //! their radars are, what they can do, and the map of the terrain. The truth about aircraft is not read here.
 
 mod chance;
+mod outline;
 mod profile;
 
 use crate::app::App;
@@ -122,7 +123,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     refresh(app);
     if app.coverage.shown == Shown::Chance {
-        app.polar_layers = chance::layer(app, ui.ctx()).into_iter().collect();
+        app.polar_layers = chance::layers(app, ui.ctx());
     }
     exchange_scopes(app);
     if !app.is_view_placed {
@@ -145,6 +146,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         && let Some(at) = response.interact_pointer_pos()
     {
         app.coverage.point = Some(app.view.to_flat(at));
+    }
+    if app.coverage.shown == Shown::Chance
+        && let Some(place) = response.hover_pos().map(|pointer| app.view.to_flat(pointer))
+        && chance::is_between_lobes(app, ui.ctx(), place)
+    {
+        response.clone().on_hover_text_at_pointer(tr!("The wave bounced off the ground cancels it here"));
     }
     if app.session.is_some() {
         altitude_slider(app, ui, response.rect);

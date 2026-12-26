@@ -69,6 +69,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("At no altitude 1 turn in 2", "À aucune altitude 1 tour sur 2"),
     ("1 turn in 2 from {height}", "1 tour sur 2 dès {height}"),
     ("1 turn in 2 from", "1 tour sur 2 dès"),
+    ("The wave bounced off the ground cancels it here", "L'onde renvoyée par le sol l'annule ici"),
     ("At {height}", "À {height}"),
     ("by {radar}, {echo}, height in feet, distance in NM", "par {radar}, {echo}, hauteur en pieds, distance en NM"),
     ("under the ground", "sous le sol"),
