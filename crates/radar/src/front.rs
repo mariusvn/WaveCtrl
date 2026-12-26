@@ -486,6 +486,15 @@ mod tests {
         stage
     }
 
+    /// A radar that misses nothing.
+    struct Certain;
+
+    impl Detector for Certain {
+        fn examine(&self, _look: &Look) -> crate::detection::Answer {
+            crate::detection::Answer { echo: Ok(()), has_answered: false }
+        }
+    }
+
     fn streams(stage: &Stage, detector: &dyn Detector, until_tick: u64) -> Vec<Stream> {
         let blocks = 0..until_tick.div_ceil(BLOCK_TICKS);
         let mut streams: Vec<Stream> = blocks.map(Stream::new).collect();
@@ -497,7 +506,7 @@ mod tests {
     fn every_kind_of_radar_meets_each_aircraft_once_a_turn() {
         for (scan, turn_s) in [(Scan::Turning, 4.8), (Scan::Turning, 1.0), (Scan::AllAround, 2.0), (Scan::AllAround, 0.5)] {
             let stage = stage(scan, turn_s);
-            let streams = streams(&stage, &OurModel, 150);
+            let streams = streams(&stage, &Certain, 150);
             for flyer in 0..stage.flyers.len() {
                 let met_s: Vec<f64> = streams.iter().flat_map(|stream| &stream.sightings).filter(|(_, sighting)| sighting.flyer == flyer).map(|(_, sighting)| sighting.time_s).collect();
                 let turns = 60.0 / turn_s;
@@ -510,7 +519,7 @@ mod tests {
     #[test]
     fn a_fixed_array_sees_nothing_behind_it() {
         let stage = stage(Scan::Sector { width_deg: 120.0 }, 2.0);
-        let streams = streams(&stage, &OurModel, 150);
+        let streams = streams(&stage, &Certain, 150);
         let bearings_deg: Vec<f64> = streams.iter().flat_map(|stream| &stream.plots).map(|(_, plot)| bearing_deg([0.0, 0.0], plot.outwards)).collect();
         assert!(bearings_deg.len() > 50 && bearings_deg.iter().all(|&bearing_deg| !(61.0..299.0).contains(&bearing_deg)), "{bearings_deg:?}");
     }

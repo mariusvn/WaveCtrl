@@ -1,6 +1,6 @@
 //! What the replay and the tracker need to know of each kind of radar, taken from the table of `wave`; and the reasons for not seeing.
 
-use crate::scan::Scan;
+use crate::scan::{Scan, TICK_S};
 use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM, MPS_PER_KNOT};
 use std::sync::OnceLock;
 use wave::radar::Chain;
@@ -11,6 +11,8 @@ pub const TABLES: [&str; 1] = [wave::radar::TABLE];
 /// Two echoes are one while they are closer than so many cells and so many beams: measured on the receiver (docs/radar/signal.md).
 const PARTED_CELLS: f64 = 2.0;
 const PARTED_BEAMS: f64 = 1.75;
+/// What stays in one place while the radar turns a few times moves by its errors alone.
+const LEAST_KT: f64 = 40.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RadarModel {
@@ -57,9 +59,10 @@ impl RadarModel {
             measures_altitude: radar.measures_altitude,
             mast_m: radar.mast_m,
             is_airborne: radar.is_airborne,
-            slowest_kt: radar.wavelength_m() / 2.0 * notch_hz / MPS_PER_KNOT,
+            slowest_kt: (radar.wavelength_m() / 2.0 * notch_hz / MPS_PER_KNOT).max(radar.rejected_below_kt).max(LEAST_KT),
             resolution_m: PARTED_CELLS * radar.cell_m,
-            resolution_deg: PARTED_BEAMS * radar.beam_width_deg,
+            // neighbours are looked for within a tick
+            resolution_deg: (PARTED_BEAMS * radar.beam_width_deg).min(0.95 * TICK_S * 360.0 / radar.turn_s),
             error_range_m: radar.error_range_m,
             error_bearing_deg: radar.error_bearing_deg,
             error_altitude_ft: radar.error_altitude_ft,
@@ -163,13 +166,11 @@ impl Reason {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::TICK_S;
 
     #[test]
     fn every_radar_can_be_played() {
         for radar in wave::Radar::all() {
             let model = RadarModel::of(radar);
-            // neighbours are looked for within a tick
             assert!(model.resolution_deg / 360.0 * model.turn_s < TICK_S, "{}", model.shown_as());
             assert!(model.slowest_kt < 150.0, "{}: {} kt", model.shown_as(), model.slowest_kt);
         }

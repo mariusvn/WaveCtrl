@@ -13,7 +13,7 @@ use wave::body::{self, Body, View};
 use wave::chance;
 use wave::ground::{FalsePlot, SECTORS, near_gain};
 use wave::path::{Grid, Path, Walk, Wave};
-use wave::radar::Polarisation;
+use wave::radar::{Chain, Polarisation};
 use wave::receiver::{self, GroundLevel, Receiver, Return, Workspace};
 use wave::{from_db, to_db};
 use world::{Flat, Terrain};
@@ -100,6 +100,8 @@ pub(crate) struct Met {
     pub body: Body,
     /// What the beam receives from the ground beside it.
     pub ground: GroundLevel,
+    /// It stood there long enough for the map of the ground to have taken it in: only what turns on it is left.
+    pub is_in_map: bool,
     /// Nothing but the strength of its echo keeps it from being seen.
     volume: Result<(), Reason>,
 }
@@ -134,6 +136,7 @@ impl Met {
         } else {
             Ok(())
         };
+        let is_in_map = matches!(radar.chain, Chain::Filters) && !radar.is_airborne && has_stood(look, slant_m);
         walk.go(&grid(look.terrain), antenna.position, antenna.altitude_m, state.position);
         let path = walk.strength(state.altitude_m, machine.wave, |elevation_deg| radar.pattern_db(elevation_deg));
         let along = [0, 1].map(|axis| (state.position[axis] - antenna.position[axis]) / slant_m);
@@ -143,7 +146,7 @@ impl Met {
         let back_deg = -elevation_deg - 2.0 * drop_m(ground_m).atan2(ground_m).to_degrees();
         let view = View::new(state.heading_deg + sway[0], state.roll_deg + sway[1], state.pitch_deg + sway[2], bearing_deg + 180.0, back_deg);
         let ground = if volume.is_ok() { look.stand.level(antenna, state.position) } else { Default::default() };
-        Met { slant_m, bearing_deg, elevation_deg, path, away_mps, view, body: look.body, ground: GroundLevel { land: ground.land, sea: ground.sea }, volume }
+        Met { slant_m, bearing_deg, elevation_deg, path, away_mps, view, body: look.body, ground: GroundLevel { land: ground.land, sea: ground.sea }, is_in_map, volume }
     }
 
     /// Of one pulse over the noise, beam right on it, for an echo of that size.
@@ -155,9 +158,19 @@ impl Met {
         self.strength(machine, radar, f64::from(self.body.mean_m2(&self.view, machine.wave.length_m)))
     }
 
+    /// Still for the filters, and taken in by the map of the ground.
+    fn is_still(&self, machine: &Machine) -> bool {
+        self.is_in_map && self.away_mps.abs() < machine.needed_kt * MPS_PER_KNOT
+    }
+
+    /// Left out for being slow, whatever its echo.
+    pub fn is_rejected(&self, radar: &wave::Radar) -> bool {
+        self.away_mps.abs() < radar.rejected_below_kt * MPS_PER_KNOT
+    }
+
     /// Of being seen in one turn, whatever it does from turn to turn.
     pub fn chance(&self, machine: &Machine, radar: &wave::Radar) -> f64 {
-        if self.volume.is_err() {
+        if self.volume.is_err() || self.is_still(machine) || self.is_rejected(radar) {
             return 0.0;
         }
         machine.receiver.chance_to_see(self.mean_strength(machine, radar), self.ground, Some(self.away_mps))
@@ -175,6 +188,25 @@ impl Met {
         }
         most_db
     }
+}
+
+/// The map of the ground that a radar keeps gives each turn an eighth of its weight (docs/radar/clutter_and_transponders.md): what stays in
+/// one place for so many turns becomes ground.
+const TURNS_TO_BE_GROUND: f64 = 12.0;
+
+fn has_stood(look: &Look, slant_m: f64) -> bool {
+    let Look { model, state, .. } = *look;
+    if state.velocity_mps[0].hypot(state.velocity_mps[1]) > HOVERING_KT * MPS_PER_KNOT {
+        return false;
+    }
+    let radar = model.radar;
+    let within_m = radar.cell_m.max(radar.beam_width_deg.to_radians() * slant_m / 2.0);
+    // what a recording begins with was there before
+    const BEGINNING_S: f64 = 1.0;
+    let first_s = look.aircraft.samples.first().map_or(0.0, |first| first.time_s);
+    let since_s = look.time_s - TURNS_TO_BE_GROUND * model.turn_s;
+    let before = look.aircraft.state_at(if first_s < BEGINNING_S { since_s.max(first_s) } else { since_s });
+    before.is_some_and(|before| distance_m(before.position, state.position) < within_m)
 }
 
 /// Memory of one thread, from one look to the next.
@@ -204,6 +236,7 @@ struct Echoing {
     strength: f64,
     phase_turns: f64,
     away_mps: f64,
+    is_turning: bool,
     /// Complex amplitude, in metres, that what turns on the aircraft is set against.
     amplitude: [f32; 2],
 }
@@ -356,13 +389,17 @@ fn asked(look: &Look, machine: &Machine, walk: &mut Walk, met: &Met) -> Option<A
 /// What an aircraft sends back this time, unless nobody could see it.
 fn echo(look: &Look, index: usize, machine: &Machine, met: &Met) -> Option<Echoing> {
     // on its wheels an aircraft is among the houses: only surface radars look there
-    if met.volume.is_err() || look.is_on_ground() {
+    if met.volume.is_err() || met.is_rejected(look.model.radar) || look.is_on_ground() {
         return None;
     }
     let echo = met.body.echo(&met.view, machine.wave.length_m, look.entropy);
-    let strength = met.strength(machine, look.model.radar, f64::from(echo.m2()));
+    let mut strength = met.strength(machine, look.model.radar, f64::from(echo.m2()));
+    if met.is_in_map {
+        // the filter of what does not move is set above it; to the others it gives as little as the ground does
+        strength *= from_db(-look.model.radar.best_improvement_db);
+    }
     // what turns on it may be stronger than itself, for a moment
-    let hope = if is_worth_turning(look, met) { 10.0 } else { 1.0 };
+    let hope = if !is_worth_turning(look, met) { 1.0 } else if met.is_in_map { from_db(look.model.radar.best_improvement_db) } else { 10.0 };
     if strength * hope < machine.least_strength {
         return None;
     }
@@ -373,13 +410,23 @@ fn echo(look: &Look, index: usize, machine: &Machine, met: &Met) -> Option<Echoi
         strength,
         phase_turns: f64::from(echo.amplitude[1]).atan2(f64::from(echo.amplitude[0])) / std::f64::consts::TAU,
         away_mps: met.away_mps,
-        amplitude: echo.amplitude,
+        is_turning: is_worth_turning(look, met),
+        // what turns is set against what is left of the rest
+        amplitude: if met.is_in_map { echo.amplitude.map(|part| part * from_db(-look.model.radar.best_improvement_db / 2.0) as f32) } else { echo.amplitude },
     })
 }
 
-/// Rotors matter where the filters take the aircraft itself away; elsewhere they cost more than they tell.
+/// Metres a second at three quarters of a blade: a flash lasts as long as it takes to turn by the width of its own beam.
+const BLADE_MPS: f64 = 160.0;
+
+/// Rotors matter where the filters take the aircraft itself away; elsewhere they cost more than they tell. A bank of filters comes with a guard
+/// against the pulses of other radars, strong in one pulse and absent from the next: it leaves the flashes of the blades out in the same way
+/// (ASR-9, Lincoln Laboratory). An old canceller has none, and sees them.
 fn is_worth_turning(look: &Look, met: &Met) -> bool {
-    look.aircraft.is_rotorcraft() && met.away_mps.abs() < SLOW_MPS && met.body.has_moving_parts()
+    let radar = look.model.radar;
+    let flash_s = radar.wavelength_m() / (2.0 * BLADE_MPS);
+    let is_guarded = |interval: &wave::radar::Interval| matches!(radar.chain, Chain::Filters) && flash_s * interval.rate_hz < 2.0;
+    look.aircraft.is_rotorcraft() && met.away_mps.abs() < SLOW_MPS && met.body.has_moving_parts() && !radar.intervals.iter().any(is_guarded)
 }
 
 /// A plot, and the look of the aircraft it is of.
@@ -456,7 +503,8 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
         let distance = |index: &usize| apart(index).0 / FARTHEST_CELLS + apart(index).1 / FARTHEST_BEAMS;
         let Some(&nearest) = group.iter().min_by(|a, b| distance(a).total_cmp(&distance(b))) else { continue };
         let (cells, beams) = apart(&nearest);
-        if cells > FARTHEST_CELLS || beams > FARTHEST_BEAMS {
+        let (range_errors, bearing_errors) = (detection.range_error_m / radar.cell_m, detection.bearing_error_deg / radar.beam_width_deg);
+        if cells > FARTHEST_CELLS + 4.0 * range_errors || beams > FARTHEST_BEAMS + 4.0 * bearing_errors {
             continue;
         }
         let look = &looks[echoing[nearest].look];
@@ -497,7 +545,7 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
 
 /// What rotors add to the echo of the aircraft itself, pulse by pulse.
 fn turning<'a>(look: &'a Look, machine: &'a Machine, echoing: &'a Echoing) -> Option<Box<dyn Fn(f64) -> [f32; 2] + Sync + 'a>> {
-    if !look.aircraft.is_rotorcraft() || echoing.away_mps.abs() >= SLOW_MPS || !look.body.has_moving_parts() {
+    if !echoing.is_turning {
         return None;
     }
     let sway = body::sway_deg(look.entropy, look.time_s);
@@ -508,7 +556,7 @@ fn turning<'a>(look: &'a Look, machine: &'a Machine, echoing: &'a Echoing) -> Op
     let view = View::new(state.heading_deg + sway[0], state.roll_deg + sway[1], state.pitch_deg + sway[2], bearing_deg(state.position, antenna.position), back_deg);
     let (Wave { length_m, polarisation }, body, seed, met_s) = (machine.wave, look.body, look.entropy, look.time_s);
     let [real, imaginary] = echoing.amplitude;
-    let m2 = (real * real + imaginary * imaginary).max(1e-6);
+    let m2 = (real * real + imaginary * imaginary).max(1e-12);
     Some(Box::new(move |since_s| {
         let mut added = [[0f32; 2]];
         body.add_moving(&view, length_m, polarisation, seed, &[met_s + since_s], &mut added);
@@ -612,9 +660,10 @@ fn why(look: &Look, machine: &Machine, met: &Met) -> Reason {
         // the echo is strong enough: something else hides it
         let radial_kt = met.away_mps.abs() / MPS_PER_KNOT;
         let speed_kt = state.velocity_mps[0].hypot(state.velocity_mps[1]) / MPS_PER_KNOT;
-        if radial_kt < machine.needed_kt {
-            let (is_hovering, is_crossing) = (speed_kt < HOVERING_KT, speed_kt >= machine.needed_kt);
-            return Reason::TooSlow { radial_kt, needed_kt: machine.needed_kt, is_hovering, is_crossing };
+        let needed_kt = machine.needed_kt.max(look.model.radar.rejected_below_kt);
+        if radial_kt < needed_kt {
+            let (is_hovering, is_crossing) = (speed_kt < HOVERING_KT, speed_kt >= needed_kt);
+            return Reason::TooSlow { radial_kt, needed_kt, is_hovering, is_crossing };
         }
         if !sees(strength, quiet, Some(met.away_mps)) {
             return Reason::BlindSpeed { radial_kt, missing_db };
@@ -677,6 +726,47 @@ mod speed {
             let start = Instant::now();
             for look in &looks { OurModel.observe(std::slice::from_ref(look), &mut findings); }
             println!("{}: observe {:.2} us", site.model.shown_as(), start.elapsed().as_secs_f64() * 1e6 / looks.len() as f64);
+        }
+    }
+
+    #[test]
+    #[ignore = "prints"]
+    fn who_is_seen() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/");
+        let terrain = Terrain::parse(&std::fs::read(format!("{dir}senaki.terrain")).unwrap()).unwrap();
+        let recording = feed::parse(&std::fs::read(format!("{dir}senaki.acmi")).unwrap()).unwrap().recording;
+        let radar = |name: &str, position| picture::chart::AirfieldRadar { name: name.into(), position, mast_m: 25.0 };
+        let stations = crate::stations(&recording, &[radar("Senaki", [0.0, 0.0]), radar("Kobuleti", [-15383.756528, -34447.2])], Side::Blue);
+        let stage = Stage::new(Arc::new(World { recording, terrain, stations, airports: Vec::new() }), Side::Blue);
+        for who in ["Red 62", "Red 27", "Red 61", "Red 33", "Raven 7-1"] {
+            for time_s in [60.0, 180.0, 300.0, 420.0, 540.0] {
+                for (index, site) in stage.sites.iter().enumerate() {
+                    let machine = machine(site.model.radar);
+                    let flyer = stage.flyers.iter().find(|flyer| stage.world.recording.objects[flyer.object].pilot == who).unwrap();
+                    let state = stage.world.recording.objects[flyer.object].state_at(time_s).unwrap();
+                    let Some(antenna) = stage.antenna_at(site, time_s) else { continue };
+                    let look = stage.look(index, antenna, flyer, &state, time_s);
+                    let met = Met::new(&look, machine, walk_in(&mut None, &look));
+                    let mut seen = 0;
+                    for turn in 0..200 {
+                        let look = Look { turn, entropy: turn * 7919 + 5, ..stage.look(index, antenna, flyer, &state, time_s + turn as f64 * 0.01) };
+                        let mut findings = Findings::default();
+                        OurModel.observe(&[look], &mut findings);
+                        seen += findings.plots.iter().any(|plot| plot.has_echo) as u32;
+                    }
+                    if who == "Red 33" && site.model.shown_as() == "55G6" && time_s == 180.0 {
+                        for turn in 0..60 {
+                            let look = Look { turn, entropy: turn * 7919 + 5, ..stage.look(index, antenna, flyer, &state, time_s + turn as f64 * 0.01) };
+                            let echoing = echo(&look, 0, machine, &met).unwrap();
+                            let mut workspace = Workspace::default();
+                            let n = play(std::slice::from_ref(&look), machine, &[echo(&look, 0, machine, &met).unwrap()], &mut workspace).len();
+                            let d: Vec<_> = workspace.detections().iter().map(|d| format!("{:.0} m {:.2} deg {:.1} dB", d.range_m - echoing.range_m, d.bearing_deg - echoing.bearing_deg, d.strength_db)).collect();
+                            println!("   turn {turn} strength {:.1} dB -> {n}: {d:?} err {:?}", to_db(echoing.strength), workspace.detections().first().map(|d| d.bearing_error_deg));
+                        }
+                    }
+                    println!("{who} {time_s} {:14} {:5.1} NM el {:5.2} away {:5.0} kt m2 {:6.1} pulse {:6.1} dB path {:5.1} (shadow {:.1} mirror {:.1} pattern {:.1}) ground {:.1} dB chance {:.2} seen {:3}/200 {:?}", site.model.shown_as(), met.slant_m / 1852.0, met.elevation_deg, met.away_mps / MPS_PER_KNOT, met.body.mean_m2(&met.view, machine.wave.length_m), to_db(met.mean_strength(machine, site.model.radar)), met.path.strength_db, met.path.shadow_db, met.path.mirror_db, met.path.pattern_db, to_db(met.ground.land + met.ground.sea), met.chance(machine, site.model.radar), seen, OurModel.examine(&look).echo.err());
+                }
+            }
         }
     }
 

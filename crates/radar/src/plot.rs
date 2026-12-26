@@ -291,10 +291,10 @@ mod tests {
 
     #[test]
     fn echoes_of_one_cell_are_one_and_codes_stay_apart() {
-        // an approach radar parts 230 m and 1.5 degrees
+        // an approach radar parts 232 m and 2.45 degrees
         assert_eq!(seen(vec![plot(90.0, 40_000.0, None), plot(91.0, 40_200.0, None)]), [(40_100.0, None)]);
         assert_eq!(seen(vec![plot(90.0, 40_000.0, None), plot(91.0, 40_300.0, None)]).len(), 2);
-        assert_eq!(seen(vec![plot(90.0, 40_000.0, None), plot(92.0, 40_000.0, None)]).len(), 2);
+        assert_eq!(seen(vec![plot(90.0, 40_000.0, None), plot(92.6, 40_000.0, None)]).len(), 2);
         let two_codes = seen(vec![plot(90.0, 40_000.0, Some(4212)), plot(91.0, 40_100.0, Some(4201)), plot(91.2, 40_050.0, None)]);
         assert_eq!(two_codes, [(40_100.0, Some(4201)), (40_000.0, Some(4212))]);
     }
