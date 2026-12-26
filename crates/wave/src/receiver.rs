@@ -315,7 +315,7 @@ impl Receiver {
     /// The first of the places of the ground that are seen from a direction in beams.
     #[inline(always)]
     fn first_place(&self, beams: f64) -> i64 {
-        (beams / self.place_beams - 5.0).ceil() as i64
+        (beams / self.place_beams - (kernel::PLACES_SEEN / 2) as f64).ceil() as i64
     }
 
     fn bearing_of_place(&self, place: i64) -> f64 {

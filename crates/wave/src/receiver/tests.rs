@@ -186,7 +186,7 @@ fn every_set_of_instructions_gives_the_same_bits() {
 #[test]
 fn the_bits_never_change() {
     let bits = all_the_bits(&Receiver::new(&approach()), 7);
-    assert_eq!(bits, 0x68c9_117f_6481_8c45, "{bits:#x}");
+    assert_eq!(bits, 0xeb40_950a_063f_21ad, "{bits:#x}");
 }
 
 #[test]

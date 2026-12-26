@@ -14,9 +14,11 @@ pub(super) const MARGIN: usize = REFERENCES + GUARDS;
 pub(super) const UNTESTED: usize = 2 * MARGIN + 1;
 /// Lanes of the comparison with the references.
 const LANES: usize = 16;
-/// Places on the ground that are added for each pulse, a third of a beam apart.
-const PLACES_SEEN: usize = 10;
-pub(super) const PLACES_PER_BEAM: f64 = 3.0;
+/// Places on the ground that are added for each pulse, a few to a beam: beyond them the beam gives nothing back.
+pub(super) const PLACES_SEEN: usize = 8;
+pub(super) const PLACES_PER_BEAM: f64 = 2.5;
+/// The places seen by one pulse: the first of them, and the amplitude each adds.
+type Seen = (usize, [f32; PLACES_SEEN]);
 const MOST_PULSES: usize = MOST_PULSES_OF_FILTERS + 2;
 
 /// What each draw of chance is for.
@@ -85,6 +87,13 @@ struct Place<const W: usize> {
     land: Complex<W>,
     sea: Complex<W>,
     sea_hz: f64,
+}
+
+impl<const W: usize> Default for Place<W> {
+    fn default() -> Self {
+        let nothing = Complex::ZERO;
+        Place { land_level: [0.0; W], sea_level: [0.0; W], still: nothing, land: nothing, sea: nothing, sea_hz: 0.0 }
+    }
 }
 
 /// What is asked: rows and cells, and what lies there.
@@ -195,19 +204,19 @@ impl<const W: usize> Tile<W> {
             let part = |offset: usize| ((1.0 - (first + offset as f64 - cell).abs() / PULSE_CELLS).max(0.0) * one.amplitude) as f32;
             self.echoes.push((index, first as usize, std::array::from_fn(part)));
         }
-        self.places.clear();
         (self.has_land, self.has_sea) = (false, false);
         let Some(ground) = job.ground else { return };
         let (first, last) = (job.first_row - 2, job.first_row + job.rows as i64);
         self.first_place = receiver.first_place(receiver.dwell.pulse_beams(first, 0));
         let count = (receiver.first_place(receiver.dwell.pulse_beams(last, 0)) - self.first_place) as usize + PLACES_SEEN;
-        for index in 0..count {
+        self.places.resize_with(count, Place::default);
+        for (index, result) in self.places.iter_mut().enumerate() {
             let place = self.first_place + index as i64;
-            let (mut land_level, mut sea_level) = ([0f32; W], [0f32; W]);
-            ground(receiver.bearing_of_place(place), first_cell, &mut land_level, &mut sea_level);
-            let (is_land, is_sea) = (land_level.iter().any(|level| *level > 0.0), sea_level.iter().any(|level| *level > 0.0));
+            (result.land_level, result.sea_level) = ([0.0; W], [0.0; W]);
+            ground(receiver.bearing_of_place(place), first_cell, &mut result.land_level, &mut result.sea_level);
+            let is_any = |levels: &Lanes<W>| levels.iter().any(|level| *level > 0.0);
+            let (is_land, is_sea) = (is_any(&result.land_level), is_any(&result.sea_level));
             (self.has_land, self.has_sea) = (self.has_land || is_land, self.has_sea || is_sea);
-            let mut result = Place { land_level, sea_level, still: Complex::ZERO, land: Complex::ZERO, sea: Complex::ZERO, sea_hz: 0.0 };
             let cell = first_cell as u32;
             if is_land {
                 // the same ground at each turn, unless the radar moves
@@ -228,6 +237,8 @@ impl<const W: usize> Tile<W> {
                     result.land.re[lane] = result.still.re[lane] + moved * windy.re[lane];
                     result.land.im[lane] = result.still.im[lane] + moved * windy.im[lane];
                 }
+            } else {
+                (result.still, result.land) = (Complex::ZERO, Complex::ZERO);
             }
             if is_sea {
                 noise_row(key(&[job.radar, Draw::Sea as u64, place as u64]), cell, &mut result.sea.re, &mut result.sea.im);
@@ -238,24 +249,23 @@ impl<const W: usize> Tile<W> {
                 }
                 result.sea_hz =
                     2.0 * SEA_SPREAD_MPS * bell(key(&[job.radar, Draw::SpeedOfSea as u64, place as u64]))[0] / receiver.wavelength_m;
+            } else {
+                result.sea = Complex::ZERO;
             }
-            self.places.push(result);
         }
     }
 
-    /// The places seen from a direction, and the amplitude each adds.
     #[inline(always)]
-    fn seen(&self, receiver: &Receiver, beams: f64) -> (usize, [f32; PLACES_SEEN]) {
+    fn seen(&self, receiver: &Receiver, beams: f64) -> Seen {
         let first = receiver.first_place(beams);
         let offset = (beams - first as f64 * receiver.place_beams) as f32;
         let (step, fall, scale) = (receiver.place_beams as f32, -BEAM_FALL as f32, receiver.place_scale);
-        // whole groups of lanes, of which the last are not used
-        let mut weights = [0f32; 16];
+        let mut weights = [0f32; PLACES_SEEN];
         for (index, weight) in weights.iter_mut().enumerate() {
             let away = offset - index as f32 * step;
             *weight = scale * exp_f32(fall * away * away);
         }
-        ((first - self.first_place) as usize, std::array::from_fn(|index| weights[index]))
+        ((first - self.first_place) as usize, weights)
     }
 
     /// The ground's mean strength in one pulse, land and sea, once the neighbour cells are mixed.
@@ -277,7 +287,7 @@ impl<const W: usize> Tile<W> {
         (land, sea)
     }
 
-    /// Pulses of one row, as complex samples.
+    /// Pulses of one row, as complex samples; gives back which places each has seen.
     #[inline(always)]
     fn pulses(
         &self,
@@ -287,7 +297,8 @@ impl<const W: usize> Tile<W> {
         row: i64,
         pulses: std::ops::Range<usize>,
         samples: &mut [Complex<W>],
-    ) {
+    ) -> [Seen; MOST_PULSES] {
+        let mut seen = [(0, [0f32; PLACES_SEEN]); MOST_PULSES];
         let dwell = &receiver.dwell;
         let shape = dwell.row(row);
         let noise = key(&[job.radar, Draw::Noise as u64, row as u64]);
@@ -299,6 +310,7 @@ impl<const W: usize> Tile<W> {
             noise_row(key(&[noise, pulse as u64]), first_cell as u32, &mut sum.re, &mut sum.im);
             if self.has_land || self.has_sea {
                 let (first, weights) = self.seen(receiver, beams);
+                seen[pulse] = (first, weights);
                 let places = &self.places[first..first + PLACES_SEEN];
                 if self.has_land {
                     add_all(&mut sum.re, places.iter().zip(&weights).map(|(place, weight)| (*weight, &place.land.re)));
@@ -328,6 +340,10 @@ impl<const W: usize> Tile<W> {
             let doppler_hz = dwell.played_hz(shape, -2.0 * one.radial_speed_mps / receiver.wavelength_m);
             for (sample, pulse) in samples.iter_mut().zip(pulses.clone()) {
                 let away = dwell.pulse_beams(row, pulse) - job.met_beams[index];
+                // too far to change anything
+                if away.abs() > 5.0 {
+                    continue;
+                }
                 let time_s = away * dwell.beam_s;
                 let beam = exp_f32((-BEAM_FALL * away * away) as f32);
                 let (cosine, sine) = turn_f32(one.phase_turns + doppler_hz * time_s);
@@ -350,6 +366,7 @@ impl<const W: usize> Tile<W> {
                 sample.im[lane] = im + turn * re;
             }
         }
+        seen
     }
 }
 
@@ -422,14 +439,14 @@ fn filter<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile:
         let row = job.first_row + index as i64;
         let filters = &all[receiver.dwell.rate_of(row)];
         let count = receiver.dwell.row(row).pulses;
-        tile.pulses(receiver, job, first_cell, row, 0..count, &mut samples[..count]);
+        let seen = tile.pulses(receiver, job, first_cell, row, 0..count, &mut samples[..count]);
         let samples = &samples[..count];
         let known = tile.known(receiver, receiver.dwell.centre_beams(row));
         let mut still_map = [1f32; W];
         if known.is_any {
             // the filter of what does not move is the same in both banks
             let (weights, residue) = (&filters.in_clear.half[0].re, filters.in_clear.residues[0]);
-            let still = tile.still(receiver, (0..count).map(|pulse| (receiver.dwell.pulse_beams(row, pulse), weights[pulse]))).power();
+            let still = tile.still(seen[..count].iter().copied().zip(weights.iter().copied())).power();
             for lane in 0..W {
                 still_map[lane] += still[lane] + residue.land * WIND_SHARE as f32 * known.land[lane] + residue.sea * known.sea[lane];
             }
@@ -473,12 +490,10 @@ fn filter<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile:
 impl<const W: usize> Tile<W> {
     /// The ground that does not move, as pulses with these weights add it up: the radar has learnt it from the turns before.
     #[inline(always)]
-    fn still(&self, receiver: &Receiver, pulses: impl Iterator<Item = (f64, f32)> + Clone) -> Complex<W> {
+    fn still(&self, pulses: impl Iterator<Item = (Seen, f32)> + Clone) -> Complex<W> {
         let mut by_place = [0f32; PLACES_SEEN + 6];
-        let earliest_beams = pulses.clone().map(|(beams, _)| beams).fold(f64::MAX, f64::min);
-        let first = (receiver.first_place(earliest_beams) - self.first_place) as usize;
-        for (beams, weight) in pulses {
-            let (from, seen) = self.seen(receiver, beams);
+        let first = pulses.clone().map(|((from, _), _)| from).min().unwrap_or_default();
+        for ((from, seen), weight) in pulses {
             for (sum, seen) in by_place[from - first..].iter_mut().zip(&seen) {
                 *sum += weight * seen;
             }
@@ -499,7 +514,7 @@ impl<const W: usize> Tile<W> {
     #[inline(always)]
     fn known(&self, receiver: &Receiver, beams: f64) -> Known<W> {
         let (land, sea) = self.levels(receiver, beams);
-        let still = if self.has_land { self.still(receiver, std::iter::once((beams, 1.0))).power() } else { [0.0; W] };
+        let still = if self.has_land { self.still(std::iter::once((self.seen(receiver, beams), 1.0))).power() } else { [0.0; W] };
         let moving: Lanes<W> = std::array::from_fn(|lane| WIND_SHARE as f32 * land[lane] + sea[lane]);
         Known { is_any: self.has_land || self.has_sea, land, sea, steady: std::array::from_fn(|lane| still[lane] + moving[lane]) }
     }
@@ -660,7 +675,15 @@ fn cancel<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile:
         let mut floor = [1f32; W];
         if known.is_any {
             // what the moving beam leaves of the still ground is always the same, and learnt too
-            let swept = tile.still(receiver, canceller.middle_output(dwell, row).into_iter().take(delays + 1)).power();
+            let swept = tile
+                .still(
+                    canceller
+                        .middle_output(dwell, row)
+                        .into_iter()
+                        .take(delays + 1)
+                        .map(|(beams, weight)| (tile.seen(receiver, beams), weight)),
+                )
+                .power();
             let residue = Residue { land: canceller.residue.land * WIND_SHARE as f32, ..canceller.residue };
             for lane in 0..W {
                 floor[lane] += swept[lane] + known.left(&residue, lane);
