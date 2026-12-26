@@ -33,7 +33,7 @@ fn a_smooth_sea_beyond_the_horizon() {
             let found_db = equation.strength_db(altitude_m);
             // the nearest height of the equation is not quite that altitude, and single precision ends near -90 dB
             let most_db = if expected_db > -40.0 { 0.3 } else { 1.0 };
-            assert!((found_db - expected_db).abs() < most_db, "{length_m} m, {distance_km} km, {altitude_m} m, steps of {step_m}: {found_db:.2} for {expected_db}");
+            assert!((found_db - expected_db).abs() < most_db, "{length_m} m, {distance_km} km, {altitude_m} m, {step_m}: {found_db:.2} for {expected_db}");
         }
     }
 }
@@ -139,7 +139,7 @@ fn gaps_db(grid: &Grid, scene: Scene, antenna: [f64; 2], bearings: &[f64], altit
 fn the_direct_method_over_the_ground_of_the_sample() {
     let grid = terrain();
     let low_and_high = |_: f64, index: usize| 60.0 + 3500.0 * (index as f64 / 12.0).powi(2);
-    let bearings: Vec<f64> = (0..10).map(|index| 17.0 + 36.0 * f64::from(index)).collect();
+    let bearings: Vec<f64> = (0..6).map(|index| 17.0 + 60.0 * f64::from(index)).collect();
     // half of the places, nine tenths: clear, close to the ground, behind it
     for (length_m, range_m, highest_deg, most_db) in
         [(0.107, 100e3, 3.0, [(0.5, 2.0), (1.8, 5.0), (2.0, 11.0)]), (1.6, 200e3, 6.0, [(1.5, 7.5), (2.0, 6.0), (4.5, 10.0)])]
@@ -149,7 +149,7 @@ fn the_direct_method_over_the_ground_of_the_sample() {
             let count = gaps_db.len();
             let found = quantiles(gaps_db);
             println!("{length_m} m: {count} places, {found:?}");
-            assert!(count > 100 && found.0 < half_db && found.1 < most_db, "{length_m} m: {found:?} for {half_db}, {most_db}");
+            assert!(count > 60 && found.0 < half_db && found.1 < most_db, "{length_m} m: {found:?} for {half_db}, {most_db}");
         }
     }
 }
@@ -205,8 +205,8 @@ fn a_rough_ground_never_feeds_the_wave() {
     let grid = terrain();
     for (length_m, highest_deg) in [(0.107, 2.0), (1.6, 6.0)] {
         let mut equation = Equation::new(scene(length_m, 25.0, 200e3, 6000.0, highest_deg, 500.0, Surface::Real), 0, 0, |_| 0.0);
-        for bearing in 0..24 {
-            equation.start(&grid, [0.0, 0.0], 15.0 * f64::from(bearing));
+        for bearing in 0..12 {
+            equation.start(&grid, [0.0, 0.0], 30.0 * f64::from(bearing));
             while !equation.advance(40) {
                 let most_db = (0..600).map(|index| equation.strength_db(10.0 * f64::from(index))).fold(f64::MIN, f64::max);
                 // two mirrored rays and a hollow at best

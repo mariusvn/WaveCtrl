@@ -14,9 +14,9 @@ const ELEVATIONS: usize = 1801;
 pub struct Picture {
     pub columns: usize,
     pub rows: usize,
-    /// One way, in decibels against empty space at the same distance, in the axis of the beam, and never under `FLOOR_DB`. Row by row from the
-    /// sea, each from the antenna: point (column, row) covers the distances from column / columns to (column + 1) / columns of the range, and so
-    /// for the heights up to the ceiling.
+    /// One way, in decibels against empty space at the same distance, in the axis of the beam, and never under `FLOOR_DB`. Row by row from
+    /// the sea, each from the antenna: point (column, row) covers the distances from column / columns to (column + 1) / columns of the
+    /// range, and so for the heights up to the ceiling.
     pub strength_db: Vec<f32>,
     /// Ground above the sea at the middle of each column.
     pub ground_m: Vec<f32>,
@@ -81,7 +81,8 @@ impl Painter {
             // a point thinner than the heights of the field takes the nearest of them
             let here = if to > from { from..to } else { from.min(count - 1)..from.min(count - 1) + 1 };
             let is_ground = to == 0;
-            let power: f32 = field.re[here.clone()].iter().zip(&field.im[here.clone()]).map(|(re, im)| re * re + im * im).sum::<f32>() / here.len() as f32;
+            let (re, im) = (&field.re[here.clone()], &field.im[here.clone()]);
+            let power = re.iter().zip(im).map(|(re, im)| re * re + im * im).sum::<f32>() / here.len() as f32;
             *value = if is_ground { FLOOR_DB as f32 } else { (10.0 * (power * scale).max(1e-12).log10()).max(FLOOR_DB as f32) };
             from = from.max(to);
         }

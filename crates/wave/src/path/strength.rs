@@ -1,5 +1,7 @@
-//! Strength of the wave at one place, from one walk over the ground. Clear of the ground: the direct ray and those the ground mirrors, each with its
-//! own gain. Near the ground or behind it: diffraction, after ITU-R P.526-16. The weights that join the two were set against `equation`.
+//! Strength of the wave at one place, from one walk over the ground. Clear of the ground: the direct ray and those the ground mirrors, each
+//! with its own gain. Near the ground or behind it: diffraction, after ITU-R P.526-16. The weights that join the two were set against the
+//! wave equation, over the Caucasus and the sample; over seven other places it keeps within 2 dB of it half of the time, 3 dB in the
+//! shadow.
 
 use super::elementary::{amplitude, elevation_deg, exp, log10, power, smooth_step};
 use super::mirrors::Aim;
@@ -10,9 +12,10 @@ use std::f64::consts::PI;
 /// Nothing is said weaker than this against empty space: no radar sees there, and no formula holds.
 pub const FLOOR_DB: f64 = -50.0;
 /// Clearance under which diffraction begins, in Fresnel's parameter: the ground raised by its first zone over √π touches the ray, √(2/π).
+const GRAZING: f64 = -0.797_884_560_802_865;
 /// Difference of Fresnel's parameter under which two edges share the first place.
 const NEARLY_AS_BAD: f64 = 0.4;
-const GRAZING: f64 = -0.797_884_560_802_865;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Wave {
     pub length_m: f64,
@@ -156,8 +159,8 @@ impl Walk {
         Path { strength_db: direct_db + shadow_db + mirror_db, pattern_db: direct_db, shadow_db, mirror_db, clearance }
     }
 
-    /// The largest intrusion of the ground on the ray. On the way, how far each step is from being a mirror: the slope of the ray that comes plus
-    /// that of the one that leaves, less twice the slope of the ground.
+    /// The largest intrusion of the ground on the ray. On the way, how far each step is from being a mirror: the slope of the ray that
+    /// comes plus that of the one that leaves, less twice the slope of the ground.
     fn weigh(&mut self, ray: Ray) -> f32 {
         let last = self.last;
         let (per_step, curve) = (1.0 / ray.step_m, 4.0 * ray.step_m / crate::TWICE_BENT_RADIUS_M as f32);
@@ -222,6 +225,79 @@ impl Walk {
     }
 }
 
+/// The straight way between an edge and one end of the path. Within four steps of the edge the ground is more and more the same top: what
+/// stands there is lowered, until it takes nothing more away.
+#[derive(Clone, Copy)]
+struct Leg {
+    start_m: f32,
+    end_m: f32,
+    base_m: f32,
+    slope: f32,
+    edge_step: f32,
+    step_m: f32,
+    length_m: f64,
+    wave_m: f64,
+}
+
+impl Leg {
+    /// From one point to another, given by distance and flattened height; `edge` is the step of one of them.
+    fn new(from: (f64, f64), to: (f64, f64), edge: usize, step_m: f64, wave: Wave) -> Leg {
+        let length_m = to.0 - from.0;
+        Leg {
+            start_m: from.0 as f32,
+            end_m: to.0 as f32,
+            base_m: from.1 as f32,
+            slope: ((to.1 - from.1) / length_m) as f32,
+            edge_step: edge as f32,
+            step_m: step_m as f32,
+            length_m,
+            wave_m: wave.length_m,
+        }
+    }
+
+    /// Height of the ground over the leg, and distances to both ends.
+    #[inline(always)]
+    fn over(self, height_m: f32, step: f32, lowered: f32) -> (f32, f32, f32) {
+        let walked_m = step * self.step_m;
+        let (past_m, rest_m) = (walked_m - self.start_m, self.end_m - walked_m);
+        let apart = ((step - self.edge_step).abs() - 1.0) * (1.0 / 3.0);
+        let near = if apart < 1.0 { 1.0 - apart } else { 0.0 };
+        (height_m - self.base_m - self.slope * past_m - lowered * near * (past_m * rest_m).sqrt(), past_m, rest_m)
+    }
+
+    fn lowered(self) -> f32 {
+        0.78 * (0.5 * self.wave_m / self.length_m).sqrt() as f32
+    }
+
+    /// Fresnel's parameter of the worst ground, the first of the heights standing at step `start`.
+    fn fresnel(self, ground: &[f32], start: usize) -> f64 {
+        let lowered = self.lowered();
+        let worst = largest(ground, start, |height_m, step| {
+            let (over_m, past_m, rest_m) = self.over(height_m, step, lowered);
+            over_m * over_m.abs() / (past_m * rest_m)
+        });
+        fresnel(f64::from(worst), 2.0 * self.length_m / self.wave_m)
+    }
+
+    /// Equation 67 over the leg, as `Walk::plane_loss_db` over the whole.
+    fn plain_loss_db(self, ground: &[f32], start: usize) -> f64 {
+        let (lowered, raise) = (self.lowered(), (self.wave_m / (PI * self.length_m)).sqrt() as f32);
+        let over = |height_m: f32, step: f32| {
+            let (over_m, past_m, rest_m) = self.over(height_m, step, lowered);
+            (over_m + raise * (past_m * rest_m).sqrt(), past_m, rest_m)
+        };
+        let from_start = largest(ground, start, |height_m, step| { let (over_m, past_m, _) = over(height_m, step); over_m / past_m });
+        let from_end = largest(ground, start, |height_m, step| { let (over_m, _, rest_m) = over(height_m, step); over_m / rest_m });
+        plane_earth_db(f64::from(from_start).max(0.0) * f64::from(from_end).max(0.0), self.length_m, self.wave_m)
+    }
+}
+
+/// P.526-16, equation 67, from the product of the two angles by which the raised ground stands over the ray.
+fn plane_earth_db(angles: f64, distance_m: f64, length_m: f64) -> f64 {
+    let q = PI * angles * distance_m / length_m;
+    -40.0 * log10((q + 1.0).sqrt() - q.sqrt())
+}
+
 /// Fresnel's parameter from what `Ray::intrusion` gives.
 #[inline]
 fn fresnel(intrusion: f64, scale: f64) -> f64 {
@@ -269,15 +345,17 @@ impl Walk {
             return (steepest, FLOOR_DB);
         }
 
-        // Deygout: the worst edge, then the worst on each side of it. Every edge nearly as bad takes its turn as the worst, so that the climb from
-        // one to the next has no step
+        // Deygout: the worst edge, then the worst on each side of it. Every edge nearly as bad takes its turn as the worst, so that the
+        // climb from one to the next has no step
         let intrusion = |height_m: f32, step: f32| ray.intrusion(height_m, step);
-        let mut edges = Mean::default();
+        let (mut edges, mut plains) = (Mean::default(), Mean::default());
         tops(ground, intrusion, fresnel_inverse(nu - NEARLY_AS_BAD, scale) as f32, |step, intrusion| {
             let nu_there = fresnel(f64::from(intrusion), scale);
             let share = (1.0 - (nu - nu_there) / NEARLY_AS_BAD).clamp(0.0, 1.0);
             if share > 0.0 {
-                edges.add(share * share, self.three_edges(step, nu_there, height_m, wave));
+                let (loss_db, plain_db) = self.three_edges(step, nu_there, height_m, wave);
+                edges.add(share * share, loss_db);
+                plains.add(share * share, plain_db);
             }
         });
         let edges_db = edges.value().unwrap_or(knife_loss_db(nu));
@@ -300,7 +378,7 @@ impl Walk {
         let nu = fresnel(over_m * over_m / (crossing_m * (distance_m - crossing_m)), scale);
         let knife_db = knife_loss_db(nu);
         let bullington_db = knife_db + (1.0 - exp(-knife_db / 6.0)) * (10.0 + 0.02e-3 * distance_m);
-        let far_db = 0.8 * edges_db + 0.2 * bullington_db;
+        let far_db = 0.8 * edges_db + 0.2 * bullington_db + plains.value().unwrap_or(0.0);
         let depth = smooth_step(nu, 0.0, 1.0);
         let ridges_db = depth * far_db + (1.0 - depth) * near_db;
 
@@ -329,33 +407,25 @@ impl Walk {
         let from = largest(ground, 1, |height_m, step| (raised(height_m, step * ray.step_m) - ray.from_m) / (step * ray.step_m));
         let back = largest(ground, 1, |height_m, step| (raised(height_m, step * ray.step_m) - to_m) / (ray.distance_m - step * ray.step_m));
         let bends = (f64::from(from) - slope).max(0.0) * (f64::from(back) + slope).max(0.0);
-        let q = PI * bends * self.distance_m / wave.length_m;
-        -40.0 * log10((q + 1.0).sqrt() - q.sqrt())
+        plane_earth_db(bends, self.distance_m, wave.length_m)
     }
 
-    /// Loss over the edge at one step, whose parameter is `nu`, and over the worst on each side of it. Within four steps the ground is more and
-    /// more the same top: what stands there is lowered, until it takes nothing more away.
-    fn three_edges(&self, at: usize, nu: f64, height_m: f64, wave: Wave) -> f64 {
+    /// Loss over the edge at one step, whose parameter is `nu`, and over the worst on each side of it. Then what a long plain takes away before
+    /// the wave reaches that edge, on the side of the antenna, which is the low one.
+    fn three_edges(&self, at: usize, nu: f64, height_m: f64, wave: Wave) -> (f64, f64) {
         let main_db = knife_loss_db(nu);
-        let (top_step, step_m) = (at as f32, self.step_m as f32);
-        let side = |steps: std::ops::Range<usize>, from: (f64, f64), to: (f64, f64)| {
-            let length_m = to.0 - from.0;
-            let slope = ((to.1 - from.1) / length_m) as f32;
-            let (start_m, end_m, base_m) = (from.0 as f32, to.0 as f32, from.1 as f32);
-            let lowered = 0.78 * (0.5 * wave.length_m / length_m).sqrt() as f32;
-            let worst = largest(&self.flat[steps.clone()], steps.start, |height_m, step| {
-                let walked_m = step * step_m;
-                let product = (walked_m - start_m) * (end_m - walked_m);
-                let apart = ((step - top_step).abs() - 1.0) * (1.0 / 3.0);
-                let near = if apart < 1.0 { 1.0 - apart } else { 0.0 };
-                let over_m = height_m - base_m - slope * (walked_m - start_m) - lowered * near * product.sqrt();
-                over_m * over_m.abs() / product
-            });
-            knife_loss_db(fresnel(f64::from(worst), 2.0 * length_m / wave.length_m))
-        };
         let top = (at as f64 * self.step_m, f64::from(self.flat[at]));
-        let sides_db = side(1..at, (0.0, self.antenna_m), top) + side(at + 1..self.last + 1, top, (self.distance_m, height_m));
-        main_db + (1.0 - exp(-main_db / 6.0)) * sides_db
+        let come = Leg::new((0.0, self.antenna_m), top, at, self.step_m, wave);
+        let leave = Leg::new(top, (self.distance_m, height_m), at, self.step_m, wave);
+        let (before, after) = (come.fresnel(&self.flat[1..at], 1), leave.fresnel(&self.flat[at + 1..=self.last], at + 1));
+        let counts = 1.0 - exp(-main_db / 6.0);
+        // an edge at the height of the ray takes 6 dB, and is already in the first loss
+        let plain_db = if (GRAZING..1.0).contains(&before) {
+            (1.0 - smooth_step(before, 0.0, 1.0)) * (come.plain_loss_db(&self.flat[1..at], 1) - knife_loss_db(before) - 6.0).max(0.0)
+        } else {
+            0.0
+        };
+        (main_db + counts * (knife_loss_db(before) + knife_loss_db(after)), counts * plain_db)
     }
 
     /// Where the top of a parabola through three steps stands from the middle one, the highest: between -0.5 and 0.5.
@@ -368,8 +438,8 @@ impl Walk {
         if bend < 0.0 { (0.5 * (before - after) / bend).clamp(-0.5, 0.5) } else { 0.0 }
     }
 
-    /// Whether the ground follows an arc between two horizons, as the Earth itself or a rounded hill, from 0 to 1; and the loss over a sphere of that
-    /// radius, which has the same horizons.
+    /// Whether the ground follows an arc between two horizons, as the Earth itself or a rounded hill, from 0 to 1; and the loss over a
+    /// sphere of that radius, which has the same horizons.
     fn sphere(&self, horizons_m: [f64; 2], bend: f64, wave: Wave) -> (f64, f64) {
         let length_m = horizons_m[1] - horizons_m[0];
         let is_long_enough = smooth_step(length_m / self.step_m, 1.0, 3.0);

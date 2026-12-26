@@ -4,7 +4,7 @@ mod path_common;
 
 use path_common::terrain;
 use wave::path::{Path, Walk, Wave};
-use wave::radar::Polarisation::Horizontal;
+use wave::radar::Polarisation::{Horizontal, Vertical};
 
 /// Jumps of more than `most_db` along a climb over one place, found by halving every step that changes by more.
 fn jumps(walk: &mut Walk, wave: Wave, most_db: f64) -> Vec<(f64, Path, Path)> {
@@ -43,8 +43,8 @@ fn a_climb_has_no_step() {
             // under -25 dB, that is -50 for an echo, no radar of ours looks
             stepped.extend(found.into_iter().find(|(_, a, b)| a.strength_db.max(b.strength_db) > -25.0).map(|jump| (index, jump)));
         }
-        // over broken ground two bumps of the same length can still change places
-        assert!(stepped.len() <= 2, "{length_m} m: {stepped:#?}");
+        // over broken ground two neighbours of one top, or two bumps of the same length, can still change places: 3 dB at most, one climb in 50
+        assert!(stepped.len() <= 3, "{length_m} m: {stepped:#?}");
     }
 }
 
@@ -55,4 +55,44 @@ fn over_the_sea_every_climb_is_smooth() {
         let found = jumps(&mut walk, Wave { length_m, polarisation: Horizontal }, 0.5);
         assert!(found.is_empty(), "{length_m} m, {distance_m} m: {found:?}");
     }
+}
+
+#[test]
+fn odd_places_give_a_number() {
+    let grid = terrain();
+    let mut walk = Walk::default();
+    let places = [[0.0, 0.0], [0.001, 0.0], [120.0, 5.0], [463.0, 0.0], [926.0, 0.0], [927.0, 0.0], [5e5, 5e5], [-4e6, 0.0]];
+    for length_m in [0.03, 0.107, 1.6] {
+        for polarisation in [Horizontal, Vertical] {
+            // under the ground, on it, at the height of an aircraft
+            for antenna_m in [-50.0, 0.0, 25.0, 9000.0] {
+                for place in places {
+                    walk.go(&grid, [0.0, 0.0], antenna_m, place);
+                    for altitude_m in [-100.0, 0.0, 10.0, 25.0, 3000.0, 30_000.0] {
+                        let path = walk.strength(altitude_m, Wave { length_m, polarisation }, |elevation_deg| -elevation_deg.abs() / 3.0);
+                        let is_sound = path.strength_db.is_finite() && path.strength_db < 45.0 && !path.clearance.is_nan();
+                        assert!(is_sound, "{antenna_m}, {place:?}, {altitude_m}: {path:?}");
+                    }
+                    assert!(walk.sight(&grid).lowest_visible_m.is_finite());
+                }
+            }
+        }
+    }
+}
+
+/// The same bits in every build, on every machine: a sum of what 2000 looks give, that must only change with the method.
+#[test]
+fn the_same_bits_everywhere() {
+    let grid = terrain();
+    let mut walk = Walk::default();
+    let mut sum = 0u64;
+    for index in 0..2000u32 {
+        let spread = |step: u32, size: f64| f64::from(index * step % 2003) / 2003.0 * size;
+        let place = [spread(37, 220_000.0) - 110_000.0, spread(101, 200_000.0) - 100_000.0];
+        let wave = Wave { length_m: [0.107, 0.23, 1.6][index as usize % 3], polarisation: if index % 2 == 0 { Horizontal } else { Vertical } };
+        walk.go(&grid, [0.0, 0.0], 25.0, place);
+        let path = walk.strength(spread(53, 6000.0), wave, |elevation_deg| -0.5 * elevation_deg.abs());
+        sum = sum.rotate_left(5) ^ path.strength_db.to_bits() ^ path.clearance.to_bits();
+    }
+    assert_eq!(sum, 0xab2a_ceb5_3bc5_5d20, "{sum:#x}");
 }

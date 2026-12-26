@@ -22,7 +22,8 @@ pub fn terrain() -> Grid<'static> {
         let heights = bytes[40..].chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect();
         Terrain { heights, columns: side(8), rows: side(12), corner: [number(16), number(24)], cell_m: number(32) }
     });
-    Grid { heights: &terrain.heights, columns: terrain.columns, rows: terrain.rows, west_m: terrain.corner[0], south_m: terrain.corner[1], cell_m: terrain.cell_m }
+    let [west_m, south_m] = terrain.corner;
+    Grid { heights: &terrain.heights, columns: terrain.columns, rows: terrain.rows, west_m, south_m, cell_m: terrain.cell_m }
 }
 
 /// The two rays over a sphere, the mirror found by halving.

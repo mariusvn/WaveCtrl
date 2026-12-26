@@ -1,5 +1,5 @@
-//! The rays that the ground sends up again. Along the way the path by the ground is the shortest or the longest around at each mirror; each one counts
-//! for the part of a Fresnel zone that it holds, so that none appears or goes at once as an aircraft climbs.
+//! The rays that the ground sends up again. Along the way the path by the ground is the shortest or the longest around at each mirror; each
+//! one counts for the part of a Fresnel zone that it holds, so that none appears or goes at once as an aircraft climbs.
 
 use super::elementary::{amplitude, amplitude_db, elevation_deg, scaled_bessel_i0, sin_cos, smooth_step};
 use super::strength::{LANES, Wave, largest};
@@ -10,7 +10,8 @@ use std::f64::consts::{PI, TAU};
 
 /// Mirrors weaker than this change nothing worth its cost.
 const FAINTEST_MIRROR: f64 = 0.004;
-/// Roughness the grid does not hold, one standard deviation: a sea of force 3, bare soil, then a tenth of the relief between two heights. Assumed.
+/// Roughness the grid does not hold, one standard deviation: a sea of force 3, bare soil, then a tenth of the relief between two heights.
+/// Assumed.
 const SEA_ROUGHNESS_M: f64 = 0.3;
 const SOIL_ROUGHNESS_M: f64 = 0.5;
 const RELIEF_ROUGHNESS: f64 = 0.1;
@@ -79,8 +80,9 @@ impl Walk {
         amplitude_db(ratio).clamp(-40.0, 40.0)
     }
 
-    /// Reads the tilts of `Walk::weigh`: the way by the ground is the shortest or the longest around wherever their sign changes. A shortest and a
-    /// longest that differ by less than half a turn of the wave are one bump, too small to mirror as a whole: the smaller, the less both count.
+    /// Reads the tilts of `Walk::weigh`: the way by the ground is the shortest or the longest around wherever their sign changes. A
+    /// shortest and a longest that differ by less than half a turn of the wave are one bump, too small to mirror as a whole: the smaller,
+    /// the less both count.
     fn find_mirrors<F: Fn(f64) -> f64>(&mut self, aim: &Aim<F>, mirrors: &mut Vec<Mirror>) {
         let mut edges = std::mem::take(&mut self.edges);
         edges.clear();
@@ -99,7 +101,8 @@ impl Walk {
                 if (tilt > 0.0) != is_rising {
                     let step = block * LANES + lane;
                     let start = f64::from(if lane == 0 { before } else { tilts[lane - 1] });
-                    keep(if step == 0 { Spot::First } else { Spot::Within { step, part: start / (start - f64::from(tilt)), is_longest: is_rising } });
+                    let part = start / (start - f64::from(tilt));
+                    keep(if step == 0 { Spot::First } else { Spot::Within { step, part, is_longest: is_rising } });
                     is_rising = !is_rising;
                 }
             }
@@ -109,8 +112,8 @@ impl Walk {
             keep(if self.last == 0 { Spot::First } else { Spot::Last });
         }
 
-        // Of four in a row, when the middle two are the closest to each other they are a pair, and the outer two become neighbours. The way is
-        // endless at both ends, hence one shortest is left in the end, which counts in full.
+        // Of four in a row, when the middle two are the closest to each other they are a pair, and the outer two become neighbours. The way
+        // is endless at both ends, hence one shortest is left in the end, which counts in full.
         let open = &mut self.open;
         open.clear();
         for index in 0..=edges.len() {
@@ -144,12 +147,14 @@ impl Walk {
         let flat = |step: usize| f64::from(self.flat[step]);
         let (walked_m, flat_m) = match spot {
             Spot::Within { step, mut part, .. } => {
-                // close to the antenna the ray that comes turns fast from one step to the next: a straight line between two tilts is not enough
+                // close to the antenna the ray that comes turns fast from one step to the next: a straight line between two tilts is not
+                // enough
                 if step < 8 {
                     let slopes = [self.slope_at(step), self.slope_at(step + 1)];
                     let tilt = |part: f64| {
                         let (walked_m, flat_m) = ((step as f64 + part) * self.step_m, flat(step) + part * (flat(step + 1) - flat(step)));
-                        (flat_m - self.antenna_m) / walked_m + (height_m - flat_m) / (self.distance_m - walked_m) - 2.0 * (slopes[0] + (slopes[1] - slopes[0]) * part)
+                        let rays = (flat_m - self.antenna_m) / walked_m + (height_m - flat_m) / (self.distance_m - walked_m);
+                        rays - 2.0 * (slopes[0] + (slopes[1] - slopes[0]) * part)
                     };
                     let (start, end, middle) = (tilt(0.0), tilt(1.0), tilt(part));
                     let other = if (middle > 0.0) == (start > 0.0) { (1.0, end) } else { (0.0, start) };
@@ -229,31 +234,72 @@ impl Walk {
     /// Takes away the part of each mirrored ray that other ground stops, on either side. The mirrors come in order of distance.
     fn dim_hidden(&self, mirrors: &mut [Mirror], height_m: f64, wave: Wave) {
         let (from_m, to_m, distance_m, step_m) = (self.antenna_m as f32, height_m as f32, self.distance_m as f32, self.step_m as f32);
-        let open = |nu: f64| 1.0 - smooth_step(nu, 0.0, 0.8);
-        let larger = |a: f32, b: f32| if b > a { b } else { a };
-        // the steepest ground so far tells at once that most mirrors are in full view
-        let (mut steepest, mut done) = (f32::NEG_INFINITY, 1);
+        let from = |ground_m: f32, step: f32| (ground_m - from_m) / (step * step_m);
+        let back = |ground_m: f32, step: f32| (ground_m - to_m) / (distance_m - step * step_m);
+        let after = |mirror: &Mirror| ((mirror.walked_m / self.step_m) as usize).min(self.last) + 1;
+
+        // the steepest ground so far tells at once that most mirrors are in full view, and that most others are not at all
+        let mut skyline = Skyline::default();
+        let mut done = 1;
         for mirror in mirrors.iter_mut() {
-            let next = ((mirror.walked_m / self.step_m) as usize).min(self.last) + 1;
-            if next > done {
-                steepest = larger(steepest, largest(&self.flat[done..next], done, |ground_m, step| (ground_m - from_m) / (step * step_m)));
-                done = next;
-            }
-            if f64::from(steepest) > mirror.slopes[0] {
-                mirror.dim(open(self.between(1..next, (0.0, self.antenna_m), (mirror.walked_m, mirror.flat_m), wave)));
+            let next = after(mirror);
+            skyline.pass(&self.flat, done..next, from);
+            done = done.max(next);
+            if f64::from(skyline.slope) > mirror.slopes[0] {
+                let step = skyline.step(&self.flat, from);
+                mirror.dim(self.open(1..next, step, (0.0, self.antenna_m), (mirror.walked_m, mirror.flat_m), wave));
             }
         }
-        let (mut steepest, mut done) = (f32::NEG_INFINITY, self.last + 1);
+        let mut skyline = Skyline::default();
+        let mut done = self.last + 1;
         for mirror in mirrors.iter_mut().rev() {
-            let next = ((mirror.walked_m / self.step_m) as usize).min(self.last) + 1;
-            if next < done {
-                steepest = larger(steepest, largest(&self.flat[next..done], next, |ground_m, step| (ground_m - to_m) / (distance_m - step * step_m)));
-                done = next;
-            }
-            if f64::from(steepest) > -mirror.slopes[1] {
-                mirror.dim(open(self.between(next..self.last + 1, (mirror.walked_m, mirror.flat_m), (self.distance_m, height_m), wave)));
+            let next = after(mirror);
+            skyline.pass(&self.flat, next..done, back);
+            done = done.min(next);
+            if f64::from(skyline.slope) > -mirror.slopes[1] {
+                let step = skyline.step(&self.flat, back);
+                mirror.dim(self.open(next..self.last + 1, step, (mirror.walked_m, mirror.flat_m), (self.distance_m, height_m), wave));
             }
         }
+    }
+
+    /// How much of a ray passes over the ground between two points, from 0 to 1; `steepest` is one step that stands in the way.
+    fn open(&self, steps: std::ops::Range<usize>, steepest: usize, from: (f64, f64), to: (f64, f64), wave: Wave) -> f64 {
+        const CLOSED: f64 = 0.8;
+        if self.between(steepest..steepest + 1, from, to, wave) >= CLOSED {
+            return 0.0;
+        }
+        1.0 - smooth_step(self.between(steps, from, to, wave), 0.0, CLOSED)
+    }
+}
+
+/// The steepest ground met so far, as seen from one end.
+struct Skyline {
+    slope: f32,
+    /// Where it stands, to one stretch, then to one step once that was asked.
+    steps: std::ops::Range<usize>,
+}
+
+impl Default for Skyline {
+    fn default() -> Skyline {
+        Skyline { slope: f32::NEG_INFINITY, steps: 0..0 }
+    }
+}
+
+impl Skyline {
+    fn pass(&mut self, flat: &[f32], steps: std::ops::Range<usize>, slope: impl Fn(f32, f32) -> f32) {
+        if !steps.is_empty() {
+            let steepest = largest(&flat[steps.clone()], steps.start, slope);
+            if steepest > self.slope {
+                (self.slope, self.steps) = (steepest, steps);
+            }
+        }
+    }
+
+    fn step(&mut self, flat: &[f32], slope: impl Fn(f32, f32) -> f32) -> usize {
+        let step = self.steps.clone().find(|&step| slope(flat[step], step as f32) >= self.slope).unwrap_or(self.steps.start);
+        self.steps = step..step + 1;
+        step
     }
 }
 

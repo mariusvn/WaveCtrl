@@ -1,5 +1,6 @@
-//! Sine transform of a complex sequence (DST-IV: both ends half a sample away), with a product in between: what one step of the wave equation is made of.
-//! Two transforms of Fourier of half the length do it. Real and imaginary parts are kept apart, for the compiler to use all the lanes it finds.
+//! Sine transform of a complex sequence (DST-IV: both ends half a sample away), with a product in between: what one step of the wave
+//! equation is made of. Two transforms of Fourier of half the length do it. Real and imaginary parts are kept apart, for the compiler to
+//! use all the lanes it finds.
 
 use std::f64::consts::{PI, TAU};
 
@@ -266,7 +267,8 @@ mod tests {
             let field: Vec<(f64, f64)> = (0..length).map(|index| ((index as f64 * 1.7).sin(), (index as f64 * 0.9).cos())).collect();
             let expected = |height: usize| {
                 (0..length).fold((0.0, 0.0), |sum, angle| {
-                    let (re, im) = field.iter().enumerate().fold((0.0, 0.0), |sum, (at, value)| (sum.0 + value.0 * sine(at, angle), sum.1 + value.1 * sine(at, angle)));
+                    let part = |value: fn(&(f64, f64)) -> f64| field.iter().enumerate().map(|(at, both)| value(both) * sine(at, angle)).sum::<f64>();
+                    let (re, im) = (part(|both| both.0), part(|both| both.1));
                     let (a, b) = product(angle);
                     let scale = 2.0 / length as f64 * sine(height, angle);
                     (sum.0 + (re * a - im * b) * scale, sum.1 + (re * b + im * a) * scale)

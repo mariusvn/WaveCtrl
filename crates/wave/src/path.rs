@@ -1,6 +1,7 @@
 //! How strong the wave is at any place around an antenna: relief, curve of the Earth, bent by the air, reflections, diffraction.
 //!
-//! For a detection: a [`Walk`] over the ground, then [`Walk::strength`] for each altitude and each wavelength. Nothing is stored between two looks.
+//! For a detection: a [`Walk`] over the ground, then [`Walk::strength`] for each altitude and each wavelength. Nothing is stored between
+//! two looks.
 
 mod bearing;
 mod elementary;

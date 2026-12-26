@@ -40,7 +40,11 @@ fn the_same_ridge_as_the_reference() {
         walk.go(&grid, antenna, antenna_m, place);
         let sight = walk.sight(&grid);
         assert!((sight.lowest_visible_m - lowest_m).abs() < 1e-6, "{index}: {sight:?} for {lowest_m}");
-        assert!(sight.ridge.map(|ridge| (ridge.distance_m - ridge_m.unwrap_or(-1.0)).abs() < 1e-6).unwrap_or(ridge_m.is_none()), "{index}: {sight:?} for {ridge_m:?}");
+        let is_same = match (sight.ridge, ridge_m) {
+            (Some(ridge), Some(ridge_m)) => (ridge.distance_m - ridge_m).abs() < 1e-6,
+            (ridge, ridge_m) => ridge.is_none() && ridge_m.is_none(),
+        };
+        assert!(is_same, "{index}: {sight:?} for {ridge_m:?}");
     }
 }
 

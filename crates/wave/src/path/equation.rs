@@ -1,8 +1,8 @@
-//! The wave equation itself, in one vertical plane, over the ground as it is: what the inspector draws, and what the direct method is measured against.
-//! Never a detection: it is ten thousand times slower, and its last digits may differ from one machine to another.
+//! The wave equation itself, in one vertical plane, over the ground as it is: what the inspector draws, and what the direct method is
+//! measured against. Never a detection: it is ten thousand times slower, and its last digits may differ from one machine to another.
 //!
-//! Wide-angle parabolic equation, solved step by step: between two steps the wave travels in empty space, angle by angle; at each one the air bends it a
-//! little, and the ground cuts it. Heights are counted from the ground, and the sea is flattened: rays then bend upwards.
+//! Wide-angle parabolic equation, solved step by step: between two steps the wave travels in empty space, angle by angle; at each one the
+//! air bends it a little, and the ground cuts it. Heights are counted from the ground, and the sea is flattened: rays then bend upwards.
 
 mod picture;
 mod sine;
@@ -49,16 +49,16 @@ pub enum Surface {
 }
 
 impl Scene {
-    /// Fast enough to be drawn while one waits: a coarse step, which over real mountains costs 3 to 8 dB in one place of ten, and nothing over
-    /// the sea.
+    /// Fast enough to be drawn while one waits. The steps are coarse for that: over real mountains, half of the places are 1 to 3 dB away
+    /// from what steps of 60 m give, and one in ten 4 to 14 dB; over the sea, nothing changes.
     pub fn for_picture(wave: Wave, mast_m: f64, range_m: f64, ceiling_m: f64) -> Scene {
-        let highest_deg = if wave.length_m > 1.0 { 6.0 } else { 2.0 };
-        Scene { wave, mast_m, range_m, ceiling_m, highest_deg, step_m: (range_m / 240.0).clamp(400.0, 1000.0), surface: Surface::Real }
+        let (highest_deg, steps) = if wave.length_m > 1.0 { (6.0, 800.0) } else { (2.0, 240.0) };
+        Scene { wave, mast_m, range_m, ceiling_m, highest_deg, step_m: (range_m / steps).clamp(400.0, 1000.0), surface: Surface::Real }
     }
 }
 
-/// The equation for one antenna, ready to follow the wave in one direction after another. It owns all it needs, and can go to another thread;
-/// to give up, stop calling `advance`.
+/// The equation for one antenna, ready to follow the wave in one direction after another. It owns all it needs, and can go to another
+/// thread; to give up, stop calling `advance`.
 #[derive(Clone, Debug)]
 pub struct Equation {
     scene: Scene,
@@ -113,7 +113,8 @@ impl Domain {
 }
 
 impl Equation {
-    /// `pattern_db` gives the gain towards an elevation in degrees, from the axis of the beam. `columns` and `rows` are those of the picture.
+    /// `pattern_db` gives the gain towards an elevation in degrees, from the axis of the beam. `columns` and `rows` are those of the
+    /// picture.
     pub fn new(scene: Scene, columns: usize, rows: usize, pattern_db: impl Fn(f64) -> f64) -> Equation {
         // over the flattened sea a ray steepens as it climbs: its slope at a height is √(slope² + 2 height / radius)
         let steepest = (scene.highest_deg.to_radians().sin().powi(2) + 4.0 * scene.ceiling_m / TWICE_BENT_RADIUS_M).sqrt();
@@ -123,8 +124,8 @@ impl Equation {
         let whole = length_of((0.95 * height_m / finest_m).ceil() as usize);
         let height_step_m = finest_m.max(height_m / whole as f64);
         let counts = [whole / 8, whole / 4, whole / 2, whole];
-        let domains: Vec<Domain> =
-            counts.into_iter().filter(|&count| count == whole || count >= LEAST_HEIGHTS).map(|count| Domain::new(count, height_step_m, &scene)).collect();
+        let is_worth_it = |count: &usize| *count == whole || *count >= LEAST_HEIGHTS;
+        let domains: Vec<Domain> = counts.into_iter().filter(is_worth_it).map(|count| Domain::new(count, height_step_m, &scene)).collect();
         let holds = |domain: &Domain| scene.mast_m + 60.0 * height_step_m < (1.0 - SWALLOWING) * domain.count as f64 * height_step_m;
         let first = domains.iter().position(holds).unwrap_or(domains.len() - 1);
         Equation {
@@ -263,8 +264,8 @@ impl Equation {
         }
     }
 
-    /// A step over a ground that sends back less than a mirror. The sines apply to w = u' + a u, taken between two heights, where a is what makes
-    /// the ground send back the right part at the angle the wave comes in; u is then found again from w by going down from the top.
+    /// A step over a ground that sends back less than a mirror. The sines apply to w = u' + a u, taken between two heights, where a is what
+    /// makes the ground send back the right part at the angle the wave comes in; u is then found again from w by going down from the top.
     fn over_rough_ground(&mut self, walked_m: f64, ground_m: f64, slope: f64) {
         let count = self.domains[self.domain].count;
         let wave_number = TAU / self.scene.wave.length_m;

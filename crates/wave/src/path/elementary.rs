@@ -1,4 +1,5 @@
-//! Elementary functions in plain operations, hence the same bits on every machine. Right to about 1e-11, which is far more than a path needs.
+//! Elementary functions in plain operations, hence the same bits on every machine. Right to about 1e-11, which is far more than a path
+//! needs.
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, LN_2, LN_10};
 

@@ -1,5 +1,6 @@
 //! The ground under one path, read once, and what plain geometry says of it.
 
+use super::strength::{LANES, largest};
 use crate::TWICE_BENT_RADIUS_M;
 
 /// Without heights there is only the curve of the Earth to follow.
@@ -57,10 +58,10 @@ impl Grid<'_> {
 #[inline(always)]
 fn between_four(grid: &Grid, column: u64, row: u64) -> f32 {
     let south_west = (row >> 32) as usize * grid.columns + (column >> 32) as usize;
-    let north_west = south_west + grid.columns;
-    let (Some(&[south_west, south_east]), Some(&[north_west, north_east])) =
-        (grid.heights[south_west..].first_chunk::<2>(), grid.heights[north_west..].first_chunk::<2>())
-    else {
+    let (Some(south), Some(north)) = (grid.heights.get(south_west..), grid.heights.get(south_west + grid.columns..)) else {
+        return 0.0;
+    };
+    let (&[south_west, south_east, ..], &[north_west, north_east, ..]) = (south, north) else {
         return 0.0;
     };
     // in integers: heights times 2^16, then times 2^32
@@ -181,11 +182,18 @@ impl Walk {
         let ends = [[u, v], [u + du * self.last as i64, v + dv * self.last as i64]];
         let is_inside = ends.iter().all(|end| (0..=most[0]).contains(&end[0]) && (0..=most[1]).contains(&end[1]));
         self.ground.resize(count, 0.0);
-        for ground_m in &mut self.ground {
-            let [column, row] = if is_inside { [u, v] } else { [u.clamp(0, most[0]), v.clamp(0, most[1])] };
-            *ground_m = between_four(grid, column as u64, row as u64);
-            u += du;
-            v += dv;
+        if is_inside {
+            for ground_m in &mut self.ground {
+                *ground_m = between_four(grid, u as u64, v as u64);
+                u += du;
+                v += dv;
+            }
+        } else {
+            for ground_m in &mut self.ground {
+                *ground_m = between_four(grid, u.clamp(0, most[0]) as u64, v.clamp(0, most[1]) as u64);
+                u += du;
+                v += dv;
+            }
         }
     }
 
@@ -218,20 +226,23 @@ impl Walk {
         let mut highest = None;
         let step = self.step_m as f32;
         let antenna_m = self.antenna_m as f32;
-        let near = |index: usize| (self.flat[index] - antenna_m) / (index as i32 as f32 * step);
-        let steepest = (1..=self.last).map(near).fold(f32::NEG_INFINITY, |a, b| if b > a { b } else { a });
+        let near = |flat_m: f32, step_index: f32| (flat_m - antenna_m) / (step_index * step);
+        let steepest = largest(&self.flat[1..=self.last], 1, near);
         // the walk is in f32: the few steps that could be the steepest are weighed again as the reference does
         let close = steepest - 1e-6 - steepest.abs() * 1e-6;
-        for index in 1..=self.last {
-            if near(index) < close {
+        for (block, flat) in self.flat[1..=self.last].chunks(LANES).enumerate() {
+            let start = block * LANES + 1;
+            if largest(flat, start, near) < close {
                 continue;
             }
-            let walked_m = index as f64 * self.step_m;
-            let ground_m = grid.height_m(self.along(walked_m));
-            let exact = (ground_m - crate::drop_m(walked_m) - self.antenna_m) / walked_m;
-            if exact > slope {
-                slope = exact;
-                highest = Some((walked_m, ground_m));
+            for index in (start..start + flat.len()).filter(|&index| near(self.flat[index], index as f32) >= close) {
+                let walked_m = index as f64 * self.step_m;
+                let ground_m = grid.height_m(self.along(walked_m));
+                let exact = (ground_m - crate::drop_m(walked_m) - self.antenna_m) / walked_m;
+                if exact > slope {
+                    slope = exact;
+                    highest = Some((walked_m, ground_m));
+                }
             }
         }
         let seen_m = self.antenna_m + slope * distance_m + crate::drop_m(distance_m);
