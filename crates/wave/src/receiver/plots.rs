@@ -84,7 +84,9 @@ impl Receiver {
         for row in 0..map.rows {
             for cell in 0..map.cells {
                 let own = smooth[map.at(row, cell)];
-                if own <= 0.0 {
+                // most cells fall here
+                let is_under = (cell > 0 && smooth[map.at(row, cell - 1)] >= own) || (cell + 1 < map.cells && smooth[map.at(row, cell + 1)] > own);
+                if own <= 0.0 || is_under {
                     continue;
                 }
                 let is_summit = (row.saturating_sub(1)..(row + 2).min(map.rows)).all(|other_row| {
@@ -215,9 +217,12 @@ impl Receiver {
         };
         let mut middle = 0.0;
         for step in [0.2, 0.04] {
-            let values: [f64; 9] = std::array::from_fn(|index| fit(middle + (index as f64 - 4.0) * step).0);
-            let best = (1..8).max_by(|a, b| values[*a].total_cmp(&values[*b])).unwrap_or(4);
-            let (before, at, after) = (values[best - 1], values[best], values[best + 1]);
+            let value = |index: usize| fit(middle + (index as f64 - 4.0) * step).0;
+            let inner: [f64; 7] = std::array::from_fn(|index| value(index + 1));
+            let best = 1 + (0..7).max_by(|a, b| inner[*a].total_cmp(&inner[*b])).unwrap_or(3);
+            // the ends only serve a middle that lies beside them
+            let at = |index: usize| if (1..8).contains(&index) { inner[index - 1] } else { value(index) };
+            let (before, at, after) = (at(best - 1), at(best), at(best + 1));
             let bend = before - 2.0 * at + after;
             let part = if bend < 0.0 { (0.5 * (before - after) / bend).clamp(-1.0, 1.0) } else { 0.0 };
             middle += (best as f64 - 4.0 + part) * step;

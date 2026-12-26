@@ -38,6 +38,8 @@ const NARROW: usize = 32;
 /// Two aircraft side by side.
 const MIDDLE: usize = 48;
 const WIDE: usize = 128;
+const NARROW_TESTED: usize = NARROW - UNTESTED;
+const MIDDLE_TESTED: usize = MIDDLE - UNTESTED;
 
 /// The echo of one aircraft, or of anything else that is a point.
 #[derive(Clone, Copy)]
@@ -288,7 +290,7 @@ impl Receiver {
         let rows = (self.dwell.first_row_from(beams(right_deg) + reach) - first_row).max(1) as usize;
         let (near, far) = ((near_m / self.cell_m).round() as i64, (far_m / self.cell_m).round() as i64);
         let wanted = far - near + 1 + 2 * PATCH_CELLS;
-        let narrow = (NARROW - UNTESTED) as i64;
+        let narrow = NARROW_TESTED as i64;
         let (first_cell, cells) =
             if wanted <= narrow { ((near + far).div_euclid(2) - narrow / 2, narrow) } else { (near - PATCH_CELLS, wanted) };
         Patch { first_row, rows, first_cell, cells: cells as usize, middle_beams: beams(0.5 * (left_deg + right_deg)) }
@@ -334,19 +336,19 @@ impl Receiver {
         met_beams.clear();
         met_beams.extend(returns.iter().map(|one| self.beams_near(patch.middle_beams, one.bearing_deg)));
         map.reset(patch.first_row, patch.rows, patch.first_cell, patch.cells, filters, wants_raw);
-        let job = Job { radar, first_row: patch.first_row, rows: patch.rows, returns, met_beams, ground, wants_raw, leaves_still_out, must_see_ground: false };
+        let job = Job { radar, first_row: patch.first_row, rows: patch.rows, returns, met_beams, ground, wants_raw, leaves_still_out, reach: 0 };
         let margin = kernel::MARGIN as i64;
-        if patch.cells <= NARROW - UNTESTED {
+        if patch.cells <= NARROW_TESTED {
             kernel::play(self, &job, patch.first_cell - margin, narrow, map);
             return;
         }
+        let job = Job { reach: WIDE, ..job };
         for first in (0..patch.cells).step_by(WIDE - UNTESTED) {
             let first_cell = patch.first_cell + first as i64 - margin;
-            // the filters do not round alike with some ground and with none: a tile of another width must not see one for the other
-            let must_see_ground = ground.is_some() && matches!(self.processing, Processing::Filters(_));
-            let is_enough = patch.cells - first <= MIDDLE - UNTESTED;
-            if !(is_enough && kernel::play(self, &Job { must_see_ground, ..job }, first_cell, middle, map)) {
-                kernel::play(self, &job, first_cell, wide, map);
+            match patch.cells - first {
+                ..=NARROW_TESTED => kernel::play(self, &job, first_cell, narrow, map),
+                ..=MIDDLE_TESTED => kernel::play(self, &job, first_cell, middle, map),
+                _ => kernel::play(self, &job, first_cell, wide, map),
             }
         }
     }

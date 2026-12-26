@@ -108,8 +108,9 @@ pub(super) struct Job<'a> {
     pub wants_raw: bool,
     /// Without the filter of what does not move, whose threshold follows the ground itself from cell to cell.
     pub leaves_still_out: bool,
-    /// A tile without any ground is not played, but left to a wider one.
-    pub must_see_ground: bool,
+    /// Ground up to so many cells from the first counts as seen, even past the end of the tile: some ground and none do not round alike, and
+    /// the width of a tile must change nothing.
+    pub reach: usize,
 }
 
 /// Working memory for tiles of `W` cells, of which `W - UNTESTED` are tested.
@@ -118,6 +119,8 @@ pub(super) struct Tile<const W: usize> {
     first_place: i64,
     has_land: bool,
     has_sea: bool,
+    /// In the tile or past its end.
+    has_ground: bool,
     /// Returns in the tile: which, first cell, amplitude in the three cells from there.
     echoes: Vec<(usize, usize, [f32; 3])>,
     strengths: Vec<Lanes<W>>,
@@ -131,6 +134,7 @@ impl<const W: usize> Default for Tile<W> {
             first_place: 0,
             has_land: false,
             has_sea: false,
+            has_ground: false,
             echoes: Vec::new(),
             strengths: Vec::new(),
             floors: Vec::new(),
@@ -164,19 +168,18 @@ impl Instructions {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn play_avx2<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) -> bool {
-    play_body(receiver, job, first_cell, tile, map)
+fn play_avx2<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) {
+    play_body(receiver, job, first_cell, tile, map);
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx512vl,avx512dq")]
-fn play_avx512<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) -> bool {
-    play_body(receiver, job, first_cell, tile, map)
+fn play_avx512<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) {
+    play_body(receiver, job, first_cell, tile, map);
 }
 
-/// Plays the pulses for `W` cells from `first_cell` on, and writes what comes out of the cells that can be tested. False when it was left to a
-/// wider tile.
-pub(super) fn play<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) -> bool {
+/// Plays the pulses for `W` cells from `first_cell` on, and writes what comes out of the cells that can be tested.
+pub(super) fn play<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) {
     match receiver.instructions {
         // SAFETY: `Instructions::best` found these instructions on this processor
         #[cfg(target_arch = "x86_64")]
@@ -188,16 +191,12 @@ pub(super) fn play<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i
 }
 
 #[inline(always)]
-fn play_body<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) -> bool {
+fn play_body<const W: usize>(receiver: &Receiver, job: &Job, first_cell: i64, tile: &mut Tile<W>, map: &mut Map) {
     tile.prepare(receiver, job, first_cell);
-    if job.must_see_ground && !tile.has_land && !tile.has_sea {
-        return false;
-    }
     match &receiver.processing {
         Processing::Filters(filters) => filter(receiver, job, first_cell, tile, map, filters),
         Processing::Canceller(canceller) => cancel(receiver, job, first_cell, tile, map, canceller),
     }
-    true
 }
 
 impl<const W: usize> Tile<W> {
@@ -213,7 +212,7 @@ impl<const W: usize> Tile<W> {
             let part = |offset: usize| ((1.0 - (first + offset as f64 - cell).abs() / PULSE_CELLS).max(0.0) * one.amplitude) as f32;
             self.echoes.push((index, first as usize, std::array::from_fn(part)));
         }
-        (self.has_land, self.has_sea) = (false, false);
+        (self.has_land, self.has_sea, self.has_ground) = (false, false, false);
         let Some(ground) = job.ground else { return };
         let (first, last) = (job.first_row - 2, job.first_row + job.rows as i64);
         self.first_place = receiver.first_place(receiver.dwell.pulse_beams(first, 0));
@@ -264,6 +263,14 @@ impl<const W: usize> Tile<W> {
             } else {
                 result.sea = Complex::ZERO;
             }
+        }
+        self.has_ground = self.has_land || self.has_sea;
+        let mut place = self.first_place;
+        while !self.has_ground && job.reach > W && place < self.first_place + count as i64 {
+            let (mut land, mut sea) = ([0f32; WIDEST], [0f32; WIDEST]);
+            ground(receiver.bearing_of_place(place), first_cell + W as i64, &mut land[..job.reach - W], &mut sea[..job.reach - W]);
+            self.has_ground = land.iter().chain(&sea).fold(false, |is_any, level| is_any | (*level > 0.0));
+            place += 1;
         }
     }
 
@@ -547,7 +554,7 @@ impl<const W: usize> Tile<W> {
         let (land, sea) = self.levels(receiver, beams);
         let still = if self.has_land { self.still(std::iter::once((self.seen(receiver, beams), 1.0))).power() } else { [0.0; W] };
         let moving: Lanes<W> = std::array::from_fn(|lane| WIND_SHARE as f32 * land[lane] + sea[lane]);
-        Known { is_any: self.has_land || self.has_sea, land, sea, steady: std::array::from_fn(|lane| still[lane] + moving[lane]) }
+        Known { is_any: self.has_ground, land, sea, steady: std::array::from_fn(|lane| still[lane] + moving[lane]) }
     }
 }
 
