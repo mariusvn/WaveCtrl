@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/feed", "crates/picture", "crates/radar", "crates/scope", "crates/world"]
+members = ["crates/app", "crates/feed", "crates/picture", "crates/radar", "crates/scope", "crates/srs", "crates/world"]
 
 # Shared with rosm and landleft, all pinned to the same commit (CLAUDE.md, "Casing")
 [workspace.dependencies]
