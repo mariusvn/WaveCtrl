@@ -235,7 +235,7 @@ Approche montre alors le circuit vu de dessus et l'altitude à tenir. Si quelqu'
 
 **Chance d'être vu** remplace les bords par des nuances, pour un radar et une taille d'appareil, du drone à l'avion de ligne : combien de fois on le trouve à chaque tour d'antenne.
 
-**Vidéo brute** (V, ou le menu **Radar**) met sous le trafic ce que l'antenne entend avant tout tri : montagnes, mer, bruit, et les avions au milieu. **Filtré**, c'est la même après que le radar a retiré ce qui ne bouge pas.
+**Vidéo brute** (V, ou le menu **Radar**) met sous le trafic ce que l'antenne entend avant tout tri : montagnes, mer, bruit, et les avions au milieu, dessinés un peu plus gros et plus clairs qu'ils ne sont. **Filtré**, c'est la même après que le radar a retiré ce qui ne bouge pas.
 
 ## Débriefing
 

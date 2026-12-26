@@ -37,7 +37,7 @@ Each has a choice made meanwhile.
 1. *Su-27 `Red 27`*: the mock-up of Debrief says no radar sees it at 300 s. With plausible values EWR Zugdidi does (58 NM, 114 kt towards it), so it is shown. Nothing was forced. Turning its heading from 12° to 24° in `tools/make_samples.py` would hide it: do you want that?
 2. Do you have real or DCS figures for the slowest speeds and the echo sizes? They are in `crates/wave/data/radars.ron`, each with its source or marked *assumed*, and in the shapes of `crates/wave/data/bodies.bin`.
 3. Tracks move once a second, by prediction between two sweeps. A real display jumps at each turn of the antenna. Both exist now (**Preferences > Scope > Tracks move**); smooth is the default. Is it the right one?
-4. Distances are over the ground: a 2D radar's slant range is not modelled, because two radars would then disagree about one silent, high aircraft. Is it acceptable?
+4. ~~Distances are over the ground.~~ Settled by the radar engine: a 2D radar measures along the slant, and the tracker finds the height that makes two radars agree, without telling it.
 5. Should airfields have a precision radar that measures height itself? Approach uses mode C, which comes by 100 ft.
 
 **Working**
@@ -87,14 +87,34 @@ Each has a choice made meanwhile.
 
 The two cross-builds were made again with the live missions and the twelve theatres. The code differs from one system to another in four small places only: system fonts on Linux (`fonts.rs`), the title bar, which macOS keeps its own (`title_bar.rs`), the language of the system at the first start (never run on Windows nor macOS), and the icon and console of the Windows program. `crates/app/Cargo.toml` holds what `cargo packager` needs for the installers; none was made.
 
+## The radar engine (R0 to R13)
+Asked by the owner: a radar worked out down to the wave, realistic and fast, and a page to look inside it. Plan and principles: `docs/RADAR_ENGINE.md`; sources of the values: `docs/radar/`.
+Works: a new crate, `wave`, that knows nothing of the rest. For each passage of each beam: the way of the wave over the relief, the echo of that type in that attitude (53 shapes for 141 types, computed by `tools/signatures`), the ground around, every pulse through the filters and the threshold of that radar, the transponder and its antenna under the belly, false plots. 35 radars, each set on its published range. A new tracker: an echo waits to be confirmed, a silence is evidence, a slant range is not a distance. Four views: the inspector (I), raw video (V), the chance to be seen in Coverage, what each radar lacked in Debrief.
+Checked: 613 tests. The direct calculation of the wave against the parabolic equation: 1.2 to 1.9 dB of median gap in clear view, 3.7 to 6 dB nine times in ten. The told chance against what happens: 0.00 to 0.07, up to 0.17 for old radars over strong ground. Same picture played, jumped to, live, on 1 or 8 threads. Two reviews by agents who had not written it: 21 findings on the engine, 20 on the views; the grave ones were a panic beside an antenna, false echoes that told where a hidden aircraft was, and AWACS blind below them. A real DCS recording (50 min, four against four), with two radars added by hand.
+
+| What, on 4 cores at 2.1 GHz | Target | Measured |
+|---|---|---|
+| The hour, 100 aircraft, 6 radars | 3 s | 2.98 s, 11.6 s of processor (2.6 s before, with rules) |
+| A jump in that hour, once computed | 100 ms | 37 ms at worst |
+| 500 aircraft, 30 radars, playing | 5 % of a core | 9 to 10 %, measured before the last fixes |
+| Interface code of a frame in the new views | 1.5 ms | about 0.7 ms |
+
+Chosen: everything is a pure function, so nothing is learnt from turn to turn; published ranges stay and physics gives the shape; a stealth aircraft keeps a published order of magnitude; no rain nor jamming, which DCS does not tell; in the raw video, cells that the radar found are drawn larger and brighter than the ground, so that an echo can be seen on a screen.
+Missing or doubtful:
+- Silent aircraft in a tight dogfight still leave ghosts: a fifth of what is shown then is over a mile from any aircraft (45 % before), 8 % over that whole recording. Two tests of the tracker depend on where the beams start: they fail for most of the other starts that were tried.
+- Beams start by the order of the radars: a radar that appears later in a live mission may start elsewhere than in its file (branch `wt/stands-phases`, not merged for the reason above).
+- The median size of each type is a popular or assumed figure; only the shape of its pattern is computed. In VHF from the nose it may be 5 dB wrong.
+- A jump far ahead in a recording just opened must first be played until there: the status bar says how far it is.
+- Not modelled: rain, ducts, sidelobes, towns, echoes from beyond the range of a pulse. Nothing was compared with DCS, nor drawn by a real graphics card.
+
 ## Speed, measured here
 | What | Target (PLAN 2) | Measured |
 |---|---|---|
 | 500 aircraft with labels, 2560 × 1440, all on one screen, CPU of a frame | 144 images a second (6.9 ms) | 0.78 ms median, 1.0 ms worst (`cargo run --release -p scope --example bench_traffic`) |
 | Paused recording | near 0 % CPU | 0 ms of CPU in 10 s |
 | Reading 94 MB of ACMI | an hour in under 2 s | 0.54 s |
-| An hour, 100 aircraft, 6 radars: whole replay | | 2.3 s, computed ahead in the background |
-| A jump to any moment of that hour | under 100 ms | 22 ms |
+| An hour, 100 aircraft, 6 radars: whole replay | | 2.98 s on 4 cores, computed ahead in the background |
+| A jump to any moment of that hour | under 100 ms | 37 ms at worst |
 
 The graphics card's own time was not measured: this machine has none.
 

@@ -231,7 +231,7 @@ Approach then shows the pattern from above and the altitude to hold. When somebo
 
 **Chance to be seen** replaces the edges by shades, for one radar and one size of aircraft, from a drone to an airliner: how often it is found in one turn of the antenna.
 
-**Raw video** (V, or the **Radar** menu) puts under the traffic what the antenna hears before any computer has chosen: mountains, sea, noise, and the aircraft among them. **Filtered** is the same after the radar has removed what does not move.
+**Raw video** (V, or the **Radar** menu) puts under the traffic what the antenna hears before any computer has chosen: mountains, sea, noise, and the aircraft among them, drawn a little larger and brighter than they are. **Filtered** is the same after the radar has removed what does not move.
 
 ## Debrief
 
