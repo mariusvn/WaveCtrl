@@ -5,6 +5,7 @@ use crate::control::{controllers, coordination, flight, radars, radio, sectors};
 use crate::mode::Panel;
 use crate::{approach, coverage, debrief};
 use egui::Ui;
+use i18n::tr;
 use ui::panels::{Dock, PanelHost, PanelId, Panels};
 
 /// Whether this panel can say anything of what is open. A DCS recording has no radio, no neighbour and no flight plan: a panel that would
@@ -14,9 +15,13 @@ pub fn has_something(app: &App, panel: Panel) -> bool {
     if let Some(slot) = panel.plugin_slot() {
         return app.plugins.has(slot);
     }
-    let Some(session) = &app.session else { return true };
+    let Some(session) = &app.session else { return !matches!(panel, Messages | Areas) };
+    let is_shared = session.shared.is_some();
     match panel {
         Radio => !session.exercise.channels.is_empty() || session.is_live() || app.control.srs.is_connected(),
+        Messages => is_shared,
+        Areas => session.shared.as_ref().is_some_and(|shared| !shared.room.areas.is_empty()),
+        Controllers | Coordination if is_shared => true,
         Controllers => !session.exercise.controllers.is_empty() || !session.exercise.messages.is_empty(),
         // only a flight plan is discussed with a neighbour
         Coordination => !session.plans.is_empty() && !app.chart.sectors.is_empty(),
@@ -62,6 +67,12 @@ impl PanelHost for App {
         match panel {
             Flight | Plugin1 | Plugin2 | Plugin3 | Plugin4 => String::new(),
             Radio => radio::note(self),
+            Messages => match crate::shared::messages::unread_count(self) {
+                0 => String::new(),
+                count => tr!("{count} new", count = count),
+            },
+            Areas => crate::shared::areas::note(self),
+            Controllers if crate::shared::view(self).is_some() => crate::shared::people::note(self),
             Coordination => coordination::note(self),
             Radars => radars::note(self),
             Controllers => controllers::note(self),
@@ -78,6 +89,10 @@ impl PanelHost for App {
             Flight => flight::panel(self, ui),
             Plugin1 | Plugin2 | Plugin3 | Plugin4 => crate::plugins::panel(self, ui, panel.plugin_slot().unwrap_or_default()),
             Radio => radio::panel(self, ui),
+            Coordination if crate::shared::view(self).is_some() => crate::shared::coordination::panel(self, ui),
+            Controllers if crate::shared::view(self).is_some() => crate::shared::people::panel(self, ui),
+            Messages => crate::shared::messages::panel(self, ui),
+            Areas => crate::shared::areas::panel(self, ui),
             Coordination => coordination::panel(self, ui),
             Radars => radars::panel(self, ui),
             Controllers => controllers::panel(self, ui),
@@ -86,5 +101,13 @@ impl PanelHost for App {
             SayNow | Sequence | ApproachSettings | BrokenOff | Spacing => approach::panel(self, ui, panel),
             Unseen | Why | Check | Done | Timeline => debrief::panel(self, ui, panel),
         }
+    }
+    fn panel_footer(&mut self, ui: &mut Ui, panel: PanelId) {
+        if panel == Panel::Messages as usize {
+            crate::shared::messages::footer(self, ui);
+        }
+    }
+    fn panel_footer_height(&self, panel: PanelId) -> f32 {
+        if panel == Panel::Messages as usize { crate::shared::messages::FOOTER_HEIGHT } else { 0.0 }
     }
 }

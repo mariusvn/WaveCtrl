@@ -16,6 +16,8 @@ pub enum MenuKind {
     Direct,
     /// Which sector takes it.
     Transfer,
+    /// Who should look at it.
+    PointOut,
     /// What an echo is, according to the controller.
     Identity,
 }
@@ -88,6 +90,7 @@ fn title(kind: MenuKind) -> &'static str {
         MenuKind::Speed => tr!("Speed"),
         MenuKind::Direct => tr!("Direct to"),
         MenuKind::Transfer => tr!("Transfer to"),
+        MenuKind::PointOut => tr!("Point out to"),
         MenuKind::Identity => tr!("What it is"),
     }
 }
@@ -177,6 +180,11 @@ fn transfer_rows(contact: &Contact, sectors: &[&picture::chart::Sector]) -> Vec<
     sectors.iter().map(row).collect()
 }
 
+fn point_out_rows(sectors: &[&picture::chart::Sector]) -> Vec<Row> {
+    let row = |sector: &&picture::chart::Sector| Row::plain(sector.name.clone(), Order::PointOut { by: String::new(), to: sector.code.clone() }).noted(sector.frequency.as_str(), theme::WEAK);
+    sectors.iter().map(row).collect()
+}
+
 fn identity_rows(contact: &Contact) -> Vec<Row> {
     let declared = contact.work.declaration.as_ref().map_or(Identity::Pending, |declaration| declaration.identity);
     let row = |identity| {
@@ -214,11 +222,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         MenuKind::Speed => speed_rows(contact),
         MenuKind::Direct => direct_rows(contact, &app.chart),
         MenuKind::Transfer => transfer_rows(contact, &super::sectors_to_transfer_to(app, contact)),
+        MenuKind::PointOut => point_out_rows(&super::sectors_to_transfer_to(app, contact)),
         MenuKind::Identity => identity_rows(contact),
     };
     let name = contact.name();
     if rows.is_empty() {
-        let message = if menu.kind == MenuKind::Transfer { tr!("This map has no sector to transfer to") } else { tr!("This map has no point to go to") };
+        let message = if matches!(menu.kind, MenuKind::Transfer | MenuKind::PointOut) { if crate::shared::view(app).is_some() { tr!("Nobody else is there") } else { tr!("This map has no sector to transfer to") } } else { tr!("This map has no point to go to") };
         app.status = Some((message.to_string(), true));
         return app.work.menu = None;
     }

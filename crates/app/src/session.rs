@@ -7,16 +7,18 @@ use crate::practice;
 use crate::saved_session::{self, SavedSession};
 use crate::theatres;
 use i18n::tr;
-use picture::chart::AirfieldRadar;
+use picture::chart::{AirfieldRadar, Sector};
 use picture::conflict::Minima;
 use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM, distance_m};
 use picture::surface::{self, Occupied, Plan, RunwayAxis};
-use picture::{Board, Chart, Command, Conflict, Contact, Exercise, Flat, FlightPlan, MapFile, Order, Picture, Placement, Procedures, Subject, Work};
+use picture::exercise::Weather;
+use picture::{Board, Chart, Command, Conflict, Contact, Exercise, Flat, FlightPlan, MapFile, Order, Picture, Placement, Position, Procedures, Subject, Work};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use together::{Ask, Guest, MemberId, Room};
 use world::{Airport, Recording, Side, Terrain, World};
 
 /// The position held where the chart has no sector to give: it is shown as it is, and no sector has this code.
@@ -72,6 +74,31 @@ pub struct Opened {
     pub side: Side,
     /// Where the rest comes from, when it is a mission that goes on: `connect` fills it.
     pub mission: Option<Mission>,
+    /// Or the session that it is shared in: `shared` fills it.
+    pub guest: Option<Arc<Guest>>,
+}
+
+/// The room that one shares with the controllers of one's side, as it was last read.
+pub struct Shared {
+    pub guest: Arc<Guest>,
+    pub room: Arc<Room>,
+    room_number: u64,
+    pub you: MemberId,
+    /// What one answers for: the positions one holds, then those one covers.
+    pub mine: Vec<String>,
+    /// Drawn with them: the positions take their limits from it.
+    limits_of: Vec<Sector>,
+}
+
+impl Shared {
+    pub fn is_mine(&self, code: &str) -> bool {
+        self.mine.iter().any(|mine| mine == code)
+    }
+
+    /// The first position one holds; none for who watches.
+    pub fn own(&self) -> Option<&str> {
+        self.room.member(self.you)?.positions.first().map(String::as_str)
+    }
 }
 
 pub struct Session {
@@ -136,6 +163,8 @@ pub struct Session {
     pub busy_runways: Vec<RunwayAxis>,
     /// Those where another one is about to land.
     pub occupied: Vec<Occupied>,
+    /// With other controllers; none when one is alone.
+    pub shared: Option<Shared>,
 }
 
 /// The files beside a recording: `senaki.terrain`, `senaki.exercise.ron`.
@@ -169,6 +198,50 @@ impl Files {
             exercise: unless_absent(&exercise, std::fs::read_to_string(&exercise))?.map(Cow::Owned),
             path: path.to_path_buf(),
         })
+    }
+}
+
+/// The mission of a shared session, for a guest: its chart is that of the host, its mountains are those of the program. Reads files: not
+/// from the interface's thread.
+pub fn of_guest(mission: &together::Mission, guest: Arc<Guest>, repaint: impl Fn() + Send + 'static) -> Session {
+    let mut chart = mission.chart.clone();
+    chart.placement = mission.placement.clone();
+    let found = theatres::terrain_of(&chart, mission.centre.unwrap_or_default());
+    let theatre_cell_m = found.as_ref().map(|(_, cell_m)| *cell_m);
+    let terrain = found.map(|(terrain, _)| terrain).or_else(|| practice::terrain_of(&chart)).unwrap_or_else(Terrain::flat);
+    let recording = Recording { title: mission.title.clone(), start_unix_s: mission.start_unix_s, ..Recording::default() };
+    let world = World { recording, terrain, stations: Vec::new(), airports: Vec::new() };
+    let mut opened = Opened {
+        // a mission is no file: nobody opens it again
+        path: crate::connect::path_of(&mission.title),
+        key: "shared".into(),
+        numbering: String::new(),
+        relief: relief_of(&world.terrain),
+        theatre_cell_m,
+        world: Arc::new(world),
+        is_on_chart: !chart.airfields.is_empty(),
+        chart: Arc::new(chart),
+        centre: mission.centre,
+        plans_of_airports: Vec::new(),
+        ranges: None,
+        missing: None,
+        pavements: None,
+        decided_runways: Vec::new(),
+        exercise: Exercise { position: NO_POSITION.into(), ..Exercise::default() },
+        damaged_lines: 0,
+        saved: None,
+        problem: None,
+        side: if mission.is_red { Side::Red } else { Side::Blue },
+        mission: None,
+        guest: Some(guest),
+    };
+    opened.read_plans();
+    Session::new(opened, 0.0, repaint)
+}
+
+impl Opened {
+    pub fn centre(&self) -> Option<Flat> {
+        self.centre
     }
 }
 
@@ -251,6 +324,7 @@ pub fn build(files: Files, chart: &Chart, side: Side) -> Result<Opened, String> 
         problem: None,
         side,
         mission: None,
+        guest: None,
     })
 }
 
@@ -321,6 +395,9 @@ impl Opened {
         if self.damaged_lines > 0 {
             return Some((tr!("{count} damaged lines were skipped", count = self.damaged_lines), true));
         }
+        if self.guest.is_some() {
+            return None;
+        }
         if self.world.stations.is_empty() && self.centre.is_some() {
             return Some((tr!("No radar of your side in this recording: the scope stays empty. Approach can give one to an airfield, in its settings").to_string(), true));
         }
@@ -353,9 +430,11 @@ impl Session {
         let (start_unix_s, duration_s) = (recording.start_unix_s, recording.duration_s);
         let opening_message = opened.message(start_unix_s);
         // given away: a world that others hold would be copied to grow
-        let player = match opened.mission {
-            Some(mission) => Player::of_mission(opened.world, opened.side, mission, repaint),
-            None => Player::new(opened.world, opened.side, start_s, repaint),
+        let shared = opened.guest.as_ref().map(|guest| Shared { guest: guest.clone(), room: Arc::default(), room_number: 0, you: 0, mine: Vec::new(), limits_of: opened.chart.sectors.clone() });
+        let player = match (opened.mission, opened.guest) {
+            (_, Some(guest)) => Player::of_guest(opened.world, opened.side, guest, repaint),
+            (Some(mission), None) => Player::of_mission(opened.world, opened.side, mission, repaint),
+            (None, None) => Player::new(opened.world, opened.side, start_s, repaint),
         };
         let mut board = Board::new(opened.exercise.commands.clone());
         let is_kept = opened.saved.is_some();
@@ -402,19 +481,66 @@ impl Session {
             acknowledged: Vec::new(),
             busy_runways: Vec::new(),
             occupied: Vec::new(),
+            shared,
         };
+        session.read_room();
         session.follow();
         session
     }
 
     /// Takes the last picture, if it is new. Call it at the start of each frame.
     pub fn update(&mut self) {
+        let is_room_new = self.read_room();
         if self.player.moment_number() != self.moment.number {
             self.moment = self.player.moment();
             self.player.reveal();
             self.duration_s = self.moment.duration_s;
             self.follow();
+        } else if is_room_new {
+            self.follow();
         }
+    }
+
+    /// Takes what the others changed in the room. Returns whether something did.
+    fn read_room(&mut self) -> bool {
+        let Some(shared) = &mut self.shared else { return false };
+        let (number, room) = shared.guest.room();
+        if number == shared.room_number {
+            return false;
+        }
+        let is_first = shared.room_number == 0;
+        (shared.room_number, shared.room, shared.you) = (number, room, shared.guest.you());
+        shared.mine = shared.room.positions_of(shared.you);
+        self.board = shared.room.board();
+        self.plans = shared.room.shared_plans();
+        self.exercise.position = shared.own().unwrap_or(NO_POSITION).to_string();
+        // what others wrote since is to be read; what was there when one came in is not news
+        let known = std::mem::take(&mut self.exercise.weather);
+        let own_name = shared.room.member(shared.you).map(|member| member.name.clone()).unwrap_or_default();
+        for field in &shared.room.fields {
+            let written = Weather { is_new: false, ..field.weather.clone() };
+            let before = known.iter().find(|known| known.airfield == written.airfield);
+            let is_changed = before.is_none_or(|before| Weather { is_new: false, ..before.clone() } != written);
+            let is_new = !is_first && field.by != own_name && (is_changed || before.is_some_and(|before| before.is_new));
+            self.exercise.weather.push(Weather { is_new, ..written });
+        }
+        let sector = |position: &Position| {
+            let known = shared.limits_of.iter().find(|sector| sector.code == position.code);
+            let (limits, name_position) = known.map(|sector| (sector.limits.clone(), sector.name_position)).unwrap_or_default();
+            Sector { name: position.name.clone(), code: position.code.clone(), frequency: position.frequency.clone(), limits, name_position }
+        };
+        let sectors: Vec<Sector> = shared.room.positions.iter().map(sector).collect();
+        let runways: Vec<(usize, String)> = shared.room.fields.iter().filter(|field| !field.runway.is_empty()).filter_map(|field| Some((self.chart.airfields.iter().position(|airfield| airfield.name == field.weather.airfield)?, field.runway.clone()))).collect();
+        if sectors != self.chart.sectors || runways.iter().any(|(index, name)| self.chart.airfields[*index].runway.name != *name) {
+            let chart = Arc::make_mut(&mut self.chart);
+            chart.sectors = sectors;
+            for (index, name) in &runways {
+                chart.airfields[*index].use_runway(name);
+            }
+        }
+        self.decided_runways = runways.into_iter().map(|(index, _)| index).collect();
+        self.change_number += 1;
+        true
     }
 
     /// A mission that goes on: Debrief stays closed.
@@ -432,8 +558,12 @@ impl Session {
 
     fn follow(&mut self) {
         self.follow_runways();
-        self.works = self.board.works_at(self.moment.picture.time_s);
+        // together one is always in the present, and the clock of the host has the last word
+        self.works = self.board.works_at(if self.shared.is_some() { f64::INFINITY } else { self.moment.picture.time_s });
         self.contacts = picture::flight::contacts(&self.moment.picture, &self.plans, &self.works);
+        if let Some(shared) = &self.shared {
+            shared.room.show_to(&shared.mine, self.contacts.iter_mut().map(|contact| &mut contact.work).chain(self.works.values_mut()));
+        }
         self.conflicts = picture::conflict::find(&self.contacts, &self.chart.airfields, self.minima);
         let targets = &self.moment.picture.surface;
         self.occupied = surface::occupied(&self.chart, &self.plans_of_airports, targets, &self.contacts);
@@ -522,6 +652,11 @@ impl Session {
 
     /// Orders of one gesture: they are taken back together.
     pub fn give_together(&mut self, subject: &Subject, orders: Vec<Order>) {
+        if let Some(shared) = &self.shared {
+            self.undone.clear();
+            // the host decides, and what it did comes back
+            return shared.guest.ask(Ask::Orders { subject: subject.clone(), orders, anyway: false });
+        }
         let time_s = self.time_s();
         self.undone.clear();
         self.add_step(orders.into_iter().map(|order| Command { time_s, subject: subject.clone(), order }).collect());
@@ -543,6 +678,9 @@ impl Session {
 
     /// The last gesture of the user, which `undo` takes back.
     pub fn last_step(&self) -> Option<&[Command]> {
+        if let Some(shared) = &self.shared {
+            return shared.room.steps.iter().rfind(|step| step.by == shared.you).map(|step| step.commands.as_slice());
+        }
         self.steps.last().map(Vec::as_slice)
     }
 
@@ -552,6 +690,12 @@ impl Session {
     }
 
     pub fn undo(&mut self) {
+        if let Some(shared) = &self.shared {
+            if let Some(step) = shared.room.steps.iter().rfind(|step| step.by == shared.you) {
+                self.undone.push(step.commands.clone());
+            }
+            return shared.guest.ask(Ask::Undo);
+        }
         let Some(step) = self.steps.pop() else { return };
         for command in step.iter().rev() {
             self.board.take_back(command);
@@ -567,6 +711,12 @@ impl Session {
 
     pub fn redo(&mut self) {
         if let Some(step) = self.undone.pop() {
+            if let Some(shared) = &self.shared {
+                if let Some(subject) = step.first().map(|command| command.subject.clone()) {
+                    shared.guest.ask(Ask::Orders { subject, orders: step.into_iter().map(|command| command.order).collect(), anyway: false });
+                }
+                return;
+            }
             self.add_step(step);
         }
     }
@@ -591,6 +741,30 @@ impl Session {
             self.add_step(vec![command]);
         }
         self.follow();
+    }
+
+    /// What a shared session begins with: what one had done alone, in the words of several.
+    pub fn first_orders(&self) -> Vec<Command> {
+        let mut orders = Vec::new();
+        for command in self.board.until(self.time_s()) {
+            let order = match command.order.clone() {
+                Order::Assume => Order::Hold { by: self.exercise.position.clone() },
+                Order::Transfer(to) => Order::Hold { by: to },
+                Order::Release => Order::LetGo,
+                Order::Announce | Order::Concern | Order::Ask { .. } | Order::AcceptAsk | Order::RefuseAsk => continue,
+                order => order,
+            };
+            orders.push(Command { order, ..command.clone() });
+        }
+        orders
+    }
+
+    pub fn side_is_red(&self) -> bool {
+        self.player.side == Side::Red
+    }
+
+    pub fn centre(&self) -> Option<Flat> {
+        self.centre
     }
 
     /// Whether the user gave any order.

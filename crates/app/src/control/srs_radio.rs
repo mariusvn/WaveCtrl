@@ -305,6 +305,47 @@ impl State {
         }
     }
 
+    /// The flight that speaks on this frequency, in MHz.
+    pub fn speaking_on(&self, frequency: &str) -> Option<&picture::Subject> {
+        let (link, tuning) = (self.link.as_ref()?, Tuning::parse(frequency)?);
+        link.tuned.iter().zip(&link.voices).find(|(tuned, _)| **tuned == tuning)?.1.as_ref()?.subject.as_ref()
+    }
+
+    /// A pilot is heard now, on a channel that is listened to.
+    pub fn is_somebody_heard(&self) -> bool {
+        self.link.as_ref().is_some_and(|link| link.channels.iter().zip(&link.voices).any(|(channel, voice)| channel.is_listening && voice.is_some()))
+    }
+
+    /// Adds a frequency, or finds it: one listens to it from now on. Nothing happens while the radio is not connected.
+    pub fn listen_to(&mut self, frequency: &str, name: &str) {
+        let Some(tuning) = Tuning::parse(frequency) else { return };
+        if self.link.is_none() {
+            return;
+        }
+        if !self.settings.positions.iter().any(|position| position.tuning() == Some(tuning)) {
+            // the last one makes room: SRS has no more radios
+            self.settings.positions.truncate(MOST_POSITIONS - 1);
+            self.settings.positions.insert(0, Position::new(frequency, name));
+        }
+        let settings = self.settings.clone();
+        if let Some(link) = &mut self.link {
+            link.take(&settings);
+            if let Some(index) = link.tuned.iter().position(|tuned| *tuned == tuning) {
+                link.set_listening(index, true);
+            }
+        }
+    }
+
+    /// Same, and one speaks there and nowhere else.
+    pub fn tune_to(&mut self, frequency: &str, name: &str) {
+        self.listen_to(frequency, name);
+        let Some((link, tuning)) = self.link.as_mut().zip(Tuning::parse(frequency)) else { return };
+        for index in 0..link.tuned.len() {
+            let is_it = link.tuned[index] == tuning;
+            link.set_transmitting(index, is_it);
+        }
+    }
+
     /// Its radars have not been told who is on the radio.
     pub fn session_opened(&mut self) {
         if let Some(link) = &mut self.link {
@@ -489,7 +530,7 @@ pub fn open(app: &mut App, ctx: &egui::Context) {
     (state.is_open, state.is_new, state.failure) = (true, true, None);
     if state.settings.address.is_empty() {
         // usually the same computer
-        let host = app.session.as_ref().filter(|session| session.is_live()).and_then(|session| session.path.file_name());
+        let host = app.session.as_ref().filter(|session| session.is_live() && session.shared.is_none()).and_then(|session| session.path.file_name());
         state.settings.address = host.map(|host| host.to_string_lossy().into_owned()).unwrap_or_else(|| "127.0.0.1".into());
     }
     (state.chosen_tower, state.dragged) = (0, None);

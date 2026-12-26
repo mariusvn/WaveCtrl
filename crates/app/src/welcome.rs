@@ -85,6 +85,7 @@ impl State {
 enum Choice {
     Open,
     Connect,
+    Join,
     Practise,
     Recent(PathBuf),
     Close,
@@ -102,6 +103,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, is_escape_taken: bool) {
         // the card stays if the user changes their mind in the dialog
         Some(Choice::Open) => app.pending.push(Action::OpenRecording),
         Some(Choice::Connect) => crate::connect::open(app),
+        Some(Choice::Join) => crate::shared::join_dialog(app),
         Some(Choice::Practise) => app.practise(ctx),
         Some(Choice::Recent(path)) => app.open_file(ctx, &path),
         Some(Choice::Close) => app.welcome.close(),
@@ -221,14 +223,15 @@ fn start_column(ui: &Ui, column: Rect, open_keys: &str) -> Option<Choice> {
         (own_icon!("plug"), tr!("Connect to a Server…"), "", Some(Choice::Connect)),
         (icon!("open"), tr!("Open a Recording…"), open_keys, Some(Choice::Open)),
         (own_icon!("radar"), tr!("Practise Without DCS"), "", Some(Choice::Practise)),
-        (own_icon!("settings"), tr!("Set Up My Server…"), "", None),
+        (icon!("members"), tr!("Join a Session…"), "", Some(Choice::Join)),
     ];
     let mut chosen = None;
     for (i, (icon, text, keys, choice)) in starts.into_iter().enumerate() {
         let response = row(ui, row_rect(column, i), ("start", i), &Row { icon: Some(icon), text, detail: "", note: keys, is_available: choice.is_some() });
         if choice.is_none() {
-            response.on_hover_text(tr!("Not built yet: it comes with the DCS exporter"));
-        } else if response.clicked() {
+            continue;
+        }
+        if response.clicked() {
             chosen = choice;
         }
     }

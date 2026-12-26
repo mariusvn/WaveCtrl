@@ -290,7 +290,7 @@ fn channel_row(ui: &mut Ui, radio: &mut dyn Radio, index: usize, time_s: f64, is
 }
 
 /// The bars of a voice, those of the mock-up when nothing moves.
-fn draw_wave(ui: &Ui, rect: Rect, is_moving: bool) {
+pub fn draw_wave(ui: &Ui, rect: Rect, is_moving: bool) {
     const HEIGHTS: [f32; 8] = [4.0, 9.0, 14.0, 7.0, 12.0, 15.0, 8.0, 5.0];
     let time_s = ui.input(|input| input.time) as f32;
     for (i, height) in HEIGHTS.into_iter().enumerate() {

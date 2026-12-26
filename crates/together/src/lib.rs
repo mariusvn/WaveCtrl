@@ -12,7 +12,7 @@ mod wire;
 pub use code::Code;
 pub use guest::{Guest, Introduction, Link, Mouth, Problem, Received};
 pub use host::{Host, Mission, SIDES, Wanted, random};
-pub use room::{Field, Mark, MarkKind, Member, MemberId, Message, Room, To};
+pub use room::{Field, Mark, MarkKind, Member, MemberId, Message, Room, Step, To};
 pub use router::{OpenPort, Router, open_port, own_address};
 pub use rules::{Ask, Refusal, Then};
 pub use wire::{PilotAboard, Snapshot, Speaking, VERSION};

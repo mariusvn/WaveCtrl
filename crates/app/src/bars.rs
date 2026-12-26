@@ -68,7 +68,7 @@ pub fn information(app: &mut App, ui: &mut Ui) {
     // Control has the boxes of the alerts: elsewhere they are said here
     let tabs_left = if app.mode == Mode::Control { tabs_left } else { alert_sign(app, ui, bar, tabs_left) };
     // Debrief has its own, larger one
-    let has_playback = app.session.is_some() && !(app.mode == Mode::Debrief && !app.panels_hidden && app.arrangements[Mode::Debrief as usize].state(Panel::Timeline as usize).open);
+    let has_playback = app.session.as_ref().is_some_and(|session| session.shared.is_none()) && !(app.mode == Mode::Debrief && !app.panels_hidden && app.arrangements[Mode::Debrief as usize].state(Panel::Timeline as usize).open);
     const PLAYBACK_MARGIN: f32 = 14.0;
     let playback_width = if has_playback { playback::LEAST_WIDTH + 2.0 * PLAYBACK_MARGIN } else { 0.0 };
 
@@ -82,7 +82,19 @@ pub fn information(app: &mut App, ui: &mut Ui) {
     // a recording of elsewhere has none
     if let Some(sector) = app.chart.sector(app.own_sector()) {
         let position = [ui.painter().layout_no_wrap(sector.name.clone(), draw::body(), draw::VALUE)];
-        cells.add(ui, "position", tr!("Position"), None, &position);
+        if let Some(response) = cells.add(ui, "position", tr!("Position"), None, &position)
+            && crate::shared::view(app).is_some()
+            && response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(Action::ChoosePosition.label()).clicked()
+        {
+            app.pending.push(Action::ChoosePosition);
+        }
+    } else if crate::shared::view(app).is_some() {
+        let watching = [ui.painter().layout_no_wrap(tr!("Only watching").to_string(), draw::body(), theme::WARN)];
+        if let Some(response) = cells.add(ui, "position", tr!("Position"), None, &watching)
+            && response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+        {
+            app.pending.push(Action::ChoosePosition);
+        }
     }
     weather(app, ui, &mut cells);
     home_runway(app, ui, &mut cells);
@@ -147,7 +159,10 @@ fn radar_picture(app: &App, ui: &mut Ui, cells: &mut Cells) {
 fn home_runway(app: &mut App, ui: &mut Ui, cells: &mut Cells) {
     let Some(session) = &app.session else { return };
     // the first one: the nearest to the side
-    let Some(airfield) = app.chart.airfields.first().filter(|airfield| !airfield.other_runways.is_empty()) else { return };
+    // together, that of the position one holds
+    let own = session.shared.as_ref().and_then(|shared| shared.room.position(shared.own()?)).map(|position| position.airfield.as_str()).unwrap_or_default();
+    let own = app.chart.airfields.iter().position(|airfield| airfield.name == own).unwrap_or_default();
+    let Some(airfield) = app.chart.airfields.get(own).filter(|airfield| !airfield.other_runways.is_empty()) else { return };
     if session.exercise.weather.iter().any(|weather| weather.airfield == airfield.name) {
         return;
     }
@@ -155,6 +170,14 @@ fn home_runway(app: &mut App, ui: &mut Ui, cells: &mut Cells) {
     let Some(response) = cells.add(ui, "home-runway", &airfield.name, None, &[runway]) else { return };
     let text = tr!("Runway {runway} in use", runway = airfield.runway.name);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{}: {text}", airfield.name)));
+    if session.shared.is_some() {
+        let name = airfield.name.clone();
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Click to tell everybody of the runway, the wind and the pressure"));
+        if response.clicked() {
+            crate::shared::fields::open(app, Some(&name));
+        }
+        return;
+    }
     let mut chosen = None;
     draw::popup(&response).show(|ui| {
         const WIDTH: f32 = 170.0;
@@ -179,20 +202,27 @@ fn home_runway(app: &mut App, ui: &mut Ui, cells: &mut Cells) {
 
 /// Runway in use, wind and pressure of the airfields. A new pressure stays amber until it is clicked.
 fn weather(app: &mut App, ui: &mut Ui, cells: &mut Cells) {
-    let mut read = None;
+    let (mut read, mut opened) = (None, None);
     let Some(session) = &app.session else { return };
     for (i, weather) in session.exercise.weather.iter().enumerate() {
         let runway = app.chart.airfields.iter().find(|airfield| airfield.name == weather.airfield).map_or("", |airfield| airfield.runway.name.as_str());
         let wind = format!("{:03}/{:02}", weather.wind_from_deg, weather.wind_kt);
         let pressure = if weather.is_new { tr!("Q{pressure} new", pressure = weather.qnh_hpa) } else { format!("Q{}", weather.qnh_hpa) };
-        let values = [
+        let mut values = vec![
             draw::figures(ui, runway, theme::semibold(12.0), draw::BRIGHT),
             draw::figures(ui, &wind, draw::body(), theme::TEXT),
             draw::figures(ui, &pressure, draw::body(), if weather.is_new { theme::WARN } else { theme::TEXT }),
         ];
+        if !weather.letter.is_empty() {
+            values.push(draw::figures(ui, &weather.letter, theme::semibold(12.0), theme::TEXT));
+        }
+        if !weather.note.is_empty() {
+            values.push(draw::cut(ui, &weather.note, draw::body(), theme::WARN, 110.0));
+        }
         let Some(response) = cells.add(ui, ("weather", i), &weather.airfield, None, &values) else { continue };
         if response.clicked() {
-            read = Some(i);
+            // what is read already is opened, to be changed
+            if weather.is_new { read = Some(i) } else { opened = Some(weather.airfield.clone()) }
         }
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, weather.is_new, format!("{} {runway} {wind} {pressure}", weather.airfield)));
         let response = if weather.is_new { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
@@ -200,6 +230,12 @@ fn weather(app: &mut App, ui: &mut Ui, cells: &mut Cells) {
             ui.label(tr!("Runway {runway} in use", runway = runway));
             ui.label(tr!("Wind from {direction}° at {speed} kt", direction = format!("{:03}", weather.wind_from_deg), speed = weather.wind_kt));
             ui.label(tr!("QNH {pressure} hPa", pressure = weather.qnh_hpa));
+            if !weather.letter.is_empty() {
+                ui.label(tr!("Information {letter}", letter = weather.letter));
+            }
+            if !weather.note.is_empty() {
+                ui.label(&weather.note);
+            }
             if weather.is_new {
                 ui.colored_label(theme::WARN, tr!("Click once you have read it"));
             }
@@ -207,6 +243,9 @@ fn weather(app: &mut App, ui: &mut Ui, cells: &mut Cells) {
     }
     if let (Some(i), Some(session)) = (read, &mut app.session) {
         session.exercise.weather[i].is_new = false;
+    }
+    if let Some(airfield) = opened.filter(|_| crate::shared::view(app).is_some()) {
+        crate::shared::fields::open(app, Some(&airfield));
     }
 }
 
@@ -318,7 +357,7 @@ pub fn status(app: &mut App, ui: &mut Ui) {
         if cells.add(ui, width, Some(icon), &text, Some(tooltip)).clicked() {
             app.pending.push(action);
         }
-        let controllers = session.exercise.controllers.len();
+        let controllers = session.shared.as_ref().map_or(session.exercise.controllers.len(), |shared| shared.room.members.iter().filter(|member| member.lost_unix_s.is_none()).count());
         if controllers > 0 {
             let text = if controllers == 1 { tr!("1 controller").to_string() } else { tr!("{count} controllers", count = controllers) };
             let width = draw::figures(ui, &text, draw::small(), theme::STATUS_TEXT).size().x + 20.0;
@@ -416,6 +455,9 @@ pub fn tool_palette(app: &mut App, ui: &mut Ui) {
         let tools = [(Action::ToolSelect, icon!("select")), (Action::ToolMeasure, icon!("measure")), (Action::ToolSeparation, own_icon!("separation")), (Action::ToolCircle, own_icon!("circle"))];
         for (tool, icon) in tools {
             tool_button(app, ui, place(), tool, icon);
+        }
+        if crate::shared::view(app).is_some() {
+            tool_button(app, ui, place(), Action::ToolDraw, icon!("draw-area"));
         }
         for (tool, icon, hint) in crate::plugins::on_scope::tools(app) {
             if icons::button_at(ui, place(), ui.id().with(("tool-of-plugin", &hint)), icon, &hint, true, app.work.tool == tool).clicked() {

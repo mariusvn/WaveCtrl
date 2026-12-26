@@ -32,6 +32,8 @@ pub enum Tool {
     Separation,
     /// The separation minimum around a flight.
     Circle,
+    /// A line or a zone that everybody of a shared session sees.
+    Draw,
     /// That of a plugin: which one, and which of its tools.
     OfPlugin(usize, usize),
 }
@@ -196,7 +198,7 @@ pub fn follow(app: &mut App, ui: &mut Ui, response: &egui::Response, click: Opti
     match app.work.tool {
         Tool::Select => {}
         Tool::Measure => measure::follow(app, ui, response),
-        Tool::Separation | Tool::Circle => {}
+        Tool::Separation | Tool::Circle | Tool::Draw => {}
         Tool::OfPlugin(..) => {
             if let Some(at) = response.hover_pos() {
                 crate::plugins::on_scope::point(app, at, None);
@@ -205,6 +207,12 @@ pub fn follow(app: &mut App, ui: &mut Ui, response: &egui::Response, click: Opti
     }
     if let Some(click) = click {
         app.work.menu = None;
+        if app.work.tool == Tool::Draw {
+            if let Some(at) = response.interact_pointer_pos().filter(|_| !response.secondary_clicked()) {
+                crate::shared::on_map::draw_corner(app, at);
+            }
+            return;
+        }
         if matches!(app.work.tool, Tool::OfPlugin(..)) {
             if let Some(at) = response.interact_pointer_pos() {
                 crate::plugins::on_scope::point(app, at, Some(response.secondary_clicked()));
@@ -217,13 +225,19 @@ pub fn follow(app: &mut App, ui: &mut Ui, response: &egui::Response, click: Opti
                 app.work.measures.remove(index);
                 ui.ctx().request_repaint();
             }
-            None => take_click(app, click),
+            None => {
+                if let (Click::Map { is_secondary: true }, Some(at)) = (&click, response.interact_pointer_pos()) {
+                    crate::shared::on_map::open_menu(app, at);
+                }
+                take_click(app, click);
+            }
         }
     }
     if ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F)) {
         app.work.search.open();
     }
     // before the rest: they take the Escape that closes them
+    crate::shared::on_map::follow(app, ui.ctx());
     identify::show(app, ui.ctx());
     if ui.input(|input| input.key_pressed(Key::Escape)) && !app.is_escape_taken {
         if app.work.menu.take().is_none() {
@@ -269,7 +283,7 @@ fn take_click(app: &mut App, click: Click) {
             }
             return;
         }
-        Tool::Select | Tool::Measure | Tool::OfPlugin(..) => {}
+        Tool::Select | Tool::Measure | Tool::Draw | Tool::OfPlugin(..) => {}
     }
     app.selected = Some(subject.clone());
     let has_plan = matches!(subject, Subject::Callsign(_));
@@ -392,6 +406,9 @@ pub fn give_as(app: &mut App, subject: &Subject, mut orders: Vec<Order>, plugin:
             by.clone_from(&author);
         }
     }
+    if crate::shared::view(app).is_some() {
+        return give_shared(app, subject, orders, plugin);
+    }
     let Some(session) = &mut app.session else { return };
     let state = session.contact(subject).map_or(ControlState::NotConcerned, |contact| contact.work.state);
     let orders = with_assume(orders, state);
@@ -404,6 +421,25 @@ pub fn give_as(app: &mut App, subject: &Subject, mut orders: Vec<Order>, plugin:
     let is_to_be_asked = orders.iter().any(|order| matches!(order, Order::ExitLevel(_)));
     app.status = Some((if is_to_be_asked { tr!("{orders}: nobody is there to be asked, it is agreed at once", orders = words) } else { words }, false));
     session.give_together(subject, orders.clone());
+    crate::plugins::tell_orders(app, subject, orders, plugin);
+}
+
+/// With other controllers the host decides: it takes a free flight for who gives it an order, and refuses that of a neighbour.
+fn give_shared(app: &mut App, subject: &Subject, mut orders: Vec<Order>, plugin: Option<usize>) {
+    let next = app.session.as_ref().and_then(|session| session.contact(subject)).and_then(|contact| crate::shared::next_positions(app, Some(contact)).into_iter().next());
+    for order in &mut orders {
+        // the level at which one hands a flight over is asked to whoever takes it
+        if let (Order::ExitLevel(level), Some(to)) = (&order, &next) {
+            *order = Order::RequestOf { by: String::new(), to: to.clone(), order: Box::new(Order::ExitLevel(*level)) };
+        }
+    }
+    let Some(session) = &app.session else { return };
+    let words = words_of(&name_of(session, subject), orders.iter());
+    app.status = Some((match plugin {
+        Some(plugin) => tr!("{plugin}: {orders}", plugin = app.plugins.name(plugin), orders = words),
+        None => words,
+    }, false));
+    crate::shared::give(app, subject, orders.clone());
     crate::plugins::tell_orders(app, subject, orders, plugin);
 }
 
@@ -428,6 +464,10 @@ pub fn undo_or_redo(app: &mut App, is_redo: bool) {
 
 /// Every sector a flight may be given to, the planned one first.
 pub fn sectors_to_transfer_to<'a>(app: &'a App, contact: &picture::Contact) -> Vec<&'a picture::chart::Sector> {
+    if crate::shared::view(app).is_some() {
+        // those who are there, the likely one first
+        return crate::shared::next_positions(app, Some(contact)).iter().filter_map(|code| app.chart.sectors.iter().find(|sector| sector.code == *code)).collect();
+    }
     let planned = contact.plan.as_ref().map(|plan| plan.next_sector.as_str()).unwrap_or_default();
     let mut sectors: Vec<_> = app.chart.sectors.iter().filter(|sector| sector.code != app.own_sector()).collect();
     sectors.sort_by_key(|sector| sector.code != planned);
@@ -436,13 +476,18 @@ pub fn sectors_to_transfer_to<'a>(app: &'a App, contact: &picture::Contact) -> V
 
 /// Asks to whom the selected flight goes, beside it on the scope.
 pub fn ask_sector(app: &mut App) {
+    ask_beside(app, MenuKind::Transfer);
+}
+
+/// Opens this menu beside the selected flight.
+pub fn ask_beside(app: &mut App, kind: MenuKind) {
     let Some(subject) = app.selected.clone() else { return };
     let Some(position) = app.session.as_ref().and_then(|session| session.contact(&subject)).map(|contact| shown_position(app, &contact.track)) else { return };
     if !matches!(app.mode, Mode::Control | Mode::Debrief) {
         app.mode = Mode::Control;
     }
     let at = app.view.rect.shrink(40.0).clamp(app.view.to_screen(position));
-    app.work.menu = Some(Menu::new(app, subject, MenuKind::Transfer, at));
+    app.work.menu = Some(Menu::new(app, subject, kind, at));
 }
 
 #[cfg(test)]

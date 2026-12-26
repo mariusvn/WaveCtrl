@@ -27,7 +27,9 @@ mod plugins;
 mod preferences;
 mod saved_session;
 mod scope_area;
+mod serve;
 mod session;
+mod shared;
 mod theatres;
 mod title_bar;
 mod views;
@@ -66,6 +68,14 @@ pub struct Args {
     dcs: Option<PathBuf>,
     /// Plugins being written: on from the start, read again when their files change.
     plugins: Vec<PathBuf>,
+    /// The code of a session to join.
+    join: Option<String>,
+    /// As the others read it.
+    name: Option<String>,
+    /// Codes of the positions to hold there, for checks: "BJ" or "NT,NG".
+    position: Vec<String>,
+    /// Without any window: a server that shares a mission.
+    serve: Option<serve::Orders>,
 }
 
 const USAGE: &str = "usage: wavectrl [recording.acmi] [--connect host[:port]] [--procedures file.ron] [--map file.geojson]... [--dcs folder] [--plugin file.wasm]... [--at seconds] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action]";
@@ -79,6 +89,14 @@ fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             "--screenshot" => args.screenshot = Some(value()?.into()),
             "--script" => args.script = Some(value()?),
             "--connect" => args.connect = Some(value()?),
+            "--join" => args.join = Some(value()?),
+            "--name" => args.name = Some(value()?),
+            "--position" => args.position = value()?.split(',').map(str::to_uppercase).collect(),
+            "--serve" => _ = args.serve.get_or_insert_default(),
+            "--port" => args.serve.get_or_insert_default().port = value()?.parse().map_err(|_| "--port 10320")?,
+            "--tacview-password" => args.serve.get_or_insert_default().password = value()?,
+            "--red" => args.serve.get_or_insert_default().is_red = true,
+            "--router" => args.serve.get_or_insert_default().asks_router = true,
             "--procedures" => args.procedures = Some(value()?.into()),
             "--plugin" => args.plugins.push(value()?.into()),
             "--dcs" => args.dcs = Some(value()?.into()),
@@ -145,6 +163,9 @@ fn main() -> std::process::ExitCode {
         eprintln!("wavectrl: {e}\n{USAGE}");
         std::process::exit(2);
     });
+    if args.serve.is_some() {
+        return serve::run(args);
+    }
     let automated = args.screenshot.is_some() || args.script.is_some();
     let settings: HashMap<String, String> = if automated { Default::default() } else { startup::saved_settings() };
     let saved_language = settings.get("language").and_then(|code| i18n::Language::from_code(code));
