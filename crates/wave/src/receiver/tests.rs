@@ -29,7 +29,7 @@ fn empty_patch(receiver: &Receiver, index: u64) -> Patch {
 fn crossings(receiver: &Receiver, ground: Option<Ground>, looks: u64) -> f64 {
     let (mut workspace, mut over, mut all) = (Workspace::default(), 0, 0);
     for index in 0..looks {
-        receiver.play(3, &empty_patch(receiver, index), &[], ground, 0, false, &mut workspace);
+        receiver.play(3, &empty_patch(receiver, index), &[], ground, Wanted::default(), &mut workspace);
         let map = &workspace.map;
         for row in (0..map.rows).filter(|row| map.score[map.at(*row, 5)] > 0.0) {
             over += (0..map.cells).filter(|cell| map.score[map.at(row, *cell)] > 1.0).count();
@@ -75,7 +75,7 @@ fn a_turning_beam_limits_what_a_canceller_takes_away() {
         let receiver = Receiver::new(&radar);
         let (mut workspace, mut left, mut count) = (Workspace::default(), 0.0, 0);
         for index in 0..400 {
-            receiver.play(index, &empty_patch(&receiver, index), &[], Some(&on_land), 0, false, &mut workspace);
+            receiver.play(index, &empty_patch(&receiver, index), &[], Some(&on_land), Wanted::default(), &mut workspace);
             let map = &workspace.map;
             left += map.power.iter().zip(&map.level).map(|(power, level)| (power * level) as f64).sum::<f64>();
             count += map.power.len();
@@ -93,7 +93,7 @@ fn the_instability_of_the_transmitter_limits_the_improvement() {
     let receiver = Receiver::new(&Radar { best_improvement_db: 30.0, ..canceller(2, 25.0) });
     let (mut workspace, mut left, mut count) = (Workspace::default(), 0.0, 0);
     for index in 0..300 {
-        receiver.play(index, &empty_patch(&receiver, index), &[], Some(&on_land), 0, false, &mut workspace);
+        receiver.play(index, &empty_patch(&receiver, index), &[], Some(&on_land), Wanted::default(), &mut workspace);
         left += workspace.map.power.iter().zip(&workspace.map.level).map(|(power, level)| (power * level) as f64).sum::<f64>();
         count += workspace.map.power.len();
     }
@@ -127,7 +127,7 @@ fn a_filtered_echo_crosses_as_theory_says() {
                 modulation: None,
             };
             let patch = receiver.patch(0, &[(echo.range_m, bearing_deg)]);
-            receiver.play(index, &patch, &[echo], None, 0, false, &mut workspace);
+            receiver.play(index, &patch, &[echo], None, Wanted::default(), &mut workspace);
             let map = &workspace.map;
             found += u64::from(map.score[map.at((row - map.first_row) as usize, (300 - map.first_cell) as usize)] > 1.0);
         }
@@ -210,7 +210,7 @@ fn a_patch_is_a_window_on_the_video() {
                 modulation: None,
             };
             let patch = receiver.patch(2, &[place]);
-            receiver.play(1, &patch, &[echo], Some(&ground), 0, true, &mut small);
+            receiver.play(1, &patch, &[echo], Some(&ground), Wanted { wants_raw: true, ..Wanted::default() }, &mut small);
             let sector = Patch {
                 first_row: patch.first_row - 7,
                 rows: patch.rows + 20,
@@ -218,7 +218,7 @@ fn a_patch_is_a_window_on_the_video() {
                 cells: 300,
                 middle_beams: patch.middle_beams,
             };
-            receiver.play(1, &sector, &[echo], Some(&ground), 0, true, &mut large);
+            receiver.play(1, &sector, &[echo], Some(&ground), Wanted { wants_raw: true, ..Wanted::default() }, &mut large);
             let (small, large) = (&small.map, &large.map);
             for row in 0..patch.rows {
                 let from = small.at(row, 0);

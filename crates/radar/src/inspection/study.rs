@@ -6,7 +6,7 @@ use super::video::Ground;
 use super::{EchoStudy, Measured, Pass, RangeDoppler, Term};
 use crate::engine::{Machine, Passing, machine, pass, with_returns};
 use crate::plot::Plot;
-use picture::geometry::{METRES_PER_FOOT, bearing_deg, distance_m};
+use picture::geometry::{METRES_PER_FOOT, bearing_deg};
 use wave::ground::near_gain;
 use wave::to_db;
 use world::Terrain;
@@ -67,7 +67,7 @@ pub fn study(terrain: &Terrain, radar_index: usize, passages: &[Passage], truth:
         position: last.state.position,
         altitude_ft: last.state.altitude_m / METRES_PER_FOOT,
         bearing_deg: last.bearing_deg,
-        distance_m: distance_m(last.antenna.position, last.state.position),
+        distance_m: passing.met.slant_m,
         closing_mps: -passing.met.away_mps,
         budget,
         received_dbm,
@@ -123,9 +123,11 @@ fn speeds(terrain: &Terrain, passage: &Passage) -> RangeDoppler {
     // from the fastest going away to the fastest coming, distance after distance
     let at = |cell: usize, speed: usize| picture.strengths_db[(SPEEDS_SHOWN - 1 - speed) * picture.cells + cell];
     RangeDoppler {
+        pulses: picture.pulses,
         cells: picture.cells,
         speeds: SPEEDS_SHOWN,
-        first_m: picture.first_range_m,
+        // the middle of a cell is at whole numbers of them
+        first_m: picture.first_range_m - picture.cell_m / 2.0,
         cell_m: picture.cell_m,
         fastest_mps: 0.5 * SPEEDS_SHOWN as f64 / (SPEEDS_SHOWN - 1) as f64 * (picture.speeds_mps[SPEEDS_SHOWN - 1] - picture.speeds_mps[0]),
         strength_db: (0..picture.cells).flat_map(|cell| (0..SPEEDS_SHOWN).map(move |speed| (cell, speed))).map(|(cell, speed)| at(cell, speed)).collect(),

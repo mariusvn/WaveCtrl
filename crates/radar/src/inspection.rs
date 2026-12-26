@@ -145,6 +145,8 @@ pub struct Beam {
 /// Distance against speed around one aircraft.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RangeDoppler {
+    /// How many of them it is made of.
+    pub pulses: usize,
     pub cells: usize,
     pub speeds: usize,
     pub first_m: f64,
@@ -192,6 +194,7 @@ pub struct EchoStudy {
     pub position: Flat,
     pub altitude_ft: f64,
     pub bearing_deg: f64,
+    /// Along the ray.
     pub distance_m: f64,
     /// Towards the radar.
     pub closing_mps: f64,

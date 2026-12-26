@@ -26,7 +26,7 @@ fn study(app: &App) -> Option<&EchoStudy> {
 
 pub fn note(app: &App) -> String {
     let Some((name, speeds)) = target_name(app).zip(study(app).and_then(|study| study.speeds.as_ref())) else { return String::new() };
-    tr!("20 pulses around {name}, one line for each {cell} m", name = name, cell = speeds.cell_m.round())
+    tr!("{pulses} pulses around {name}, one line for each {cell} m", pulses = speeds.pulses, name = name, cell = speeds.cell_m.round())
 }
 
 /// Where each line stands, and how high a decibel is.

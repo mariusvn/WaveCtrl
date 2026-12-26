@@ -37,7 +37,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{name}, seen by no radar", "{name}, vu par aucun radar"),
     ("{height} at {distance}", "{height} à {distance}"),
     ("Under the ground", "Sous le sol"),
-    ("20 pulses around {name}, one line for each {cell} m", "20 impulsions autour de {name}, une ligne tous les {cell} m"),
+    ("{pulses} pulses around {name}, one line for each {cell} m", "{pulses} impulsions autour de {name}, une ligne tous les {cell} m"),
     ("The beam has not passed over this aircraft", "Le faisceau n'est pas passé sur cet avion"),
     ("knots", "nœuds"),
     ("The ground, still", "Le sol, immobile"),

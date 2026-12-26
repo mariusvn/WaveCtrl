@@ -126,6 +126,15 @@ impl Workspace {
     }
 }
 
+/// What is kept of the processing besides the decision.
+#[derive(Clone, Copy, Default)]
+struct Wanted {
+    /// How many filters to keep one by one.
+    filters: usize,
+    wants_raw: bool,
+    leaves_still_out: bool,
+}
+
 /// A radar ready to look: its pulses, filters and thresholds, worked out once.
 #[derive(Clone, Debug)]
 pub struct Receiver {
@@ -281,7 +290,7 @@ impl Receiver {
     pub fn look(&self, look: &Look, workspace: &mut Workspace) {
         let patch = &look.patch;
         let filters = if self.measures_speed { self.most_filters() } else { 0 };
-        self.play(look.radar, patch, look.returns, look.ground, filters, false, workspace);
+        self.play(look.radar, patch, look.returns, look.ground, Wanted { filters, ..Wanted::default() }, workspace);
         if let Processing::Filters(_) = self.processing {
             workspace.map.decide_by_pairs(&mut workspace.values);
         }
@@ -310,15 +319,14 @@ impl Receiver {
         patch: &Patch,
         returns: &[Return],
         ground: Option<Ground>,
-        filters: usize,
-        wants_raw: bool,
+        Wanted { filters, wants_raw, leaves_still_out }: Wanted,
         workspace: &mut Workspace,
     ) {
         let Workspace { narrow, wide, map, met_beams, .. } = workspace;
         met_beams.clear();
         met_beams.extend(returns.iter().map(|one| self.beams_near(patch.middle_beams, one.bearing_deg)));
         map.reset(patch.first_row, patch.rows, patch.first_cell, patch.cells, filters, wants_raw);
-        let job = Job { radar, first_row: patch.first_row, rows: patch.rows, returns, met_beams, ground, wants_raw };
+        let job = Job { radar, first_row: patch.first_row, rows: patch.rows, returns, met_beams, ground, wants_raw, leaves_still_out };
         let margin = kernel::MARGIN as i64;
         if patch.cells <= NARROW - UNTESTED {
             kernel::play(self, &job, patch.first_cell - margin, narrow, map);

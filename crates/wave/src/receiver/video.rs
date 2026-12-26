@@ -1,9 +1,12 @@
 //! What can be shown of the signal: the raw video of a sector, distance against speed, signal and threshold along a bearing.
 
-use super::kernel::{self, Job};
+use super::filters::Solvable;
+use super::kernel::{self, Job, SAMPLED, Samples};
 use super::plots::speed_mps;
-use super::{Ground, Patch, Processing, Receiver, Return, Workspace};
+use super::{BEAM_FALL, Ground, Patch, Processing, Receiver, Return, SEA_SPREAD_MPS, Wanted, Workspace};
+use crate::chance::{exp, sin_cos};
 use crate::to_db;
+use std::f64::consts::TAU;
 use std::ops::Range;
 
 /// Lines of strengths, one after the other in the order of their bearings; each has `cells` of them, from the antenna outwards.
@@ -32,6 +35,8 @@ pub struct RangeSpeed {
     pub first_range_m: f64,
     pub cell_m: f64,
     pub cells: usize,
+    /// How many of them it is made of.
+    pub pulses: usize,
     /// Away from the radar, even steps, from the fastest approach on.
     pub speeds_mps: Vec<f64>,
     pub strengths_db: Vec<f32>,
@@ -70,7 +75,7 @@ impl Receiver {
         let rows = lines.len() + 2 * around;
         let middle_beams = 0.5 * (self.dwell.centre_beams(first_row) + self.dwell.centre_beams(first_row + rows as i64));
         let patch = Patch { first_row, rows, first_cell: 0, cells, middle_beams };
-        self.play(radar, &patch, returns, ground, 0, true, workspace);
+        self.play(radar, &patch, returns, ground, Wanted { wants_raw: true, ..Wanted::default() }, workspace);
         let map = &workspace.map;
         (video.lines, video.cells) = (lines.len(), cells);
         let kept = around * cells..(around + lines.len()) * cells;
@@ -94,7 +99,8 @@ impl Receiver {
         (threshold.multiplier * threshold.mean_reference) as f32
     }
 
-    /// Signal and threshold in each cell along a bearing, as the beam passes it during that turn.
+    /// Signal and threshold in each cell along a bearing, as the beam passes it during that turn. Of what moves: the filter of what does not
+    /// has its own threshold, as high as the ground.
     #[allow(clippy::too_many_arguments)]
     pub fn line(
         &self,
@@ -113,7 +119,7 @@ impl Receiver {
         };
         let nearest = self.dwell.first_row_from(beams - 0.5 / self.dwell.rows_per_beam());
         let patch = Patch { first_row: nearest - around as i64, rows: 2 * around + 1, first_cell: 0, cells, middle_beams: beams };
-        self.play(radar, &patch, returns, ground, 0, true, workspace);
+        self.play(radar, &patch, returns, ground, Wanted { wants_raw: true, leaves_still_out: true, ..Wanted::default() }, workspace);
         let map = &workspace.map;
         (around * cells..(around + 1) * cells)
             .map(|place| {
@@ -148,18 +154,50 @@ impl Receiver {
         let shape = self.dwell.row(first_row);
         let first_cell = (range_m / self.cell_m).round() as i64 - 15;
         let met_beams: Vec<f64> = returns.iter().map(|one| self.beams_near(beams, one.bearing_deg)).collect();
-        let job = Job { radar, first_row, rows, returns, met_beams: &met_beams, ground, wants_raw: false };
+        let job = Job { radar, first_row, rows, returns, met_beams: &met_beams, ground, wants_raw: false, leaves_still_out: false };
         // one whole fold of the speeds
         let true_hz: Vec<f64> = (0..speeds).map(|index| ((index as f64 + 0.5) / speeds as f64 - 0.5) * -shape.true_rate_hz).collect();
         let played: Vec<f64> = true_hz.iter().map(|hz| self.dwell.played_hz(shape, *hz)).collect();
-        let mut strengths = Vec::new();
-        kernel::spectrum(self, &job, first_cell, &played, &mut strengths);
+        let samples = kernel::samples(self, &job, first_cell);
+        // from cell to cell, then from speed to speed
+        let by_cell: Vec<Vec<f64>> = (0..SAMPLED - 1).map(|cell| self.spectrum(&samples, cell, &played)).collect();
         RangeSpeed {
             first_range_m: first_cell as f64 * self.cell_m,
             cell_m: self.cell_m,
-            cells: strengths.len() / speeds.max(1),
+            cells: by_cell.len(),
+            pulses: samples.pulses.len(),
             speeds_mps: true_hz.iter().map(|hz| speed_mps(*hz, self.frequency_hz)).collect(),
-            strengths_db: strengths.iter().map(|power| to_db(*power as f64) as f32).collect(),
+            strengths_db: (0..speeds).flat_map(|speed| by_cell.iter().map(move |cell| to_db(cell[speed]) as f32)).collect(),
         }
+    }
+
+    /// Strength at each frequency of the pulses of one cell, over the noise. A plain transform of so few pulses would spread the ground over
+    /// all the speeds: each frequency is weighed so as to keep it whole and to leave out the ground that is known to be there (Capon).
+    fn spectrum(&self, samples: &Samples, cell: usize, frequencies_hz: &[f64]) -> Vec<f64> {
+        let count = samples.pulses.len();
+        let (land, sea) = (samples.land[cell] as f64, samples.sea[cell] as f64);
+        let spread_hz = 2.0 * SEA_SPREAD_MPS / self.wavelength_m;
+        let jitter = (self.instability * self.instability) as f64;
+        let link = |i: usize, j: usize| {
+            let apart_s = samples.times_s[i] - samples.times_s[j];
+            let still = exp(-0.5 * BEAM_FALL * (apart_s / self.dwell.beam_s).powi(2));
+            let on_sea = still * exp(-0.5 * (TAU * spread_hz * apart_s).powi(2));
+            land * still + sea * on_sea + if i == j { 1.0 + (land + sea) * jitter } else { 0.0 }
+        };
+        let around = Solvable::new(&(0..count).map(|i| (0..count).map(|j| link(i, j)).collect()).collect::<Vec<Vec<f64>>>());
+        let of_frequency = |hz: &f64| {
+            let turned = |pulse: usize| sin_cos(TAU * hz * (samples.times_s[pulse] - samples.times_s[0]));
+            let (sines, cosines): (Vec<f64>, Vec<f64>) = (0..count).map(turned).unzip();
+            let (by_re, by_im) = (around.solve(&cosines), around.solve(&sines));
+            let whole: f64 = (0..count).map(|pulse| by_re[pulse] * cosines[pulse] + by_im[pulse] * sines[pulse]).sum();
+            let (mut re, mut im) = (0.0, 0.0);
+            for (pulse, [of_re, of_im]) in samples.pulses.iter().enumerate() {
+                let (sample_re, sample_im) = (of_re[cell] as f64, of_im[cell] as f64);
+                re += by_re[pulse] * sample_re + by_im[pulse] * sample_im;
+                im += by_re[pulse] * sample_im - by_im[pulse] * sample_re;
+            }
+            (re * re + im * im) / (whole * whole) * count as f64
+        };
+        frequencies_hz.iter().map(of_frequency).collect()
     }
 }

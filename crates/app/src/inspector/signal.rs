@@ -56,7 +56,8 @@ pub fn show(app: &mut App, ui: &mut Ui, body: Rect) {
     let cell = ((from_radar_m / signal.cell_m) as usize).min(signal.filtered_db.len() - 1);
     // it moved a little since the beam passed
     let cells = cell.saturating_sub(4)..(cell + 5).min(signal.filtered_db.len());
-    let strongest = cells.max_by(|&a, &b| signal.filtered_db[a].total_cmp(&signal.filtered_db[b])).unwrap_or(cell);
+    let over_db = |cell: usize| signal.filtered_db[cell] - signal.threshold_db[cell];
+    let strongest = cells.max_by(|&a, &b| over_db(a).total_cmp(&over_db(b))).unwrap_or(cell);
     let passes = signal.filtered_db[strongest] >= signal.threshold_db[strongest];
     let peak = pos2(axes.x((strongest as f64 + 0.5) * signal.cell_m), axes.y(signal.filtered_db[strongest].clamp(0.0, HIGHEST_DB).into()));
     ui.painter().circle(peak, 4.0, app.theme.caution, Stroke::new(2.0_f32, theme::APP_BG));
