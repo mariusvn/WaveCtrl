@@ -192,7 +192,7 @@ pub fn chance_text(chance: f64, height: &str) -> String {
 
 /// The cut from the radar to the point and a little farther.
 pub fn show_cut(app: &mut App, ui: &mut Ui) {
-    let Some(point) = app.coverage.point else { return ui::panels::message(ui, tr!("Click the map to choose a point")) };
+    let Some(point) = app.coverage.point else { return charts::message(ui, ui.available_rect_before_wrap(), tr!("Click the map to choose a point")) };
     let Some(radar) = radars(app).get(app.coverage.chosen_radar).cloned() else { return };
     if !is_working(&radar) {
         return ui::panels::message(ui, tr!("This radar is lost"));

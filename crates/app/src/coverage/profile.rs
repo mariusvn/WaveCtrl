@@ -17,7 +17,7 @@ const GRID: Color32 = Color32::from_rgb(0x2a, 0x2e, 0x34);
 const BEYOND: f64 = 1.12;
 
 pub fn show(app: &App, ui: &mut Ui) {
-    let (Some(session), Some(point)) = (&app.session, app.coverage.point) else { return ui::panels::message(ui, tr!("Click the map to choose a point")) };
+    let (Some(session), Some(point)) = (&app.session, app.coverage.point) else { return crate::charts::message(ui, ui.available_rect_before_wrap(), tr!("Click the map to choose a point")) };
     let Some(radar) = radars(app).get(app.coverage.chosen_radar) else { return };
     if !is_working(radar) {
         return ui::panels::message(ui, tr!("This radar is lost"));

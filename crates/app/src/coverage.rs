@@ -297,7 +297,7 @@ fn point_box(app: &mut App, ui: &Ui, scope_rect: Rect) {
     let is_left = place.x + 300.0 > scope_rect.right();
     let corner = place + egui::vec2(if is_left { -16.0 } else { 16.0 }, -34.0);
     let pivot = if is_left { egui::Align2::RIGHT_TOP } else { egui::Align2::LEFT_TOP };
-    egui::Area::new(egui::Id::new("coverage-point")).pivot(pivot).fixed_pos(corner).interactable(false).show(ui.ctx(), |ui| {
+    egui::Area::new(egui::Id::new("coverage-point")).pivot(pivot).fixed_pos(corner).constrain_to(scope_rect.shrink(8.0)).interactable(false).show(ui.ctx(), |ui| {
         ui::dialog::frame().corner_radius(3).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
             ui.set_width(262.0);
             ui.spacing_mut().item_spacing.y = 3.0;

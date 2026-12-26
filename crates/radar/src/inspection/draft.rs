@@ -5,11 +5,11 @@ use super::{Above, Beam, ChanceMap, Cut, EchoStudy, Measured, Pass, RangeDoppler
 use crate::detection::Antenna;
 use crate::model::{RadarModel, echo_of, echo_table, radar_model, radar_shown_as};
 use crate::sight::drop_m;
-use crate::sites::{antenna_at, working_periods};
+use crate::sites::{antenna_at, carried_antenna, is_during, working_periods};
 use picture::geometry::{METRES_PER_FOOT, bearing_deg, distance_m, offset};
 use picture::{Flat, RadarStatus};
 use std::sync::OnceLock;
-use world::{Mount, ObjectId, Side, Station, Terrain, World};
+use world::{Mount, Object, ObjectId, Side, Station, Terrain, World};
 
 const LIGHT_MPS: f64 = 299_792_458.0;
 /// Distance cells and bearings of what is kept all around a radar.
@@ -148,7 +148,7 @@ impl Rig {
     }
 
     fn is_in_volume(&self, distance_m: f64, altitude_m: f64) -> bool {
-        altitude_m <= self.ceiling_m && (self.lowest_deg..=self.highest_deg).contains(&self.elevation_deg(distance_m, altitude_m))
+        distance_m <= self.range_m && altitude_m <= self.ceiling_m && (self.lowest_deg..=self.highest_deg).contains(&self.elevation_deg(distance_m, altitude_m))
     }
 
     fn chance(&self, spot: &Spot, altitude_m: f64, echo_m2: f64) -> f64 {
@@ -439,6 +439,8 @@ pub struct Site<'a> {
     model: &'static RadarModel,
     /// Among those of its side.
     number: usize,
+    /// What carries it, and when it works.
+    carrier: Option<(&'a Object, Vec<(f64, f64)>)>,
 }
 
 /// An aircraft when a beam passed over it: all that the echo depends on, and nothing that says who it is.
@@ -459,17 +461,26 @@ pub struct Passage {
 impl<'a> Site<'a> {
     /// The one that the picture of that moment has at the index `radar`.
     pub fn of_picture(world: &'a World, side: Side, radar: usize, time_s: f64) -> Option<Site<'a>> {
-        let is_there = |station: &Station, model: &RadarModel| match station.mount {
-            Mount::Fixed { .. } => true,
-            Mount::Object { id, .. } => {
-                let periods = world.recording.object(id).map(|carrier| working_periods(model, carrier));
-                periods.is_some_and(|periods| periods.first().is_some_and(|&(from_s, _)| from_s <= time_s))
-            }
-        };
         let of_side = world.stations.iter().filter(|station| station.side == side);
-        let known = of_side.filter_map(|station| Some((station, radar_model(&station.kind)?)));
-        let sites = known.enumerate().map(|(number, (station, model))| Site { world, station, model, number });
-        sites.filter(|site| is_there(site.station, site.model)).nth(radar)
+        let known = of_side.filter_map(|station| {
+            let model = radar_model(&station.kind)?;
+            let carrier = match station.mount {
+                Mount::Fixed { .. } => None,
+                Mount::Object { id, .. } => {
+                    let carrier = world.recording.object(id)?;
+                    Some((carrier, working_periods(model, carrier)))
+                }
+            };
+            Some((station, model, carrier))
+        });
+        let sites = known.enumerate().map(|(number, (station, model, carrier))| Site { world, station, model, number, carrier });
+        let is_there = |site: &Site| site.carrier.as_ref().is_none_or(|(_, periods)| periods.first().is_some_and(|&(from_s, _)| from_s <= time_s));
+        sites.filter(is_there).nth(radar)
+    }
+
+    fn antenna_at(&self, time_s: f64) -> Option<Antenna> {
+        let (Some((carrier, periods)), Mount::Object { mast_m, .. }) = (&self.carrier, self.station.mount) else { return antenna_at(self.world, self.station, time_s) };
+        is_during(periods, time_s).then(|| carrier.state_at(time_s)).flatten().map(|state| carried_antenna(&self.world.terrain, self.model, mast_m, &state))
     }
 
     pub fn name(&self) -> &str {
@@ -509,13 +520,13 @@ impl<'a> Site<'a> {
         passages
     }
 
-    fn passage(&self, object: &world::Object, turn: i64) -> Option<Passage> {
+    fn passage(&self, object: &Object, turn: i64) -> Option<Passage> {
         if matches!(self.station.mount, Mount::Object { id, .. } if id == object.id) {
             return None;
         }
         let north_s = self.north_s(turn);
         let place_at = |time_s: f64| {
-            let antenna = antenna_at(self.world, self.station, time_s)?;
+            let antenna = self.antenna_at(time_s)?;
             let state = object.state_at(time_s)?;
             Some((antenna, state, bearing_deg(antenna.position, state.position)))
         };
@@ -680,7 +691,7 @@ pub fn passes(terrain: &Terrain, radar: &RadarStatus, number: usize, passages: &
         let changes = draws[seed_of(number, passage.turn, bearing_index(passage.bearing_deg), (passage.distance_m / 150.0) as usize) as usize & (draws.len() - 1)];
         let strength_db = to_db(strength * f64::from(changes) + 1.0) as f32;
         let needed_db = (NEEDED_DB + to_db(1.0 + spot.left_by_the_filters())) as f32;
-        let is_in_volume = passage.distance_m <= rig.range_m && rig.is_in_volume(spot.distance_m, passage.altitude_m);
+        let is_in_volume = rig.is_in_volume(spot.distance_m, passage.altitude_m);
         Pass { time_s: passage.time_s, strength_db, needed_db, is_seen: is_in_volume && strength_db >= needed_db }
     };
     passages.iter().map(one).collect()

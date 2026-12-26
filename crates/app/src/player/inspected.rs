@@ -18,7 +18,7 @@ use world::{ObjectId, Side, World};
 const MOVED_M: f64 = 2000.0;
 const TURNS_STUDIED: usize = 25;
 const TURNS_ATTEMPTED: usize = 15;
-/// Turns of video kept: those of two pairs, and one more for a step back.
+/// Turns of video kept: those of a question, and one more for a step back.
 const TURNS_KEPT: usize = 4;
 /// What came from a mission may be drawn a second late: the beam then never passes over what is not known yet.
 pub const LIVE_DELAY_S: f64 = 1.0;
@@ -60,7 +60,7 @@ struct VideoQuestion {
     radar: usize,
     status: RadarStatus,
     number: usize,
-    /// Four turns: the two pairs of them are drawn one after the other.
+    /// Three turns, with when each began: the first two are drawn, then the last two.
     turns: Vec<(i64, f64, Vec<Passage>)>,
 }
 
@@ -110,6 +110,10 @@ pub(super) struct Giver {
 }
 
 impl Giver {
+    fn holds(&self, what: impl FnOnce(&Moment) -> bool) -> bool {
+        what(&self.moment.lock().expect("the interface does not panic while reading"))
+    }
+
     fn give(&self, put: impl FnOnce(&mut Moment) -> bool) {
         let is_wanted = {
             let mut moment = self.moment.lock().expect("the interface does not panic while reading");
@@ -182,6 +186,11 @@ impl Inspected {
     fn video_question(&self, replay: &Replay, picture: &Picture, is_live: bool) -> Option<VideoQuestion> {
         let radar = self.wishes.watched?;
         let (site, status) = working_radar(replay.world(), self.side, picture, radar)?;
+        // of a recording, a turn is known whole: it is asked once
+        let last = self.last_video.as_ref().filter(|last| !is_live && last.radar == radar && last.number == site.number() && last.turns[1].0 == site.turn_at(picture.time_s));
+        if let Some(last) = last {
+            return Some(last.clone());
+        }
         let (first, until_s) = if is_live { (site.turn_at(picture.time_s - LIVE_DELAY_S), picture.time_s) } else { (site.turn_at(picture.time_s), f64::INFINITY) };
         let turns = (first - 1..=first + 1).map(|turn| (turn, site.north_s(turn), site.passages(turn, until_s))).collect();
         Some(VideoQuestion { radar, status, number: site.number(), turns })
@@ -294,6 +303,11 @@ fn answer_video(world: Arc<World>, giver: Giver) -> impl FnMut(VideoQuestion) {
         if around.as_ref().is_none_or(|before| !Arc::ptr_eq(before, &now_around)) {
             kept.clear();
         }
+        let is_known = |(turn, _, passages): &(i64, f64, Vec<Passage>)| kept.iter().any(|known| known.number == number && known.turn == *turn && known.passages == *passages);
+        // a radar that flies is asked for again at each picture, and nothing of its turns changed
+        if turns.iter().all(is_known) && giver.holds(|moment| moment.video.first().is_some_and(|picture| picture.video.radar == radar && picture.video.north_s == turns[1].1)) {
+            return;
+        }
         let received: Vec<(f64, Arc<TurnOfVideo>)> = turns
             .into_iter()
             .map(|(turn, north_s, passages)| {
@@ -327,7 +341,12 @@ fn answer_echo(world: Arc<World>, giver: Giver) -> impl FnMut(EchoQuestion) {
         let beam: Beam = draft::beam(&world.terrain, &surroundings, number, radar, turn, time_s, bearing_deg, &around);
         let study: Option<EchoStudy> = study.and_then(|(passages, truth)| draft::study(&world.terrain, &status, radar, number, &passages, truth));
         giver.give(|moment| {
-            let is_wanted = moment.wishes.inspected == Some((radar, aim));
+            // a bearing that is dragged goes on while this one was worked out: it is still nearer than the one on show
+            let is_wanted = match (&moment.wishes.inspected, &aim) {
+                (Some((wanted, Aim::Bearing(_))), Aim::Bearing(_)) => *wanted == radar,
+                (Some((wanted, wanted_aim)), _) => *wanted == radar && *wanted_aim == aim,
+                (None, _) => false,
+            };
             if is_wanted {
                 moment.beam = Some(Arc::new(beam));
                 moment.study = study.filter(|_| moment.live.is_none()).map(Arc::new);
