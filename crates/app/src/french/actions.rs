@@ -29,6 +29,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Separation Circle", "Cercle de séparation"),
     ("Relief", "Relief"),
     ("Range Rings", "Cercles de distance"),
+    ("Bearing Scale", "Échelle des relèvements"),
+    ("Level Filter", "Filtre de niveaux"),
     ("Sectors", "Secteurs"),
     ("Points and Airways", "Points et routes"),
     ("History", "Traînées"),

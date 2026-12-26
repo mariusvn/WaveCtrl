@@ -21,7 +21,7 @@ const INTERFACE_SIZES: [u16; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
 /// Names of the choices of the history: one more than the dots it can have.
 const HISTORY_CHOICES: [&str; picture::HISTORY_LENGTH + 1] = ["0", "1", "2", "3", "4", "5", "6"];
 /// Seconds of flight that speed vectors can show.
-const VECTOR_LENGTHS_S: [u16; 5] = [30, 60, 120, 180, 300];
+pub const VECTOR_LENGTHS_S: [u16; 5] = [30, 60, 120, 180, 300];
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -85,11 +85,22 @@ impl Preferences {
     }
 }
 
+/// One of `VECTOR_LENGTHS_S`.
+pub fn vector_length_name(length_s: u16) -> &'static str {
+    match length_s {
+        30 => tr!("30 s"),
+        60 => tr!("1 min"),
+        120 => tr!("2 min"),
+        180 => tr!("3 min"),
+        _ => tr!("5 min"),
+    }
+}
+
 /// The length of speed vectors, for the layers menu and the preferences.
 pub fn vector_length(ui: &mut Ui, layers: &mut Layers) {
     // another length, from a settings file, has no segment
     let mut chosen = VECTOR_LENGTHS_S.iter().position(|&length_s| length_s == layers.vector_length_s).unwrap_or(usize::MAX);
-    if dialog::segmented(ui, &mut chosen, &[tr!("30 s"), tr!("1 min"), tr!("2 min"), tr!("3 min"), tr!("5 min")]) {
+    if dialog::segmented(ui, &mut chosen, &VECTOR_LENGTHS_S.map(vector_length_name)) {
         layers.vector_length_s = VECTOR_LENGTHS_S[chosen];
     }
 }

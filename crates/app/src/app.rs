@@ -209,6 +209,10 @@ impl App {
         app
     }
 
+    pub fn is_opening(&self) -> bool {
+        self.opening.is_some()
+    }
+
     /// Played by the command line: nothing of the user's is read or written.
     pub fn is_automated(&self) -> bool {
         self.script.is_some() || self.screenshot.is_some()
@@ -222,6 +226,8 @@ impl App {
         let read = |key: &str| storage.get_string(key).unwrap_or_default();
         self.preferences = preferences::Preferences::from_setting(&read("preferences"));
         self.layers = ron::from_str::<Layers>(&read("layers")).unwrap_or_default().within_limits();
+        // chosen for the traffic of another day
+        self.layers.levels.is_on = false;
         self.views = views::State::from_setting(&read("saved_views"));
         self.welcome.restore(storage);
         self.connect.restore(storage);
@@ -533,12 +539,14 @@ impl App {
             ToolCircle => self.work.set_tool(Tool::Circle),
             ToggleRelief => self.layers.relief = !self.layers.relief,
             ToggleRings => self.layers.rings = !self.layers.rings,
+            ToggleBearings => self.layers.bearings = !self.layers.bearings,
             ToggleSectors => self.layers.sectors = !self.layers.sectors,
             TogglePoints => self.layers.points = !self.layers.points,
             ToggleRadars => self.layers.radars = Some(!self.layers.shows_radars(self.profile.symbols)),
             ToggleGround => self.layers.ground = !self.layers.ground,
             ToggleHistory => self.layers.history = !self.layers.history,
             ToggleVectors => self.layers.vectors = !self.layers.vectors,
+            ToggleLevels => self.layers.levels.is_on = !self.layers.levels.is_on,
             ReplaceLabels => self.traffic.put_labels_back(),
             Assume => self.order(Order::Assume),
             Transfer => match self.next_sector_of_selected() {
@@ -641,12 +649,14 @@ impl App {
             ToolCircle => self.work.tool == Tool::Circle,
             ToggleRelief => self.layers.relief,
             ToggleRings => self.layers.rings,
+            ToggleBearings => self.layers.bearings,
             ToggleSectors => self.layers.sectors,
             TogglePoints => self.layers.points,
             ToggleRadars => self.layers.shows_radars(self.profile.symbols),
             ToggleGround => self.layers.ground,
             ToggleHistory => self.layers.history,
             ToggleVectors => self.layers.vectors,
+            ToggleLevels => self.layers.levels.is_on,
             HidePanels => self.panels_hidden,
             ToggleSectorInbound => self.control.floating.is_open(FloatingWindow::SectorInbound),
             ToggleFinal => self.control.floating.is_open(FloatingWindow::Final),
@@ -682,7 +692,7 @@ impl App {
                     self.menu_groups(ui, &[&[Assume, Transfer, Release]]);
                     ui.menu_button((ui::bars::menu_icon(None), tr!("Identity")), |ui| self.menu_groups(ui, &[&Action::DECLARE]));
                     ui.separator();
-                    self.menu_groups(ui, &[&[AcknowledgeConflict], &[ToggleHistory, ToggleVectors, ReplaceLabels]]);
+                    self.menu_groups(ui, &[&[AcknowledgeConflict], &[ToggleHistory, ToggleVectors, ToggleLevels, ReplaceLabels]]);
                 })
                 .response,
                 ui.menu_button(tr!("Tools"), |ui| self.menu_groups(ui, &[&[ToolSelect, ToolMeasure, ToolSeparation, ToolCircle], &[CommandLine], &[Plugins]])).response,
@@ -766,6 +776,7 @@ impl App {
                         dialog::hint(ui, tr!("Air traffic control for DCS and other simulators"));
                     });
                 });
+                dialog::hint(ui, &tr!("{time} ms a frame", time = i18n::format_decimal(self.frame_ms as f64, 1)));
                 ui.add_space(4.0);
                 ui.label(tr!("Free software under the MIT licence."));
                 ui.label(tr!("The labels use B612 Mono, under the SIL Open Font License."));

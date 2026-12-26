@@ -29,13 +29,20 @@ pub enum FloatingWindow {
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Placement {
     is_open: bool,
-    is_collapsed: bool,
+    /// None until the user folds or unfolds it: folded where it would take too much of the scope.
+    folding: Option<bool>,
     offset: Vec2,
 }
 
 impl Placement {
     fn at(offset: Vec2) -> Placement {
-        Placement { is_open: true, is_collapsed: false, offset }
+        Placement { is_open: true, folding: None, offset }
+    }
+
+    fn is_collapsed(&self, scope: Rect) -> bool {
+        // two of them side by side, or one over the other, leave more than half of a scope of this size
+        const ROOMY: Vec2 = Vec2::new(900.0, 600.0);
+        self.folding.unwrap_or(scope.width() < ROOMY.x || scope.height() < ROOMY.y)
     }
 }
 
@@ -82,7 +89,7 @@ impl Floating {
     pub fn toggle(&mut self, window: FloatingWindow) {
         let placement = self.placement(window);
         placement.is_open = !placement.is_open;
-        placement.is_collapsed = false;
+        placement.folding = Some(false);
     }
 
     /// `may_come`: whether a flight of this recording can be announced to the sector. The choice of the user holds between recordings where
@@ -259,7 +266,8 @@ struct Looks<'a> {
 
 /// A window of the scope: its strip moves, folds and closes it, and opens its `settings`. `body` draws in the place it is given.
 fn window<R>(ctx: &egui::Context, scope: Rect, placement: &mut Placement, looks: Looks, settings: impl FnOnce(&mut Ui), body: impl FnOnce(&mut Ui, Rect) -> R) -> (Rect, Option<R>) {
-    let body_height = if placement.is_collapsed { 0.0 } else { looks.size.y };
+    let is_collapsed = placement.is_collapsed(scope);
+    let body_height = if is_collapsed { 0.0 } else { looks.size.y };
     let at_corner = looks.corner.align_size_within_rect(Vec2::new(looks.size.x, STRIP_HEIGHT + body_height) + Vec2::splat(2.0), scope);
     let place = kept_inside(at_corner.translate(placement.offset), scope).min;
     let rect = Rect::from_min_size(place.round(), at_corner.size());
@@ -270,7 +278,7 @@ fn window<R>(ctx: &egui::Context, scope: Rect, placement: &mut Placement, looks:
         ui.allocate_rect(rect, Sense::hover());
         ui.painter().rect_filled(rect, 3.0, theme::PANEL);
         let strip = Rect::from_min_size(rect.min + Vec2::splat(1.0), Vec2::new(looks.size.x, STRIP_HEIGHT));
-        title_strip(ui, strip, place - at_corner.min, placement, &looks, settings);
+        title_strip(ui, strip, place - at_corner.min, placement, is_collapsed, &looks, settings);
         let result = (body_height > 0.0).then(|| body(ui, Rect::from_min_size(strip.left_bottom(), Vec2::new(looks.size.x, body_height))));
         ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0_f32, draw::OUTLINE), StrokeKind::Inside);
         result
@@ -279,13 +287,13 @@ fn window<R>(ctx: &egui::Context, scope: Rect, placement: &mut Placement, looks:
 }
 
 /// `offset` is the one it is drawn at.
-fn title_strip(ui: &mut Ui, strip: Rect, offset: Vec2, placement: &mut Placement, looks: &Looks, settings: impl FnOnce(&mut Ui)) {
+fn title_strip(ui: &mut Ui, strip: Rect, offset: Vec2, placement: &mut Placement, is_collapsed: bool, looks: &Looks, settings: impl FnOnce(&mut Ui)) {
     let handle = ui.interact(strip, ui.id().with("strip"), Sense::click_and_drag());
     let painter = ui.painter();
     painter.rect_filled(strip, egui::CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 }, theme::HEADER);
     draw::underline(ui, strip);
     let caret = egui::pos2(strip.left() + 10.5, strip.center().y);
-    let corners = if placement.is_collapsed { [(-2.0, -3.5), (2.5, 0.0), (-2.0, 3.5)] } else { [(-3.5, -2.0), (3.5, -2.0), (0.0, 2.5)] };
+    let corners = if is_collapsed { [(-2.0, -3.5), (2.5, 0.0), (-2.0, 3.5)] } else { [(-3.5, -2.0), (3.5, -2.0), (0.0, 2.5)] };
     painter.add(Shape::convex_polygon(corners.map(|(x, y)| caret + Vec2::new(x, y)).to_vec(), theme::WEAK, Stroke::NONE));
     let button = |from_right: f32| Rect::from_min_size(egui::pos2(strip.right() - 4.0 - 20.0 * (from_right + 1.0) - 2.0 * from_right, strip.top() + 2.0), Vec2::splat(20.0));
     let text_right = button(1.0).left() - 6.0;
@@ -297,7 +305,7 @@ fn title_strip(ui: &mut Ui, strip: Rect, offset: Vec2, placement: &mut Placement
     }
     handle.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, looks.title));
     if handle.clicked() {
-        placement.is_collapsed = !placement.is_collapsed;
+        placement.folding = Some(!is_collapsed);
     }
     if handle.dragged() {
         // not from the one it had: what was asked beyond the edges is not kept
@@ -645,6 +653,15 @@ mod tests {
 
     fn plan(callsign: &str, entry_time_s: u32) -> Arc<FlightPlan> {
         Arc::new(FlightPlan { callsign: callsign.into(), entry_time_s: Some(entry_time_s), ..FlightPlan::default() })
+    }
+
+    #[test]
+    fn windows_fold_on_a_small_scope_until_the_user_says_otherwise() {
+        let [large, small] = [Vec2::new(1244.0, 834.0), Vec2::new(744.0, 574.0)].map(|size| Rect::from_min_size(egui::Pos2::ZERO, size));
+        let mut placement = Placement::at(Vec2::ZERO);
+        assert_eq!([large, small].map(|scope| placement.is_collapsed(scope)), [false, true]);
+        placement.folding = Some(false);
+        assert_eq!([large, small].map(|scope| placement.is_collapsed(scope)), [false, false]);
     }
 
     #[test]

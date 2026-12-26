@@ -22,6 +22,8 @@ const GRADUATIONS_APART: f32 = 5.0;
 const HISTORY_OPACITY: [f32; picture::HISTORY_LENGTH] = [0.68, 0.56, 0.44, 0.32, 0.20, 0.08];
 const HISTORY_RADIUS: f32 = 1.6;
 const LEADER_OPACITY: f32 = 0.6;
+/// Of a symbol outside the levels that were chosen: still there, and never taken for one of the others.
+const REDUCED_OPACITY: f32 = 0.55;
 /// How far from a symbol the mouse still points at it.
 const SYMBOL_REACH: f32 = 9.0;
 const ALTERNATION_S: f64 = 3.0;
@@ -65,6 +67,8 @@ struct Flight {
     symbol: Pos2,
     is_visible: bool,
     is_in_conflict: bool,
+    /// Outside the levels that were chosen: only its symbol is drawn.
+    is_reduced: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -191,13 +195,14 @@ impl Traffic {
         let projection = Projection::new(scene.view);
         let bounds = scene.view.rect;
         self.locate_symbols(scene, &projection);
+        self.reduce_by_level(scene, [selected, speaking, self.hovered]);
         self.place_labels(scene, &projection, selected);
 
         if scene.layers.history {
             self.draw_history(canvas, scene, &projection);
         }
         if scene.layers.vectors {
-            for (contact, flight) in self.contacts(scene) {
+            for (contact, flight) in self.contacts(scene).filter(|(_, flight)| !flight.is_reduced) {
                 draw_vector(canvas, scene, contact, flight, &projection);
             }
         }
@@ -270,6 +275,11 @@ impl Traffic {
     pub fn label_rect(&self, subject: &Subject) -> Option<Rect> {
         let index = *self.index_of.get(subject)?;
         self.drawn.iter().find(|label| label.flight == index).map(|label| label.rect)
+    }
+
+    /// Whether a label was drawn there.
+    pub fn is_under_label(&self, area: Rect) -> bool {
+        self.drawn.iter().any(|label| label.rect.intersects(area))
     }
 
     /// Where its symbol was drawn last.
@@ -358,6 +368,7 @@ impl Traffic {
             symbol: Pos2::ZERO,
             is_visible: false,
             is_in_conflict: false,
+            is_reduced: false,
         };
         self.flights.push(flight);
         let place = self.layout.add();
@@ -387,6 +398,23 @@ impl Traffic {
         }
     }
 
+    /// Those one works with, or that something must be done about, stay whole at any level.
+    fn reduce_by_level(&mut self, scene: &Scene, pointed_at: [Option<usize>; 3]) {
+        for (contact, &index) in scene.contacts.iter().zip(&self.flight_of) {
+            let is_ordinary = || {
+                let is_threat = matches!(identity::of(contact), Identity::Hostile | Identity::Suspect);
+                contact.work.state == ControlState::NotConcerned && !is_threat && !contact.track.code.is_some_and(picture::flight::is_emergency_code)
+            };
+            let flight = &mut self.flights[index];
+            flight.is_reduced = scene.layers.levels.leaves_out(contact.track.flight_level()) && !flight.is_in_conflict && !pointed_at.contains(&Some(index)) && is_ordinary();
+        }
+    }
+
+    /// How many aircraft on the scope are reduced to their symbol by the levels that were chosen.
+    pub fn reduced_count(&self) -> usize {
+        self.flights.iter().filter(|flight| flight.contact.is_some() && flight.is_visible && flight.is_reduced).count()
+    }
+
     fn place_labels(&mut self, scene: &Scene, projection: &Projection, selected: Option<usize>) {
         let context = LabelContext {
             time_s: scene.time_s,
@@ -401,7 +429,7 @@ impl Traffic {
         self.alternates = false;
         for (contact, &index) in scene.contacts.iter().zip(&self.flight_of) {
             let flight = &mut self.flights[index];
-            if !flight.is_visible {
+            if !flight.is_visible || flight.is_reduced {
                 continue;
             }
             let style = scene.profile.style(LabelKind::of(contact, scene.profile.symbols));
@@ -458,7 +486,7 @@ impl Traffic {
     fn draw_history(&self, canvas: &mut Canvas, scene: &Scene, projection: &Projection) {
         for (contact, flight) in self.contacts(scene) {
             // a track nobody sees any more leaves no trail
-            if contact.track.coasting_s.is_some() {
+            if contact.track.coasting_s.is_some() || flight.is_reduced {
                 continue;
             }
             let color = at_brightness(symbol_color(scene, contact, flight), scene.layers.brightness.history);
@@ -540,7 +568,7 @@ fn symbol_color(scene: &Scene, contact: &Contact, flight: &Flight) -> Color32 {
 
 fn draw_symbol(canvas: &mut Canvas, scene: &Scene, contact: &Contact, flight: &Flight, is_selected: bool, is_speaking: bool) {
     let centre = flight.symbol;
-    let color = symbol_color(scene, contact, flight);
+    let color = symbol_color(scene, contact, flight).gamma_multiply(if flight.is_reduced { REDUCED_OPACITY } else { 1.0 });
     let around = scene.profile.symbols.around();
     if is_speaking {
         canvas.ring(centre, around.speaking_radius, 1.5, scene.theme.speaking);
@@ -823,6 +851,30 @@ mod tests {
         let alert = radar.draw(&mut traffic, 0.0);
         let filled = |canvas: &Canvas| canvas.instances.iter().filter(|instance| instance.color == Theme::night().conflict_label.to_array()).count();
         assert_eq!((filled(&calm), filled(&alert)), (0, 2));
+    }
+
+    #[test]
+    fn a_flight_outside_the_levels_keeps_its_symbol_alone_unless_it_matters() {
+        // all at level 180
+        let mut contacts: Vec<Contact> = ["OTHER1", "MINE1", "MAYDAY1", "POINTED1", "SILENT1"].iter().enumerate().map(|(i, callsign)| assumed(callsign, [i as f64 * 10.0 - 20.0, 0.0])).collect();
+        contacts.iter_mut().for_each(|contact| contact.work.state = ControlState::NotConcerned);
+        contacts[1].work.state = ControlState::Assumed;
+        contacts[2].track.code = Some(7700);
+        contacts[4].track.altitude_ft = None;
+        let mut radar = Radar { contacts, hovered: Some(Subject::Callsign("POINTED1".into())), ..Radar::default() };
+        let labelled = |radar: &Radar| {
+            let mut traffic = Traffic::default();
+            traffic.settle();
+            // the mouse finds what a first frame drew
+            radar.draw(&mut traffic, 0.0);
+            let canvas = radar.draw(&mut traffic, 0.0);
+            let symbols = canvas.instances.iter().filter(|instance| instance.kind == kind::DISC && instance.shape[0] == 4.0).count();
+            let labels = radar.contacts.iter().map(|contact| traffic.label_rect(&contact.subject()).is_some()).collect::<Vec<_>>();
+            (symbols, labels, traffic.reduced_count())
+        };
+        assert_eq!(labelled(&radar), (5, vec![true; 5], 0));
+        radar.layers.levels = map::LevelFilter { is_on: true, lowest: 0, highest: 100 };
+        assert_eq!(labelled(&radar), (5, vec![false, true, true, true, true], 1));
     }
 
     #[test]

@@ -109,9 +109,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         app.is_view_placed = true;
     }
     let nothing: &[picture::Contact] = &[];
-    // sectors would be lost under the coverage, and hide its edges
+    // sectors would be lost under the coverage, and hide its edges; so would the scale of the bearings
     let layers = app.layers;
-    app.layers = scope::map::Layers { sectors: false, radars: Some(false), ..layers };
+    app.layers = scope::map::Layers { sectors: false, bearings: false, radars: Some(false), ..layers };
     // a click chooses a point and a drag moves the map, whatever tool Control uses
     let tool = std::mem::take(&mut app.work.tool);
     let (response, click) = crate::scope_area::show(app, ui, Some(nothing), draw_coverage, draw_point);

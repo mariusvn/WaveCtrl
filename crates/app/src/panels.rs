@@ -14,7 +14,8 @@ pub fn has_something(app: &App, panel: Panel) -> bool {
     if let Some(slot) = panel.plugin_slot() {
         return app.plugins.has(slot);
     }
-    let Some(session) = &app.session else { return true };
+    // each would only say that nothing is open: the scope says it once
+    let Some(session) = &app.session else { return matches!(panel, Sectors | Answers) };
     match panel {
         Radio => !session.exercise.channels.is_empty() || session.is_live() || app.control.srs.is_connected(),
         Controllers => !session.exercise.controllers.is_empty() || !session.exercise.messages.is_empty(),

@@ -2,10 +2,11 @@
 //! (`docs/mockups/source/Main.html`).
 
 use crate::canvas::{Canvas, text_width};
+use crate::label::layout::part_inside;
 use crate::symbol::{self, SymbolSet};
 use crate::theme::{Theme, at_brightness};
 use crate::view::View;
-use egui::{Color32, Pos2, Rect, Stroke, vec2};
+use egui::{Color32, Pos2, Rect, Stroke, Vec2, vec2};
 use picture::Flat;
 use picture::chart::{Airfield, Chart, MinimumArea, Point, Sector};
 use picture::map_file::{MapFile, MapName};
@@ -21,6 +22,8 @@ use std::ops::RangeInclusive;
 pub struct Layers {
     pub relief: bool,
     pub rings: bool,
+    /// Bearings from the centre of the rings, along the edges of the scope.
+    pub bearings: bool,
     /// Limits, minimum levels, names of the neighbours, and the maps of the user.
     pub sectors: bool,
     /// Points, beacons, airways and the bullseye.
@@ -36,12 +39,45 @@ pub struct Layers {
     pub vector_length_s: u16,
     /// Former positions of an aircraft, `picture::HISTORY_LENGTH` at most.
     pub history_dots: u8,
+    pub levels: LevelFilter,
+}
+
+/// Traffic between two levels is shown whole, the rest as a faint symbol: a radar sees it, so it never disappears.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LevelFilter {
+    pub is_on: bool,
+    /// Hundreds of feet, both included.
+    pub lowest: u16,
+    pub highest: u16,
+}
+
+impl Default for LevelFilter {
+    /// Off; the airspace of an approach once it is switched on.
+    fn default() -> LevelFilter {
+        LevelFilter { is_on: false, lowest: 0, highest: 245 }
+    }
+}
+
+impl LevelFilter {
+    pub const GREATEST: u16 = 600;
+
+    /// An aircraft whose level no radar gave may be anywhere: it is never left out.
+    pub fn leaves_out(&self, flight_level: Option<i32>) -> bool {
+        self.is_on && flight_level.is_some_and(|level| !(i32::from(self.lowest)..=i32::from(self.highest)).contains(&level))
+    }
+
+    /// In order and within reach, whatever a file or two fields say.
+    pub fn within_limits(self) -> LevelFilter {
+        let highest = self.highest.min(LevelFilter::GREATEST);
+        LevelFilter { lowest: self.lowest.min(highest), highest, ..self }
+    }
 }
 
 impl Default for Layers {
     fn default() -> Layers {
         let brightness = Brightness::default();
-        Layers { relief: true, rings: true, sectors: true, points: true, history: true, vectors: true, radars: None, ground: true, brightness, vector_length_s: 60, history_dots: picture::HISTORY_LENGTH as u8 }
+        Layers { relief: true, rings: true, bearings: true, sectors: true, points: true, history: true, vectors: true, radars: None, ground: true, brightness, vector_length_s: 60, history_dots: picture::HISTORY_LENGTH as u8, levels: LevelFilter::default() }
     }
 }
 
@@ -53,12 +89,13 @@ impl Layers {
 
     /// With every number within its limits: a settings file can hold anything.
     pub fn within_limits(mut self) -> Layers {
-        let Brightness { relief, rings, sectors, points, history, vectors, radars, ground } = &mut self.brightness;
-        for percent in [relief, rings, sectors, points, history, vectors, radars, ground] {
+        let Brightness { relief, rings, bearings, sectors, points, history, vectors, radars, ground } = &mut self.brightness;
+        for percent in [relief, rings, bearings, sectors, points, history, vectors, radars, ground] {
             *percent = (*percent).clamp(*BRIGHTNESS_PERCENT.start(), *BRIGHTNESS_PERCENT.end());
         }
         self.vector_length_s = self.vector_length_s.clamp(30, 300);
         self.history_dots = self.history_dots.min(picture::HISTORY_LENGTH as u8);
+        self.levels = self.levels.within_limits();
         self
     }
 }
@@ -72,6 +109,7 @@ pub struct Brightness {
     /// Drawn by `render::paint`, from the colours that `Theme::with_relief_at` gives.
     pub relief: u8,
     pub rings: u8,
+    pub bearings: u8,
     pub sectors: u8,
     pub points: u8,
     pub history: u8,
@@ -83,7 +121,7 @@ pub struct Brightness {
 
 impl Default for Brightness {
     fn default() -> Brightness {
-        Brightness { relief: 100, rings: 100, sectors: 100, points: 100, history: 100, vectors: 100, radars: 100, ground: 100 }
+        Brightness { relief: 100, rings: 100, bearings: 100, sectors: 100, points: 100, history: 100, vectors: 100, radars: 100, ground: 100 }
     }
 }
 
@@ -363,6 +401,83 @@ fn rings(canvas: &mut Canvas, view: &View, theme: &Theme, centre: Flat) {
     ring_names(view, centre).for_each(|name| name.draw(canvas, theme.ring_text));
 }
 
+/// A bearing where its ray leaves the scope.
+pub struct BearingMark {
+    at_edge: Pos2,
+    towards_centre: Vec2,
+    is_long: bool,
+    /// Every other mark has its number, where nothing else is written.
+    name: Option<Name<'static>>,
+}
+
+const BEARING_TICK: f32 = 8.0;
+const BEARING_SIZE: f32 = 10.0;
+
+/// Degrees between two numbers, for a scope whose edge is `to_edge` points away from the centre of the rings.
+fn bearing_spacing_deg(to_edge: f32, is_centre_visible: bool) -> u32 {
+    let apart = |degrees: u32| to_edge * (degrees as f32).to_radians();
+    if is_centre_visible {
+        // the edges are read at a glance: tens, as on a compass
+        return if apart(10) >= 40.0 { 10 } else { 30 };
+    }
+    [2, 4, 10].into_iter().find(|&degrees| apart(degrees) >= 70.0).unwrap_or(30)
+}
+
+/// Magnetic, as every bearing that is said or written.
+fn bearing_marks(view: &View, centre: Flat, variation_deg: f64) -> impl Iterator<Item = BearingMark> {
+    let (view, on_screen) = (*view, view.to_screen(centre));
+    let is_centre_visible = view.rect.contains(on_screen);
+    let half = view.rect.size().min_elem() / 2.0;
+    let spacing_deg = bearing_spacing_deg(if is_centre_visible { half } else { on_screen.distance(view.rect.center()) }, is_centre_visible);
+    let reach = on_screen.distance(view.rect.center()) + view.rect.size().length();
+    (0..720 / spacing_deg).filter_map(move |half_step| {
+        let magnetic_deg = f64::from(half_step * spacing_deg) / 2.0;
+        let outwards = view.direction_to_screen(offset([0.0, 0.0], magnetic_deg + variation_deg, 1e6)).normalized();
+        let [_, leaves] = part_inside(on_screen, on_screen + outwards * reach, view.rect)?;
+        let at_edge = on_screen + outwards * reach * leaves;
+        let name = half_step.is_multiple_of(2).then(|| {
+            // north is said 360, never 000
+            let text = format!("{:03}", if half_step == 0 { 360 } else { half_step * spacing_deg / 2 });
+            let half_text = vec2(text_width(&text, BEARING_SIZE), 0.75 * BEARING_SIZE) / 2.0;
+            let from_edge = BEARING_TICK + 5.0 + outwards.x.abs() * half_text.x + outwards.y.abs() * half_text.y;
+            Name::new(at_edge - outwards * from_edge + vec2(0.0, half_text.y), text, BEARING_SIZE).centred()
+        });
+        Some(BearingMark { at_edge, towards_centre: -outwards, is_long: name.is_some(), name })
+    })
+}
+
+/// The scale of the edges, without the numbers that would lie on what is in `areas`; those that stay are added to it, so that labels leave
+/// them free. Call it after `quiet_areas`.
+pub fn bearing_scale(areas: &mut Vec<Rect>, view: &View, chart: &Chart, shapes: &MapShapes, layers: &Layers) -> Vec<BearingMark> {
+    if !layers.bearings {
+        return Vec::new();
+    }
+    let map_texts = areas.len();
+    let mut marks: Vec<BearingMark> = bearing_marks(view, shapes.rings_centre, chart.variation_deg).collect();
+    for mark in &mut marks {
+        if let Some(rect) = mark.name.as_ref().map(Name::rect) {
+            if areas[..map_texts].iter().any(|area| area.intersects(rect)) {
+                mark.name = None;
+            } else {
+                areas.push(rect);
+            }
+        }
+    }
+    marks
+}
+
+/// Over the traffic: `is_covered` says where a label stands all the same.
+pub fn draw_bearings(canvas: &mut Canvas, theme: &Theme, layers: &Layers, marks: &[BearingMark], is_covered: impl Fn(Rect) -> bool) {
+    let color = at_brightness(theme.ring_text, layers.brightness.bearings);
+    for mark in marks {
+        let length = if mark.is_long { BEARING_TICK } else { BEARING_TICK / 2.0 };
+        canvas.line(mark.at_edge, mark.at_edge + mark.towards_centre * length, 1.0, color);
+        if let Some(name) = mark.name.as_ref().filter(|name| !is_covered(name.rect())) {
+            name.draw(canvas, color);
+        }
+    }
+}
+
 /// How far the axis of a final is drawn, in nautical miles from the threshold.
 const FINAL_NM: u32 = 12;
 
@@ -578,6 +693,58 @@ mod tests {
     #[test]
     fn rings_are_never_crowded() {
         assert_eq!([0.46, 1.2, 4.0, 8.7, 12.0, 40.0, 1852.0].map(ring_spacing_nm), [200, 50, 20, 10, 5, 2, 2]);
+    }
+
+    #[test]
+    fn the_scale_of_the_edges_reads_as_a_bearing_that_is_said() {
+        // magnetic, on a scope that is turned
+        let view = View { up_deg: 40.0, ..View::default() };
+        let (centre, variation_deg) = ([10_000.0, -20_000.0], 6.5);
+        let marks: Vec<BearingMark> = bearing_marks(&view, centre, variation_deg).collect();
+        assert_eq!((marks.len(), marks.iter().filter(|mark| mark.name.is_some()).count()), (72, 36));
+        for mark in &marks {
+            assert!(view.rect.expand(0.1).contains(mark.at_edge) && !view.rect.shrink(0.1).contains(mark.at_edge));
+            if let Some(name) = &mark.name {
+                let read = picture::geometry::bearing_and_range_text(centre, view.to_flat(mark.at_edge), variation_deg);
+                assert!(read.starts_with(&*name.text) && view.rect.contains_rect(name.rect()), "{} at {read}", name.text);
+            }
+        }
+    }
+
+    #[test]
+    fn a_number_of_the_scale_gives_way_to_the_texts_of_the_map() {
+        let (view, chart) = (View::default(), Chart::default());
+        let shapes = MapShapes::new(&chart);
+        // a name in the middle of the right edge: 090 is under it
+        let name = Rect::from_center_size(view.rect.right_center(), vec2(60.0, 14.0));
+        let mut areas = vec![name];
+        let marks = bearing_scale(&mut areas, &view, &chart, &shapes, &Layers::default());
+        assert_eq!((marks.len(), areas.len()), (72, 36));
+        assert!(marks.iter().all(|mark| mark.name.as_ref().is_none_or(|name| name.text != "090")));
+        let drawn = |is_covered: bool| {
+            let mut canvas = Canvas::default();
+            draw_bearings(&mut canvas, &Theme::night(), &Layers::default(), &marks, |_| is_covered);
+            canvas.instances.len()
+        };
+        assert_eq!((drawn(true), drawn(false)), (72, 72 + 35 * 3));
+        assert!(bearing_scale(&mut areas, &view, &chart, &shapes, &Layers { bearings: false, ..Layers::default() }).is_empty());
+    }
+
+    #[test]
+    fn the_scale_gets_finer_when_its_centre_leaves_the_scope() {
+        let names = |centre: Flat| bearing_marks(&View::default(), centre, 0.0).filter_map(|mark| mark.name).count();
+        // far to the west: only what is towards the east, and still something to read
+        assert!((3..40).contains(&names([-400_000.0, 0.0])), "{}", names([-400_000.0, 0.0]));
+        assert_eq!([287.0, 417.0, 720.0, 200.0].map(|to_edge| bearing_spacing_deg(to_edge, true)), [10, 10, 10, 30]);
+    }
+
+    #[test]
+    fn a_level_that_nobody_gave_is_never_left_out() {
+        let filter = LevelFilter { is_on: true, lowest: 50, highest: 245 };
+        assert_eq!([Some(49), Some(50), Some(245), Some(246), None].map(|level| filter.leaves_out(level)), [true, false, false, true, false]);
+        assert!(!LevelFilter { is_on: false, ..filter }.leaves_out(Some(300)));
+        let upside_down = LevelFilter { lowest: 900, highest: 100, ..filter }.within_limits();
+        assert_eq!((upside_down.lowest, upside_down.highest), (100, 100));
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! The information bar under the title, the tool palette on the left, the status bar.
 
+mod scope_cells;
+
 use crate::action::Action;
 use crate::app::App;
 use crate::control::draw::{self, own_icon};
@@ -249,7 +251,7 @@ struct StatusCells {
 }
 
 impl StatusCells {
-    fn add(&mut self, ui: &mut Ui, width: f32, icon: Option<ImageSource<'static>>, text: &str, tooltip: Option<&str>) -> Response {
+    fn add(&mut self, ui: &mut Ui, width: f32, icon: Option<ImageSource<'static>>, text: &str, color: Color32, tooltip: Option<&str>) -> Response {
         let rect = Rect::from_x_y_ranges(self.left..=(self.left + width).round(), self.bar.y_range());
         self.left = rect.right();
         let response = ui.interact(rect, ui.id().with(("status", self.left as i32)), if tooltip.is_some() { Sense::click() } else { Sense::hover() });
@@ -262,8 +264,8 @@ impl StatusCells {
             left += 18.0;
         }
         let painter = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(3.0, 0.0)).intersect(ui.clip_rect()));
-        let galley = draw::figures(ui, text, draw::small(), theme::STATUS_TEXT);
-        painter.galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::STATUS_TEXT);
+        let galley = draw::figures(ui, text, draw::small(), color);
+        painter.galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, color);
         ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0_f32, theme::BORDER));
         response.widget_info(|| egui::WidgetInfo::labeled(if tooltip.is_some() { egui::WidgetType::Button } else { egui::WidgetType::Label }, true, text));
         match tooltip {
@@ -275,7 +277,13 @@ impl StatusCells {
     /// As wide as `longest`: the cell keeps its width whatever it says.
     fn add_fixed(&mut self, ui: &mut Ui, longest: &str, text: &str) {
         let width = draw::figures(ui, longest, draw::small(), theme::STATUS_TEXT).size().x + 20.0;
-        self.add(ui, width, None, text, None);
+        self.add(ui, width, None, text, theme::STATUS_TEXT, None);
+    }
+
+    /// As `add_fixed`, for a value that one can change.
+    fn add_choice(&mut self, ui: &mut Ui, longest: &str, text: &str, color: Color32, tooltip: &str) -> Response {
+        let width = [longest, text].map(|text| draw::figures(ui, text, draw::small(), color).size().x).into_iter().fold(0.0, f32::max) + 20.0;
+        self.add(ui, width, None, text, color, Some(tooltip)).on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 }
 
@@ -291,48 +299,26 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     let variation_deg = app.chart.variation_deg;
     // elsewhere the chart has nothing to measure from
     let is_on_chart = app.session.as_ref().is_none_or(|session| session.is_on_chart);
-    if is_on_chart {
-        cells.add(ui, 150.0, None, &coordinates_text(app.chart.latitude_longitude(place)), None);
+    if has_scope && is_on_chart {
+        cells.add(ui, 150.0, None, &coordinates_text(app.chart.latitude_longitude(place)), theme::STATUS_TEXT, None);
     }
-    if is_on_chart && let Some(airfield) = home_airfield(&app.chart, app.own_sector()) {
-        cells.add_fixed(ui, &format!("{} 000/00.0", airfield.name), &format!("{} {}", airfield.name, geometry::bearing_and_range_text(airfield.position, place, variation_deg)));
+    if has_scope && is_on_chart && let Some(airfield) = home_airfield(&app.chart, app.own_sector()) {
+        cells.add_fixed(ui, &format!("{} 000/000.0", airfield.name), &format!("{} {}", airfield.name, geometry::bearing_and_range_text(airfield.position, place, variation_deg)));
     }
-    if let Some(bullseye) = app.chart.bullseye {
+    if has_scope && let Some(bullseye) = app.chart.bullseye {
         let place_text = geometry::bearing_and_range_text(bullseye, place, variation_deg);
-        cells.add_fixed(ui, &tr!("Bullseye {place}", place = "000/00.0"), &tr!("Bullseye {place}", place = place_text));
+        cells.add_fixed(ui, &tr!("Bullseye {place}", place = "000/000.0"), &tr!("Bullseye {place}", place = place_text));
     }
-    let range_nm = view.rect.height() / 2.0 / view.points_per_nm();
-    let range = if range_nm < 10.0 { i18n::format_decimal(range_nm as f64, 1) } else { format!("{}", range_nm.floor()) };
-    cells.add_fixed(ui, &tr!("Range {range} NM", range = "000"), &tr!("Range {range} NM", range = range));
-    if let Some(session) = &app.session {
-        let file = session.path.file_name().unwrap_or_default().to_string_lossy();
-        let live = crate::connect::live_text(session);
-        let (icon, text) = if let Some((text, _)) = &live {
-            (own_icon!("plug"), text.clone())
-        } else if session.moment.is_playing {
-            (own_icon!("play"), tr!("{file}, playing {speed}×", file = file, speed = session.moment.speed))
-        } else {
-            (own_icon!("pause"), tr!("{file}, paused", file = file))
-        };
-        let (width, tooltip, action) = if live.is_some() { (280.0, tr!("Server and link"), Action::Connect) } else { (190.0, tr!("Play or Pause"), Action::PlayPause) };
-        if cells.add(ui, width, Some(icon), &text, Some(tooltip)).clicked() {
-            app.pending.push(action);
-        }
-        let controllers = session.exercise.controllers.len();
-        if controllers > 0 {
-            let text = if controllers == 1 { tr!("1 controller").to_string() } else { tr!("{count} controllers", count = controllers) };
-            let width = draw::figures(ui, &text, draw::small(), theme::STATUS_TEXT).size().x + 20.0;
-            if cells.add(ui, width, None, &text, Some(tr!("Show the controllers"))).clicked() {
-                app.arrangements[Mode::Control as usize].show(Panel::Controllers as usize);
-                app.panels_hidden = false;
-                app.mode = Mode::Control;
-            }
-        }
+    if has_scope {
+        scope_cells::show(app, ui, &mut cells);
     }
-    // the time of a frame at the right end, and the last message in between
-    let frame_time = tr!("{time} ms a frame", time = i18n::format_decimal(app.frame_ms as f64, 1));
-    let frame_rect = draw::put(ui, egui::pos2(bar.right() - 10.0, bar.center().y), Align2::RIGHT_CENTER, draw::figures(ui, &frame_time, draw::small(), theme::STATUS_TEXT));
-    let message_right = terrain_notice(app, ui, cells.left + 10.0, frame_rect.left() - 20.0, bar.center().y);
+    // what is played, and how fast, is said beside the button that plays it; a link has nowhere else to tell its state
+    if let Some((text, _)) = app.session.as_ref().and_then(crate::connect::live_text)
+        && cells.add(ui, 280.0, Some(own_icon!("plug")), &text, theme::STATUS_TEXT, Some(tr!("Server and link"))).clicked()
+    {
+        app.pending.push(Action::Connect);
+    }
+    let message_right = terrain_notice(app, ui, cells.left + 10.0, bar.right() - 10.0, bar.center().y);
     let message_right = shows_truth(app, ui, cells.left + 10.0, message_right, bar.center().y);
     let damaged_lines = app.session.as_ref().map_or(0, |session| session.damaged_lines);
     let (message, color) = match &app.status {
@@ -460,6 +446,7 @@ pub fn layers(app: &mut App, ui: &mut Ui) {
     draw::menu_title(ui, LAYERS_WIDTH, tr!("Layers"));
     layer_row(app, ui, Action::ToggleRelief, |brightness| &mut brightness.relief);
     layer_row(app, ui, Action::ToggleRings, |brightness| &mut brightness.rings);
+    layer_row(app, ui, Action::ToggleBearings, |brightness| &mut brightness.bearings);
     layer_row(app, ui, Action::ToggleSectors, |brightness| &mut brightness.sectors);
     layer_row(app, ui, Action::TogglePoints, |brightness| &mut brightness.points);
     layer_row(app, ui, Action::ToggleRadars, |brightness| &mut brightness.radars);
@@ -468,6 +455,10 @@ pub fn layers(app: &mut App, ui: &mut Ui) {
     under_name(ui, |ui| preferences::history_dots(ui, &mut app.layers));
     layer_row(app, ui, Action::ToggleVectors, |brightness| &mut brightness.vectors);
     under_name(ui, |ui| preferences::vector_length(ui, &mut app.layers));
+    if check_row(ui, LAYERS_WIDTH, Action::ToggleLevels.label(), app.is_on(Action::ToggleLevels)) {
+        app.pending.push(Action::ToggleLevels);
+    }
+    under_name(ui, |ui| scope_cells::level_fields(ui, &mut app.layers.levels));
 }
 
 /// More about the layer above, lined up with its name.
