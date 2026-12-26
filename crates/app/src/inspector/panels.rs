@@ -359,7 +359,7 @@ pub fn draw_pass(ui: &Ui, top: egui::Pos2, foot: f32, is_seen: bool) {
 }
 
 /// "09:42:14: 27 dB, 13 needed".
-fn pass_text(session: &crate::session::Session, pass: &Pass) -> String {
+pub fn pass_text(session: &crate::session::Session, pass: &Pass) -> String {
     let [strength, needed] = [pass.strength_db, pass.needed_db].map(|decibels| charts::signed(decibels.into(), 0).trim_start_matches('+').to_string());
     tr!("{time}: {strength} dB, {needed} needed", time = session.clock(pass.time_s), strength = strength, needed = needed)
 }

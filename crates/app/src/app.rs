@@ -417,6 +417,8 @@ impl App {
         let wishes = match self.mode {
             Mode::Inspector => self.inspector.wishes(),
             Mode::Control => Wishes { watched: crate::raw_video::watched(self), ..Wishes::default() },
+            // the truth: asked for once the mission is over
+            Mode::Debrief => Wishes { explained: debrief::explained(self), ..Wishes::default() },
             _ => Wishes::default(),
         };
         if let Some(session) = &mut self.session {

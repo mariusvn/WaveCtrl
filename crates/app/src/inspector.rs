@@ -9,7 +9,7 @@ mod signal;
 mod speeds;
 mod wave;
 
-pub use panels::{note as panel_note, panel};
+pub use panels::{note as panel_note, panel, pass_text};
 
 use crate::app::App;
 use crate::charts;

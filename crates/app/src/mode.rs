@@ -65,7 +65,7 @@ impl Mode {
             (Mode::Approach, BrokenOff) => in_column(100.0),
             (Mode::Approach, Spacing) => Some((Dock::Bottom, 193.0)),
             (Mode::Debrief, Unseen) => in_column(170.0),
-            (Mode::Debrief, Why) => in_column(230.0),
+            (Mode::Debrief, Why) => in_column(360.0),
             (Mode::Debrief, Check) => in_column(130.0),
             (Mode::Debrief, Done) => in_column(400.0),
             (Mode::Debrief, Timeline) => Some((Dock::Bottom, 172.0)),

@@ -5,11 +5,13 @@ mod timeline;
 pub mod words;
 
 use crate::app::App;
-use crate::mode::Panel;
+use crate::mode::{Mode, Panel};
 use crate::widgets::{self, Cell, Column};
-use egui::{Color32, FontId, Pos2, Rect, Stroke, Ui, Vec2, pos2, vec2};
+use crate::control::draw::{self, ButtonKind};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use i18n::tr;
 use picture::geometry::{self, METRES_PER_FOOT, METRES_PER_NM, MPS_PER_KNOT};
+use radar::inspection::{Aim, Attempts};
 use radar::{Hidden, Reason};
 use scope::Canvas;
 use scope::canvas::text_width;
@@ -34,6 +36,8 @@ pub struct State {
     shown: Shown,
     /// Kind of the hidden aircraft whose reasons are detailed, and where it was: the truth's identifiers stop at the radar.
     chosen: Option<(String, picture::Flat)>,
+    /// The radar whose turns are drawn, by its name; none: the one that came nearest to seeing it.
+    radar: Option<String>,
     summary: Option<Summary>,
     /// Without any aircraft, for "What no radar saw": the labels wait in the other one.
     empty_traffic: Traffic,
@@ -54,6 +58,12 @@ fn chosen_index(app: &App) -> Option<usize> {
     let Some((kind, position)) = &app.debrief.chosen else { return (!hidden.is_empty()).then_some(0) };
     let distance_m = |i: &usize| geometry::distance_m(hidden[*i].position, *position);
     (0..hidden.len()).filter(|&i| hidden[i].kind == *kind).min_by(|a, b| distance_m(a).total_cmp(&distance_m(b))).or((!hidden.is_empty()).then_some(0))
+}
+
+/// The aircraft of which this view explains why nobody sees it.
+pub fn explained(app: &App) -> Option<(String, picture::Flat)> {
+    let is_explained = !app.panels_hidden && app.arrangements[Mode::Debrief as usize].state(Panel::Why as usize).open;
+    chosen_index(app).filter(|_| is_explained).map(|i| &hidden(app)[i]).map(|aircraft| (aircraft.kind.clone(), aircraft.position))
 }
 
 /// Everything between the information bar and the status bar.
@@ -290,16 +300,84 @@ fn why(app: &mut App, ui: &mut Ui) {
     let speed_kt = aircraft.velocity_mps[0].hypot(aircraft.velocity_mps[1]) / MPS_PER_KNOT;
     widgets::pair(ui, 92.0, tr!("Speed"), &tr!("{speed} kt", speed = speed_kt.round()), theme::TEXT);
     ui.add_space(6.0);
+    let attempts_of = |name: &str| session.moment.attempts.iter().find(|attempts| attempts.radar == name);
     let row = |(radar, reason): &(String, Reason)| {
         let is_dead = matches!(reason, Reason::Destroyed { .. } | Reason::Off { .. });
         let cause = words::cause(reason, |time_s| session.short_clock(time_s));
-        let needed = words::needed(reason);
-        let needed = if is_dead || needed.is_empty() { Cell::weak(if is_dead { tr!("nothing").to_string() } else { needed }) } else { Cell::new(needed) };
-        vec![Cell::new(radar), if is_dead { Cell::colored(cause, theme::ERROR) } else { Cell::new(cause) }, needed]
+        let missing = match attempts_of(radar).and_then(Attempts::missing_db) {
+            _ if is_dead => Cell::weak(tr!("nothing")),
+            Some(missing_db) => Cell::new(tr!("{strength} dB", strength = missing_db.round())),
+            // out of its volume, or not worked out yet
+            None => Cell::new(""),
+        };
+        vec![Cell::new(radar), if is_dead { Cell::colored(cause, theme::ERROR) } else { Cell::new(cause) }, missing]
     };
     let rows: Vec<Vec<Cell>> = aircraft.by_radar.iter().map(row).collect();
-    let columns = [Column::left(tr!("Radar"), 110.0), Column::left(tr!("Hidden by"), 170.0), Column::right(tr!("Sees from"), 100.0)];
-    widgets::table(ui, &columns, &rows, None);
+    let columns = [Column::left(tr!("Radar"), 128.0), Column::left(tr!("Why not"), 160.0), Column::right(tr!("Missing"), 92.0)];
+    let wanted = app.debrief.radar.as_deref().filter(|wanted| aircraft.by_radar.iter().any(|(name, _)| name == wanted)).unwrap_or(&aircraft.reason_radar);
+    let chosen = aircraft.by_radar.iter().position(|(name, _)| name == wanted);
+    let clicked = widgets::table(ui, &columns, &rows, chosen);
+    let clicked = clicked.map(|row| aircraft.by_radar[row].0.clone());
+    let mut asks_inspector = None;
+    if let Some(attempts) = attempts_of(wanted) {
+        turns(ui, session, attempts);
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            let radar = session.picture().radars.iter().position(|radar| radar.name == wanted && radar.state == picture::RadarState::Working);
+            if let Some(radar) = radar && draw::button(ui, tr!("Open in the inspector"), ButtonKind::Plain, ui.available_width() - 8.0).clicked() {
+                asks_inspector = Some((radar, Aim::Unseen { kind: aircraft.kind.clone(), position: aircraft.position }));
+            }
+        });
+        ui.add_space(10.0);
+    }
+    if clicked.is_some() {
+        app.debrief.radar = clicked;
+    }
+    if let Some((radar, aim)) = asks_inspector {
+        crate::inspector::open(app, Some(radar), Some(aim));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// How far each of its last turns was from what it takes, which is the line.
+fn turns(ui: &mut Ui, session: &crate::session::Session, attempts: &Attempts) {
+    let count = attempts.passes.len();
+    if count == 0 {
+        return;
+    }
+    /// Farther from the line, nothing more is learnt.
+    const FARTHEST_DB: f32 = 30.0;
+    let (name, _) = draw::row(ui, 26.0, Sense::hover());
+    let seen = match attempts.passes.iter().filter(|pass| pass.is_seen).count() {
+        0 => tr!("never seen").to_string(),
+        1 => tr!("seen once").to_string(),
+        seen => tr!("seen {seen} times", seen = seen),
+    };
+    let seen_rect = draw::put(ui, pos2(name.right() - 9.0, name.center().y + 2.0), Align2::RIGHT_CENTER, draw::figures(ui, &seen, draw::small(), theme::WEAK));
+    let title = tr!("{radar}, last {count} turns, against what it needs", radar = attempts.radar, count = count);
+    draw::put(ui, pos2(name.left() + 8.0, name.center().y + 2.0), Align2::LEFT_CENTER, draw::cut(ui, &title, draw::body(), theme::WEAK, seen_rect.left() - name.left() - 20.0));
+    let (rect, response) = draw::row(ui, 58.0, Sense::hover());
+    let line = Rect::from_min_max(rect.min + vec2(20.0, 0.0), rect.max - vec2(18.0, 0.0));
+    let gaps_db: Vec<f32> = attempts.passes.iter().map(|pass| pass.strength_db - pass.needed_db).collect();
+    let above_db = gaps_db.iter().copied().fold(4.0, f32::max).min(FARTHEST_DB);
+    let below_db = gaps_db.iter().map(|gap| -gap).fold(8.0, f32::max).min(FARTHEST_DB);
+    let per_db = (rect.height() - 16.0) / (above_db + below_db);
+    let level = rect.top() + 8.0 + above_db * per_db;
+    let step = line.width() / count as f32;
+    let x = |i: usize| line.left() + (i as f32 + 0.5) * step;
+    for (i, pass) in attempts.passes.iter().enumerate() {
+        let end = level - gaps_db[i].clamp(-FARTHEST_DB, FARTHEST_DB) * per_db;
+        let color = if pass.is_seen { crate::charts::BLUE } else { crate::charts::GREY };
+        ui.painter().vline(x(i), end.min(level)..=end.max(level), Stroke::new(2.0_f32, color));
+        ui.painter().circle(pos2(x(i), end), 3.5, color, Stroke::new(1.5_f32, theme::PANEL));
+    }
+    ui.painter().hline(line.x_range(), level, Stroke::new(1.4_f32, theme::WARN));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{title}: {seen}")));
+    let read = response.hover_pos().and_then(|pointer| attempts.passes.get(((pointer.x - line.left()) / step).max(0.0) as usize));
+    if let Some(pass) = read {
+        response.on_hover_text(crate::inspector::pass_text(session, pass));
+    }
 }
 
 /// The commands until now, the last one first; a click goes back to it.
