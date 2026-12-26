@@ -18,7 +18,7 @@ const PLOT: Color32 = Color32::from_rgb(0xf4, 0xf7, 0xf8);
 const NEAR: f32 = 12.0;
 
 pub fn note(app: &App) -> String {
-    working_radar(app).map(|radar| tr!("{distance} NM", distance = (radar.echo_range_m / METRES_PER_NM).round())).unwrap_or_default()
+    working_radar(app).map(|radar| tr!("{distance} NM, click an aircraft or drag to aim", distance = (radar.echo_range_m / METRES_PER_NM).round())).unwrap_or_default()
 }
 
 /// Before or after the filters; returns where it begins.

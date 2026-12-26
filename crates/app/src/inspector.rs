@@ -259,9 +259,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     lay_out(app, ui, rect);
 }
 
-/// Speeds are read around one aircraft: without its echo there is nothing to draw, and the signal takes the room.
+/// Speeds are read around one aircraft, whose truth a mission that goes on does not tell. Along a bearing the chart keeps its place: the
+/// others would jump under the mouse that drags it.
 fn has_speeds(app: &App) -> bool {
-    app.inspector.has_aircraft() && app.session.as_ref().is_some_and(|session| !session.is_live())
+    app.session.as_ref().is_some_and(|session| !session.is_live())
 }
 
 fn lay_out(app: &mut App, ui: &mut Ui, rect: Rect) {
