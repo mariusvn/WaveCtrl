@@ -152,6 +152,34 @@ pub fn low_segments(ui: &mut Ui, right: Pos2, id: egui::Id, segments: &[Segment]
     segments_of_height(ui, right, id, segments, 20.0)
 }
 
+/// Switches of the same width that fill `frame`; returns the one that was clicked.
+pub fn wide_segments(ui: &mut Ui, frame: Rect, id: egui::Id, segments: &[(&str, bool)]) -> Option<usize> {
+    let line = Stroke::new(1.0_f32, FIELD_LINE);
+    ui.painter().rect_filled(frame, 3.0, hex(0x1a1c20));
+    let width = frame.width() / segments.len() as f32;
+    let mut clicked = None;
+    for (i, (text, is_on)) in segments.iter().enumerate() {
+        let rect = Rect::from_x_y_ranges((frame.left() + i as f32 * width).round()..=(frame.left() + (i + 1) as f32 * width).round(), frame.y_range());
+        let response = ui.interact(rect, id.with(i), Sense::click());
+        let rounded = |is_end: bool| if is_end { 3 } else { 0 };
+        let (is_first, is_last) = (i == 0, i + 1 == segments.len());
+        let corners = egui::CornerRadius { nw: rounded(is_first), sw: rounded(is_first), ne: rounded(is_last), se: rounded(is_last) };
+        if *is_on || response.hovered() {
+            ui.painter().rect_filled(rect, corners, if *is_on { theme::SEL_BG } else { theme::HOVER });
+        }
+        if !is_first {
+            ui.painter().vline(rect.left() + 0.5, frame.y_range(), line);
+        }
+        put(ui, rect.center(), Align2::CENTER_CENTER, cut(ui, text, body(), if *is_on { theme::SEL_TEXT } else { hex(0xaeb3ba) }, rect.width() - 8.0));
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, *is_on, *text));
+        if response.clicked() {
+            clicked = Some(i);
+        }
+    }
+    ui.painter().rect_stroke(frame, 3.0, line, StrokeKind::Inside);
+    clicked
+}
+
 fn segments_of_height(ui: &mut Ui, right: Pos2, id: egui::Id, segments: &[Segment], height: f32) -> (Rect, Option<usize>) {
     let color = |segment: &Segment| match segment.is_on {
         true if segment.fill_on == PRIMARY => Color32::WHITE,

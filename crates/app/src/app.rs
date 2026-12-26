@@ -16,7 +16,7 @@ use picture::{Chart, ControlState, Identity, Order, Procedures, Subject};
 use scope::label::LabelProfile;
 use scope::map::{Layers, MapShapes};
 use scope::traffic::Traffic;
-use scope::{Theme, View};
+use scope::{PolarLayer, Theme, View};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -51,6 +51,8 @@ pub struct App {
     /// `view` is placed on the position at the first frame, once the size of the scope is known.
     pub is_view_placed: bool,
     pub traffic: Traffic,
+    /// What radars receive or see, on the ground of the next scope that is drawn, which takes them.
+    pub polar_layers: Vec<PolarLayer>,
     /// Of the picture that was last drawn.
     pub drawn_time_s: f64,
     pub theme: Theme,
@@ -137,6 +139,7 @@ impl App {
             view: View::default(),
             is_view_placed: false,
             traffic: Traffic::default(),
+            polar_layers: Vec::new(),
             drawn_time_s: 0.0,
             theme: Theme::night(),
             profile: LabelProfile::night(),
@@ -422,7 +425,7 @@ impl App {
 
     /// Nothing that is on show is still being worked out: for the pictures of a check.
     fn are_pictures_ready(&self) -> bool {
-        self.session.as_ref().is_none_or(Session::is_answered) && !(self.mode == Mode::Inspector && self.inspector.is_late())
+        self.session.as_ref().is_none_or(Session::is_answered) && !(self.mode == Mode::Inspector && self.inspector.is_late()) && !(self.mode == Mode::Coverage && self.coverage.is_late())
     }
 
     // ---------------- actions ----------------

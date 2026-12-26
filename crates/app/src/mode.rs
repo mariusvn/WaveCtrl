@@ -172,7 +172,7 @@ impl Panel {
             Panel::TurnAfterTurn => tr!("Turn after turn"),
             Panel::Measures => tr!("What the radar measures"),
             Panel::Answers => tr!("What an answer tells you"),
-            Panel::LineOfSight => tr!("Line of sight"),
+            Panel::LineOfSight => tr!("Seen above the terrain"),
             Panel::SayNow => tr!("Say now"),
             Panel::Sequence => tr!("Sequence"),
             Panel::ApproachSettings => tr!("Settings"),
