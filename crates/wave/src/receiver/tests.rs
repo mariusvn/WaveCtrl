@@ -248,3 +248,37 @@ fn a_false_plot_is_rare() {
         assert!(found <= 12, "{found}");
     }
 }
+
+/// Two aircraft in one echo: the plot is between them, and says so.
+#[test]
+fn an_echo_of_two_aircraft_announces_a_larger_error() {
+    let receiver = Receiver::new(&approach());
+    let mut workspace = Workspace::default();
+    let mut told_cells = |apart_cells: f64| {
+        let (mut sum, mut count) = (0.0, 0);
+        for index in 0..200u64 {
+            let echo = |cells: f64, key: u64| Return {
+                range_m: (300.0 + uniform(index) + cells) * receiver.cell_m,
+                bearing_deg: 90.0,
+                amplitude: 30.0,
+                phase_turns: uniform(key),
+                radial_speed_mps: 60.0,
+                modulation: None,
+            };
+            let returns = [echo(0.0, index ^ 1000), echo(apart_cells, index ^ 2000)];
+            let returns = if apart_cells > 0.0 { &returns[..] } else { &returns[..1] };
+            let patch = receiver.patch(index as i64, &[(returns[0].range_m, 90.0)]);
+            receiver.look(&Look { radar: 5, patch, returns, ground: None }, &mut workspace);
+            if let [one] = workspace.detections() {
+                sum += one.range_error_m / receiver.cell_m;
+                count += 1;
+            }
+        }
+        assert!(count > 20, "{apart_cells}: {count}");
+        sum / f64::from(count)
+    };
+    let (alone, together) = (told_cells(0.0), told_cells(1.5));
+    let of_radar = receiver.error_range_m / receiver.cell_m;
+    assert!(alone < of_radar + 0.1, "{alone} cells for one aircraft, {of_radar} for the radar itself");
+    assert!(together > alone + 0.2, "{together} cells for two aircraft, {alone} for one");
+}

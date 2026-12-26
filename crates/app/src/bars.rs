@@ -351,7 +351,9 @@ pub fn status(app: &mut App, ui: &mut Ui) {
     let message_right = terrain_notice(app, ui, cells.left + 10.0, frame_rect.left() - 20.0, bar.center().y);
     let message_right = shows_truth(app, ui, cells.left + 10.0, message_right, bar.center().y);
     let damaged_lines = app.session.as_ref().map_or(0, |session| session.damaged_lines);
-    let (message, color) = match &app.status {
+    let computed_part = app.session.as_ref().and_then(|session| session.moment.computed_part);
+    let computing = computed_part.map(|part| (tr!("The radars are played until there: {percent} %", percent = (part * 100.0) as u32), false));
+    let (message, color) = match computing.as_ref().or(app.status.as_ref()) {
         Some((message, true)) => (message.clone(), theme::ERROR),
         Some((message, false)) => (message.clone(), theme::STATUS_TEXT),
         None if damaged_lines > 0 => (tr!("{count} damaged lines were skipped", count = damaged_lines), theme::WARN),
