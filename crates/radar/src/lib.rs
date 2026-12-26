@@ -32,4 +32,4 @@ pub use stand::{Posting, Stand, postings, prepare};
 
 /// Add one when a change of the code may give a track another number, for the same recording, terrain, radars and `TABLES`: orders kept
 /// about numbered tracks would then name other aircraft.
-pub const DETECTION_VERSION: u32 = 2;
+pub const DETECTION_VERSION: u32 = 4;

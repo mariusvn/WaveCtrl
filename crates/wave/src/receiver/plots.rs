@@ -259,8 +259,9 @@ impl Receiver {
             let near = (0..map.rows).filter(|row| own(*row) && (self.row_beams(map, *row) - peak_beams).abs() <= 0.6);
             near.map(|row| amplitude(map.power[map.at(row, cell)]) as f64 * amplitude(map.power[map.at(row, peak.cell)]) as f64).sum()
         };
-        // what noise alone gives beside it, where no part of the echo is left; another aircraft may be on one side
-        let floor = amplitude_at(-4).min(amplitude_at(4));
+        // what noise alone gives beside it, where no part of the echo is left; another aircraft may be on one side. No farther: the references of
+        // those cells would hold aircraft beyond `reach`
+        let floor = amplitude_at(-3).min(amplitude_at(3));
         let (mut whole, mut first, mut second) = (0.0, 0.0, 0.0);
         for offset in -2..=2 {
             let (weight, at) = ((amplitude_at(offset) - floor).max(0.0), offset as f64);

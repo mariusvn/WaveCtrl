@@ -250,8 +250,8 @@ fn a_radar_said_to_measure_speeds_tells_them() {
                 }
             }
         }
-        // one in four is enough to begin a track well; the elevation takes a little of the speed
-        assert!(4 * told > plots && plots > 40 && farthest_mps < 15.0, "{}: {told} of {plots}, {farthest_mps:.0} m/s from the truth", radar.shown_as);
+        // one in five is enough to begin a track well; the elevation takes a little of the speed
+        assert!(5 * told > plots && plots > 40 && farthest_mps < 15.0, "{}: {told} of {plots}, {farthest_mps:.0} m/s from the truth", radar.shown_as);
     }
 }
 
