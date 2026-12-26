@@ -11,6 +11,9 @@ use ui::panels::{Dock, PanelHost, PanelId, Panels};
 /// only repeat it leaves its room to the others.
 pub fn has_something(app: &App, panel: Panel) -> bool {
     use Panel::*;
+    if let Some(slot) = panel.plugin_slot() {
+        return app.plugins.has(slot);
+    }
     let Some(session) = &app.session else { return true };
     match panel {
         Radio => !session.exercise.channels.is_empty() || session.is_live() || app.control.srs.is_connected(),
@@ -50,13 +53,14 @@ impl PanelHost for App {
         App::panels(self)
     }
     fn panel_title(&self, panel: PanelId) -> &'static str {
-        Panel::ALL[panel].title()
+        let panel = Panel::ALL[panel];
+        panel.plugin_slot().map_or_else(|| panel.title(), |slot| self.plugins.title(slot))
     }
     fn panel_note(&self, panel: PanelId) -> String {
         use Panel::*;
         let panel = Panel::ALL[panel];
         match panel {
-            Flight => String::new(),
+            Flight | Plugin1 | Plugin2 | Plugin3 | Plugin4 => String::new(),
             Radio => radio::note(self),
             Coordination => coordination::note(self),
             Radars => radars::note(self),
@@ -72,6 +76,7 @@ impl PanelHost for App {
         let panel = Panel::ALL[panel];
         match panel {
             Flight => flight::panel(self, ui),
+            Plugin1 | Plugin2 | Plugin3 | Plugin4 => crate::plugins::panel(self, ui, panel.plugin_slot().unwrap_or_default()),
             Radio => radio::panel(self, ui),
             Coordination => coordination::panel(self, ui),
             Radars => radars::panel(self, ui),

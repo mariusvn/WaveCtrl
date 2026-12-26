@@ -47,6 +47,8 @@ impl Mode {
             (Mode::Control, Radars) => in_column(200.0),
             (Mode::Control, Controllers) => in_column(240.0),
             (Mode::Control, Sectors) => in_column(260.0),
+            // a screen is as high as it is wide, or so
+            (Mode::Control | Mode::Approach, Plugin1 | Plugin2 | Plugin3 | Plugin4) => in_column(360.0),
             (Mode::Coverage, Detection) => in_column(130.0),
             (Mode::Coverage, CoverageRadars) => in_column(200.0),
             (Mode::Coverage, ChosenPoint) => in_column(170.0),
@@ -119,13 +121,24 @@ pub enum Panel {
     Timeline,
     // Control
     Sectors,
+    // Those of plugins, which are not known here: `plugins` says what each one holds.
+    Plugin1,
+    Plugin2,
+    Plugin3,
+    Plugin4,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 22] = [
+    pub const ALL: [Panel; 26] = [
         Panel::Flight, Panel::SayNow, Panel::Sequence, Panel::Radio, Panel::Coordination, Panel::Radars, Panel::Controllers, Panel::Detection, Panel::CoverageRadars, Panel::ChosenPoint,
         Panel::RadarDetails, Panel::Answers, Panel::LineOfSight, Panel::ApproachSettings, Panel::BrokenOff, Panel::Spacing, Panel::Unseen, Panel::Why, Panel::Check, Panel::Done, Panel::Timeline, Panel::Sectors,
+        Panel::Plugin1, Panel::Plugin2, Panel::Plugin3, Panel::Plugin4,
     ];
+
+    /// Which of those that plugins fill it is.
+    pub fn plugin_slot(self) -> Option<usize> {
+        (self as usize).checked_sub(Panel::Plugin1 as usize)
+    }
 
     pub fn title(self) -> &'static str {
         match self {
@@ -150,6 +163,7 @@ impl Panel {
             Panel::Done => tr!("What you did"),
             Panel::Timeline => tr!("Recording"),
             Panel::Sectors => tr!("Sectors"),
+            Panel::Plugin1 | Panel::Plugin2 | Panel::Plugin3 | Panel::Plugin4 => tr!("Plugin"),
         }
     }
 }

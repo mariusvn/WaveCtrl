@@ -247,7 +247,7 @@ fn a_jump_gives_the_picture_that_playing_gives() {
 /// PLAN.md, section 3.
 #[test]
 fn what_draws_does_not_depend_on_what_knows() {
-    for name in ["scope", "picture"] {
+    for name in ["scope", "picture", "plugin", "wavectrl-plugin"] {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(name).join("Cargo.toml");
         let text = std::fs::read_to_string(&manifest).unwrap();
         for line in text.lines() {

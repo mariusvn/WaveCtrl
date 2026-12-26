@@ -98,6 +98,12 @@ The two cross-builds were made again with the live missions and the twelve theat
 
 The graphics card's own time was not measured: this machine has none.
 
+## Plugins, step 1 (P3, P4)
+Works: `docs/PLUGINS.md`, step 1: one `.wasm` file each, on a thread of its own, that reads the picture and the chart, docks up to four panels and keeps its settings; the list of plugins; `--plugin` for who writes one. Two more things than planned. The network, allowed by the owner: the plugin names its hosts, the user reads them, all others are refused, redirections included. Screens that a plugin draws itself, with its colours, the fonts of the computer and fields to type in: the group wants the screen of the conditions of its tower as it is, in the look of Windows XP, in place of the shared sheet that did it until now. Its first version let every text be typed over, as a sheet does: the owner wanted an interface, so texts are fixed, switches switch, and only numbers are typed, in a dialog. Its layout follows a blurred photograph; what could not be read there (the equipment, "Dep Roll", the three blue boxes) was chosen.
+Checked: a plugin made for it panics, loops for ever, takes all the memory, forgets what it draws, talks abroad: each time it is stopped or refused, and another one goes on. No contact is given that the picture does not have, and the dependency test covers both crates. The network was also tried with a public page of Google.
+Cost: the program grows from 49 to 65 MB; the first build is some minutes longer.
+Missing: Linux and macOS were not tried; steps 2 to 4. `tower-conditions` is one for each controller: sharing it between them waits for the server.
+
 ## Without DCS
 Asked by the owner, whose group will often control from a computer that does not have it.
 Works: "Missing Layers" in yellow after the menus when the map of DCS was not found, or when a file of the user could not be read; a click says what is missing and what to do, and the folder of DCS can be chosen, which also serves on macOS and Linux. `--dcs nowhere` shows the program as it is without DCS.

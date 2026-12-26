@@ -23,6 +23,7 @@ mod panels;
 mod played;
 mod player;
 mod practice;
+mod plugins;
 mod preferences;
 mod saved_session;
 mod scope_area;
@@ -63,9 +64,11 @@ pub struct Args {
     maps: Vec<PathBuf>,
     /// The folder of DCS, instead of looking for it; one that does not exist shows what is seen without DCS.
     dcs: Option<PathBuf>,
+    /// Plugins being written: on from the start, read again when their files change.
+    plugins: Vec<PathBuf>,
 }
 
-const USAGE: &str = "usage: wavectrl [recording.acmi] [--connect host[:port]] [--procedures file.ron] [--map file.geojson]... [--dcs folder] [--at seconds] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action]";
+const USAGE: &str = "usage: wavectrl [recording.acmi] [--connect host[:port]] [--procedures file.ron] [--map file.geojson]... [--dcs folder] [--plugin file.wasm]... [--at seconds] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action]";
 
 fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args::default();
@@ -77,6 +80,7 @@ fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             "--script" => args.script = Some(value()?),
             "--connect" => args.connect = Some(value()?),
             "--procedures" => args.procedures = Some(value()?.into()),
+            "--plugin" => args.plugins.push(value()?.into()),
             "--dcs" => args.dcs = Some(value()?.into()),
             "--map" => args.maps.push(value()?.into()),
             "--exec" => args.exec = value()?.split(',').map(str::to_string).collect(),

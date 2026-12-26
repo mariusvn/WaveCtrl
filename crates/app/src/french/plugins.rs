@@ -1,0 +1,30 @@
+//! The list of plugins.
+
+pub const ENTRIES: &[(&str, &str)] = &[
+    ("Plugins…", "Plugins…"),
+    ("Plugins", "Plugins"),
+    ("Plugin", "Plugin"),
+    ("Talks to any site on the Internet, and could send it all that it sees", "Parle à n'importe quel site Internet, et pourrait lui envoyer tout ce qu'il voit"),
+    ("Talks to {host}, and could send it all that it sees", "Parle à {host}, et pourrait lui envoyer tout ce qu'il voit"),
+    ("Being read…", "En cours de lecture…"),
+    ("Off", "Éteint"),
+    ("On", "Allumé"),
+    ("Stopped: it took more than a second to answer", "Arrêté : il a mis plus d'une seconde à répondre"),
+    ("Stopped: it took more than 64 MB of memory", "Arrêté : il a pris plus de 64 Mo de mémoire"),
+    ("Stopped by a mistake of its own: {words}", "Arrêté par une erreur de sa part : {words}"),
+    ("The file cannot be read: {error}", "Le fichier ne peut pas être lu : {error}"),
+    ("This is no plugin of WaveCtrl: {error}", "Ce n'est pas un plugin de WaveCtrl : {error}"),
+    ("It needs a newer WaveCtrl: {what}", "Il lui faut un WaveCtrl plus récent : {what}"),
+    ("There are none yet. A plugin is one file that ends in .wasm.", "Il n'y en a pas encore. Un plugin est un fichier qui finit par .wasm."),
+    (
+        "A plugin sees what you see, and never what your radars do not. It cannot touch your files. If it fails, it is stopped and the radar goes on.",
+        "Un plugin voit ce que vous voyez, et jamais ce que vos radars ne voient pas. Il ne peut pas toucher à vos fichiers. S'il échoue, il est arrêté et le radar continue.",
+    ),
+    ("Add a Plugin…", "Ajouter un plugin…"),
+    ("Open the Folder", "Ouvrir le dossier"),
+    ("Turn On", "Allumer"),
+    ("Turn Off", "Éteindre"),
+    ("Start Again", "Relancer"),
+    (", by {author}", ", par {author}"),
+    (", {time} ms at most lately", ", {time} ms au plus dernièrement"),
+];

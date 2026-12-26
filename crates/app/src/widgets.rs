@@ -1,6 +1,7 @@
 //! Tables and pairs of the mock-ups' panels, which Casing does not have: rows one can choose, numbers on the right, colours by cell.
 
 use egui::{Color32, FontId, Rect, Sense, Stroke, Ui, Vec2};
+use std::borrow::Cow;
 use ui::theme;
 
 pub const ROW_HEIGHT: f32 = 24.0;
@@ -9,20 +10,20 @@ const TICK_WIDTH: f32 = 20.0;
 pub const GOOD: Color32 = Color32::from_rgb(0x7c, 0xc0, 0x8a);
 
 pub struct Column {
-    pub title: &'static str,
+    pub title: Cow<'static, str>,
     /// Part of the width of the table.
     pub share: f32,
     pub is_right: bool,
 }
 
 impl Column {
-    pub fn left(title: &'static str, share: f32) -> Column {
-        Column { title, share, is_right: false }
+    pub fn left(title: impl Into<Cow<'static, str>>, share: f32) -> Column {
+        Column { title: title.into(), share, is_right: false }
     }
 
     /// For numbers.
-    pub fn right(title: &'static str, share: f32) -> Column {
-        Column { title, share, is_right: true }
+    pub fn right(title: impl Into<Cow<'static, str>>, share: f32) -> Column {
+        Column { title: title.into(), share, is_right: true }
     }
 }
 
@@ -86,7 +87,7 @@ fn any_table(ui: &mut Ui, columns: &[Column], rows: &[Vec<Cell>], selected: Opti
     ui.painter().rect_filled(head, 0.0, theme::TABLE_HEAD);
     ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0_f32, theme::TABLE_HEAD_LINE));
     for (i, column) in columns.iter().enumerate() {
-        text_in(ui, cell_rect(head, i), column.title, FontId::proportional(12.0), theme::WEAK, column.is_right);
+        text_in(ui, cell_rect(head, i), &column.title, FontId::proportional(12.0), theme::WEAK, column.is_right);
     }
     let mut clicked = None;
     for (index, cells) in rows.iter().enumerate() {

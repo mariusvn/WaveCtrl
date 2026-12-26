@@ -65,6 +65,13 @@ the moment a conflict began.
 
 ![Debrief: a helicopter that hovered, too slow to be seen, and the list of what was done](docs/debrief.webp)
 
+## Add what your squadron needs
+A plugin is one file that adds its own panels, written in Rust. It sees what you see and nothing more, tells you which sites it talks to before you
+turn it on, and if it crashes, the radar does not notice. [Write one](docs/PLUGINS.md), or start with those of the `plugins` folder: one of them brings
+back the screen of an old military tower, that you fill by clicking on it.
+
+![The screen of a tower as in the days of Windows XP: runways, winds, altimeter](docs/tower-conditions.webp)
+
 ## Light on your computer
 DCS already takes most of it. WaveCtrl is made to run beside it:
 
@@ -73,7 +80,7 @@ DCS already takes most of it. WaveCtrl is made to run beside it:
 | **500 aircraft with their labels** | 0.8 ms of processor for an image, at 2560 × 1440 |
 | **Paused** | it draws nothing, and takes next to nothing |
 | **An hour of recording** | read in half a second, then you can jump anywhere in it |
-| **On the disk** | one file of about 50 MB, theatres included |
+| **On the disk** | one file of about 65 MB, theatres included |
 
 *The measures and how to take them again are in [JOURNAL.md](JOURNAL.md).*
 
@@ -107,7 +114,7 @@ It needs a recent stable Rust toolchain (edition 2024). On a bare Debian or Ubun
 cargo run --release -p wavectrl
 ```
 
-`cargo test --workspace` runs the tests.
+`cargo test --workspace` runs the tests. Those of the plugins need `rustup target add wasm32-unknown-unknown` once.
 
 | Crate | Role |
 |---|---|
@@ -117,6 +124,8 @@ cargo run --release -p wavectrl
 | `picture` | what a controller may know: tracks, plans, orders, charts |
 | `scope` | the drawing of the scope |
 | `srs` | the radio |
+| `plugin` | runs the plugins, apart from everything else |
+| `wavectrl-plugin` | what those who write one use |
 | `app` | the `wavectrl` program: window, panels, views |
 
 `scope` never depends on `world`: the code that draws has no way to reach what the radars did not see.

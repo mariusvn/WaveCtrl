@@ -1,0 +1,16 @@
+[package]
+name = "plugin"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+# that of wasmtime
+rust-version = "1.98"
+
+[dependencies]
+picture = { path = "../picture" }
+serde_json = "1"
+# already built for Casing
+ureq = "3"
+wasmtime = { version = "52.0.1", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }
+wit-component = "0.264.0"

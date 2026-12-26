@@ -10,6 +10,7 @@ feed = { path = "../feed" }
 i18n = { workspace = true }
 osm = { workspace = true }
 picture = { path = "../picture" }
+plugin = { path = "../plugin" }
 radar = { path = "../radar" }
 scope = { path = "../scope" }
 srs = { path = "../srs" }

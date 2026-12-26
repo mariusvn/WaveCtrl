@@ -93,6 +93,7 @@ pub struct App {
     /// Of the user's group.
     pub procedures: Option<Procedures>,
     pub sectors: control::sectors::State,
+    pub plugins: crate::plugins::State,
     pub language_at_next_start: i18n::Language,
     pub recent_recordings: Vec<PathBuf>,
     pub welcome: welcome::State,
@@ -165,6 +166,7 @@ impl App {
             preferences: Default::default(),
             procedures: None,
             sectors: Default::default(),
+            plugins: Default::default(),
             language_at_next_start: i18n::language(),
             recent_recordings: Vec::new(),
             welcome: Default::default(),
@@ -187,6 +189,8 @@ impl App {
             app.take_procedures(Some(path));
         }
         control::sectors::load(&mut app);
+        let plugins_folder = eframe::storage_dir(osm::program().name).filter(|_| !automated).map(|folder| folder.join("plugins"));
+        crate::plugins::load(&mut app, &cc.egui_ctx, plugins_folder, args.plugins);
         args.maps.into_iter().rev().for_each(|path| control::sectors::add(&mut app, path));
         app.view.up_deg = app.preferences.north_deg(&app.chart);
         app.apply_preferences(&cc.egui_ctx);
@@ -557,6 +561,7 @@ impl App {
                 self.work.focus_command_line();
             }
             CommandPalette => self.work.search.open(),
+            Plugins => self.plugins.is_open = true,
             Preferences => self.preferences_open = true,
             Shortcuts => self.shortcuts_open = true,
             About => self.about_open = true,
@@ -680,7 +685,7 @@ impl App {
                     self.menu_groups(ui, &[&[AcknowledgeConflict], &[ToggleHistory, ToggleVectors, ReplaceLabels]]);
                 })
                 .response,
-                ui.menu_button(tr!("Tools"), |ui| self.menu_groups(ui, &[&[ToolSelect, ToolMeasure, ToolSeparation, ToolCircle], &[CommandLine]])).response,
+                ui.menu_button(tr!("Tools"), |ui| self.menu_groups(ui, &[&[ToolSelect, ToolMeasure, ToolSeparation, ToolCircle], &[CommandLine], &[Plugins]])).response,
                 ui.menu_button(tr!("Session"), |ui| self.menu_groups(ui, &[&[PlayPause, Slower, Faster], &[JumpBack, JumpForward], &[ForgetOrders]])).response,
                 ui.menu_button(tr!("Help"), |ui| self.menu_groups(ui, &[&[ShowWelcome, CommandPalette, Shortcuts], &[About]])).response,
             ];
@@ -698,7 +703,12 @@ impl App {
             let is_shown = !self.panels_hidden && self.panels().state(panel as usize).open;
             // one that has nothing to say of this recording is put aside
             let is_useful = crate::panels::has_something(self, panel);
-            if ui::bars::menu_line(ui, None, panel.title(), String::new(), is_useful, is_shown && is_useful).clicked() {
+            // an empty place for a plugin is nothing to choose
+            if panel.plugin_slot().is_some() && !is_useful {
+                continue;
+            }
+            let title = panel.plugin_slot().map_or_else(|| panel.title(), |slot| self.plugins.title(slot));
+            if ui::bars::menu_line(ui, None, title, String::new(), is_useful, is_shown && is_useful).clicked() {
                 if is_shown {
                     self.panels().toggle(panel as usize);
                 } else {
@@ -785,6 +795,7 @@ impl eframe::App for App {
             self.keeper.follow(session);
         }
         crate::work::follow_names(self);
+        crate::plugins::follow(self);
         if let Some(message) = self.keeper.message() {
             self.status = Some(message);
         }
@@ -825,6 +836,7 @@ impl eframe::App for App {
         self.about(&ctx);
         preferences::show(self, &ctx);
         crate::missing::show(self, &ctx);
+        crate::plugins::show(self, &ctx);
         views::save_dialog(self, &ctx);
         // those of the command line are for the recording that is being opened
         if !self.pending.is_empty() && !(self.is_automated() && self.opening.is_some()) {

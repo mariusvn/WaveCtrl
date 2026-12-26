@@ -256,6 +256,12 @@ Le programme seul ne dit jamais plus qu'« ami ». Suspect et hostile, c'est t
 
 **Radar > Radars** marque l'emplacement de vos radars. **Préférences > Les pistes bougent** choisit entre des pistes continues et des pistes qui sautent à chaque tour d'antenne, comme sur un vrai écran. Dans Étiquettes, le **…** du panneau Profil écrit un profil dans un fichier pour quelqu'un d'autre, ou ajoute celui qu'on vous a donné.
 
+## Plugins
+
+Un plugin ajoute des panneaux à WaveCtrl. C'est un seul fichier `.wasm`. **Outils > Plugins… > Ajouter un plugin…** le prend, puis **Allumer** le lance : lisez d'abord, en jaune, à quels sites il parle. Un plugin voit ce que vous voyez, jamais ce que vos radars ne voient pas ; il ne peut pas toucher à vos fichiers, et s'il échoue, il est arrêté et le radar continue. Quatre de leurs panneaux au plus s'affichent à la fois, dans Contrôle et dans Approche. Ils se déplacent, se ferment et partent sur un autre écran comme les autres.
+
+Deux viennent avec le code source : `plugins/closest-pairs`, et `plugins/tower-conditions`, l'écran d'une ancienne tour militaire. Sur celui-ci, un clic sur un vent, le calage, le plafond ou la visibilité ouvre une boîte de dialogue pour le régler ; un clic sur une piste, un circuit, les départs ou un équipement le fait changer d'état ; les flèches changent la lettre de l'ATIS, et **Runway**, en haut, suit le radar ou choisit un sens. Comment les compiler, et écrire le vôtre : [PLUGINS.md](PLUGINS.md) (en anglais).
+
 ## Vues et touches
 
 Une vue enregistrée garde l'endroit, le zoom, la rotation et les calques. Ctrl+1 à Ctrl+9 en enregistrent une, 1 à 9 y retournent, dans Contrôle et Débriefing. Sur un clavier français, pas besoin de Maj. Pour réduire l'interface, Ctrl et moins ne marche alors que sur le pavé numérique.
