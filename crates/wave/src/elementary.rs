@@ -76,6 +76,11 @@ pub(crate) fn atan(x: f64) -> f64 {
     4.0 * small * sum
 }
 
+pub(crate) fn asin(x: f64) -> f64 {
+    let x = x.clamp(-1.0, 1.0);
+    if x.abs() == 1.0 { HALF_PI.copysign(x) } else { atan(x / (1.0 - x * x).sqrt()) }
+}
+
 pub(crate) fn sin_deg(degrees: f64) -> f64 {
     sin_cos(degrees.to_radians()).0
 }
@@ -126,6 +131,11 @@ impl Draws {
     pub(crate) fn wait(&mut self) -> f64 {
         -ln(self.part())
     }
+
+    /// Mean 0 and standard deviation 1, never absurdly far.
+    pub(crate) fn error(&mut self) -> f64 {
+        (self.part() + self.part() - 1.0) * 6f64.sqrt()
+    }
 }
 
 pub(crate) fn part_of(word: u64) -> f64 {
@@ -146,6 +156,7 @@ mod tests {
             assert!((sine - x.sin()).abs() < 1e-14 && (cosine - x.cos()).abs() < 1e-14, "sin_cos {x}");
             let positive = x.exp();
             assert!((ln(positive) - x).abs() < 2e-14, "ln {positive}");
+            assert!((asin(x / 69.0) - (x / 69.0).asin()).abs() < 3e-14, "asin {x}");
         }
         assert_eq!((exp(0.0), ln(1.0), exp(-1e4)), (1.0, 0.0, 0.0));
         assert!((db(100.0) - 20.0).abs() < 1e-13 && (power(-30.0) - 1e-3).abs() < 1e-17 && (raised(2.0, 10.0) - 1024.0).abs() < 1e-11);
@@ -162,12 +173,13 @@ mod tests {
     fn draws_have_the_mean_and_the_spread_they_say() {
         let mut draws = Draws::new(7);
         let count = 100_000;
-        let (mut part, mut wait) = (0.0, 0.0);
+        let (mut part, mut wait, mut square) = (0.0, 0.0, 0.0);
         for _ in 0..count {
             part += draws.part();
             wait += draws.wait();
+            square += draws.error().powi(2);
         }
-        for (sum, expected) in [(part, 0.5), (wait, 1.0)] {
+        for (sum, expected) in [(part, 0.5), (wait, 1.0), (square, 1.0)] {
             assert!((sum / f64::from(count) - expected).abs() < 0.01);
         }
     }
