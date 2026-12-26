@@ -1,7 +1,8 @@
-//! What never changes during a replay, but for what a mission adds to it: the world, the radars of the side, the aircraft they look at.
+//! The world, the radars of the side and the aircraft that they look at: what never changes during a replay, but for what a mission adds.
 
 use crate::detection::{Antenna, Look};
-use crate::model::{Echo, RadarModel, Reason, echo_of, radar_model};
+use crate::model::{Echo, RadarModel, Reason, echo_of, radar_model, radar_models};
+use crate::plot::mix;
 use crate::scan::Beams;
 use crate::sites::{carried_antenna, is_during, station_on, working_periods};
 use picture::{RadarState, RadarStatus};
@@ -28,6 +29,8 @@ pub(crate) struct Flyer {
     /// Index in the recording.
     pub object: usize,
     pub echo: Echo,
+    /// See `Look::entropy`.
+    pub entropy: u64,
 }
 
 /// What never changes during a replay, but for what a mission adds to it.
@@ -44,19 +47,24 @@ impl Stage {
         let objects = &world.recording.objects;
         let mut sites = Vec::new();
         for station in world.stations.iter().filter(|station| station.side == side) {
-            let Some(model) = radar_model(&station.kind) else { continue };
-            let (carrier, periods, fixed_antenna) = match station.mount {
-                Mount::Fixed { .. } => (None, vec![(f64::NEG_INFINITY, f64::INFINITY)], crate::sites::antenna_at(&world, station, 0.0)),
+            let carrier = match station.mount {
+                Mount::Fixed { .. } => None,
                 Mount::Object { id, .. } => match objects.iter().position(|object| object.id == id) {
-                    Some(index) => (Some(index), working_periods(model, &objects[index]), None),
+                    Some(index) => Some(index),
                     None => continue,
                 },
             };
-            let beams = Beams::new(model.scan, model.turn_s, sites.len() as f64 * PHASE_STEP_DEG);
-            sites.push(Site { station: station.clone(), model, carrier, periods, fixed_antenna, beams });
+            for (model, station) in radars_of(station) {
+                let beams = Beams::new(model.scan, model.turn_s, sites.len() as f64 * PHASE_STEP_DEG);
+                let (periods, fixed_antenna) = match carrier {
+                    Some(index) => (working_periods(model, &objects[index]), None),
+                    None => (vec![(f64::NEG_INFINITY, f64::INFINITY)], crate::sites::antenna_at(&world, &station, 0.0)),
+                };
+                sites.push(Site { station, model, carrier, periods, fixed_antenna, beams });
+            }
         }
         let flyers = objects.iter().enumerate().filter(|(_, object)| is_flyer(object));
-        let flyers = flyers.map(|(index, object)| Flyer { id: object.id, object: index, echo: echo_of(object) }).collect();
+        let flyers = flyers.map(|(index, object)| Flyer { id: object.id, object: index, echo: echo_of(object), entropy: entropy_of(object) }).collect();
         let models = sites.iter().map(|site| site.model).collect();
         Stage { side, sites, models, flyers, world }
     }
@@ -87,16 +95,18 @@ impl Stage {
                 let echo = echo_of(object);
                 match self.flyers.iter_mut().find(|flyer| flyer.id == id) {
                     Some(flyer) => flyer.echo = echo,
-                    None => self.flyers.push(Flyer { id, object: index, echo }),
+                    None => self.flyers.push(Flyer { id, object: index, echo, entropy: entropy_of(object) }),
                 }
             }
             let is_known_site = || self.sites.iter().any(|site| site.carrier == Some(index));
             if object.side == Some(self.side) && let Some(model) = radar_model(&object.kind) && !is_known_site() {
-                let beams = Beams::new(model.scan, model.turn_s, self.sites.len() as f64 * PHASE_STEP_DEG);
                 let station = station_on(object, model, self.side);
                 world.stations.push(station.clone());
-                self.models.push(model);
-                self.sites.push(Site { station, model, carrier: Some(index), periods: Vec::new(), fixed_antenna: None, beams });
+                for (model, station) in radars_of(&station) {
+                    let beams = Beams::new(model.scan, model.turn_s, self.sites.len() as f64 * PHASE_STEP_DEG);
+                    self.models.push(model);
+                    self.sites.push(Site { station, model, carrier: Some(index), periods: Vec::new(), fixed_antenna: None, beams });
+                }
             }
         }
         // those of a radar aircraft change as it flies, and a destroyed radar stops
@@ -177,6 +187,8 @@ impl Stage {
         let site = &self.sites[radar];
         Look {
             time_s,
+            turn: site.beams.turn(time_s),
+            entropy: flyer.entropy,
             radar,
             station: &site.station,
             model: site.model,
@@ -187,6 +199,18 @@ impl Stage {
             terrain: &self.world.terrain,
         }
     }
+}
+
+/// Each radar of a station, with its name: that of the station, and its kind too when there are several.
+fn radars_of(station: &Station) -> Vec<(&'static RadarModel, Station)> {
+    let models: Vec<&RadarModel> = radar_models(&station.kind).collect();
+    let named = |model: &RadarModel| if models.len() > 1 { format!("{} {}", station.name, model.shown_as) } else { station.name.clone() };
+    models.iter().map(|&model| (model, Station { name: named(model), ..station.clone() })).collect()
+}
+
+fn entropy_of(object: &Object) -> u64 {
+    let Some(first) = object.samples.first() else { return 0 };
+    [first.time_s, first.position[0], first.position[1], first.altitude_m].into_iter().fold(0, |entropy, value| mix(entropy ^ value.to_bits()))
 }
 
 /// From when an object is another than it was known to be, once this piece of it is taken in.

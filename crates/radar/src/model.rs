@@ -52,11 +52,16 @@ impl RadarModel {
     }
 }
 
-/// The radar that stands for a DCS type, or for "Approach".
+/// The main radar that stands for a DCS type, or for "Approach".
 pub fn radar_model(kind: &str) -> Option<&'static RadarModel> {
+    radar_models(kind).next()
+}
+
+/// All of them: a ship carries several.
+pub(crate) fn radar_models(kind: &str) -> impl Iterator<Item = &'static RadarModel> {
     static TABLE: OnceLock<Vec<RadarModel>> = OnceLock::new();
     let table = TABLE.get_or_init(|| ron::from_str(RADARS).expect("a test reads data/radars.ron"));
-    table.iter().find(|model| model.kinds.iter().any(|known| known == kind))
+    table.iter().filter(move |model| model.kinds.iter().any(|known| known == kind))
 }
 
 /// Radar cross-section seen from three sides.

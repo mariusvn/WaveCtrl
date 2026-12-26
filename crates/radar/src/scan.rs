@@ -53,6 +53,16 @@ impl Beams {
         self.phase_deg + self.spacing_deg * (time_s / self.turn_s).fract()
     }
 
+    /// Turns since second 0.
+    pub fn turn(&self, time_s: f64) -> u64 {
+        (time_s / self.turn_s) as u64
+    }
+
+    /// How many beams go round at once.
+    pub fn count(&self) -> u32 {
+        if self.half_sector_deg.is_some() { 1 } else { (360.0 / self.spacing_deg) as u32 }
+    }
+
     /// Degrees from the nearest beam to a bearing: positive while the beam has not reached it.
     pub fn ahead_deg(&self, bearing_deg: f64, beam_deg: f64) -> f64 {
         (bearing_deg - beam_deg + self.spacing_deg / 2.0).rem_euclid(self.spacing_deg) - self.spacing_deg / 2.0

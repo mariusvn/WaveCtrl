@@ -1,7 +1,7 @@
 //! Does this radar see this aircraft now? One question, two answers to come: our model below, and DCS's own detection.
 
 use crate::model::{Echo, RadarModel, Reason};
-use crate::plot::{Heard, Plot, measure, merge_cells};
+use crate::plot::{Plot, measure, merge_cells};
 use crate::sight::{Ridge, drop_m, lowest_visible};
 use picture::geometry::{MPS_PER_KNOT, distance_m};
 use world::{Flat, Object, State, Station, Terrain};
@@ -33,6 +33,11 @@ pub struct Antenna {
 /// One radar whose beam passes over one aircraft.
 pub struct Look<'a> {
     pub time_s: f64,
+    /// Turns of the radar since second 0.
+    pub turn: u64,
+    /// What chance is drawn from, with the radar and the turn: a number that goes with this aircraft, made of where and when it was first
+    /// seen in the recording. It says nothing of the simulator's identifiers, and stays when old samples are dropped.
+    pub entropy: u64,
     /// Index of the radar on its side.
     pub radar: usize,
     pub station: &'a Station,
@@ -88,9 +93,25 @@ pub struct Neighbourhood {
 impl Neighbourhood {
     /// Those whose echoes may fall in one resolution cell.
     pub fn of_a_cell(model: &RadarModel) -> Neighbourhood {
-        // the largest errors of `plot::measure`, one each way, and a metre for the slant
-        Neighbourhood { across_deg: model.resolution_deg, along_m: model.resolution_m + 5.0 * model.error_range_m + 1.0 }
+        // the largest errors of `plot::measure`, one each way
+        Neighbourhood { across_deg: model.resolution_deg + 5.0 * model.error_bearing_deg, along_m: model.resolution_m + 5.0 * model.error_range_m }
     }
+}
+
+/// One beam of one radar goes clockwise from a bearing to another, over a tick or less.
+pub struct Sweep<'a> {
+    pub from_s: f64,
+    pub to_s: f64,
+    pub turn: u64,
+    pub from_deg: f64,
+    /// More than `from_deg`, and maybe more than 360.
+    pub to_deg: f64,
+    /// Index of the radar on its side.
+    pub radar: usize,
+    pub station: &'a Station,
+    pub model: &'a RadarModel,
+    pub antenna: Antenna,
+    pub terrain: &'a Terrain,
 }
 
 /// What a passage of the beam brought back.
@@ -108,7 +129,7 @@ pub struct Findings {
 /// What it answers must depend on what it is given alone, not on what it was asked before: a jump asks in any order, and several threads
 /// ask at once. Identifiers stop here: plots hold only what a radar measures.
 pub trait Detector: Send + Sync {
-    /// Does this radar see this aircraft now, all others left aside?
+    /// Does this radar see this aircraft now, all others and chance left aside? Debrief explains with it what is not seen.
     fn examine(&self, look: &Look) -> Answer;
 
     /// Which aircraft are given together to `observe`.
@@ -117,19 +138,29 @@ pub trait Detector: Send + Sync {
     }
 
     /// One beam of one radar passes over aircraft that are neighbours, each of another or of one between them: one look for each, in time
-    /// order, over less than two ticks. Unless it is said otherwise each is examined alone, and echoes of one resolution cell are one.
+    /// order, over a tick at most. Unless it is said otherwise each is examined alone, and echoes of one resolution cell are one. The plots
+    /// are made at the time of the looks.
     fn observe(&self, looks: &[Look], findings: &mut Findings) {
         let mut plots = Vec::with_capacity(looks.len());
         for (index, look) in looks.iter().enumerate() {
             let answer = self.examine(look);
             if answer.is_detected() {
                 findings.detected.push(index);
-                plots.push(measure(look, Heard::of(look, &answer)));
+                plots.push(measure(look, &answer));
             }
         }
         if let Some(look) = looks.first() {
             merge_cells(plots, look.model, &mut findings.plots);
         }
+    }
+
+    /// Plots made out of nothing while a beam goes over the ground, between the two moments of the sweep: none unless it is said otherwise.
+    fn false_plots(&self, _sweep: &Sweep, _plots: &mut Vec<Plot>) {}
+
+    /// How many of them to expect around that place, for each square metre and in one turn. It is what this radar is known to do there,
+    /// not what it just did. The tracker asks it of every plot.
+    fn false_plots_per_m2(&self, _radar: &Sweep, _slant_range_m: f64, _outwards: Flat) -> f64 {
+        0.0
     }
 }
 
@@ -225,6 +256,8 @@ mod tests {
         let state = State { position: [east_nm * METRES_PER_NM, 0.0], altitude_m, heading_deg, velocity_mps, ..State::default() };
         OurModel.examine(&Look {
             time_s: 0.0,
+            turn: 0,
+            entropy: 0,
             radar: 0,
             station: &station,
             model: radar_model("Approach").unwrap(),

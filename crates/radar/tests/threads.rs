@@ -1,7 +1,7 @@
 //! Same pictures whatever computes them: one thread or eight, played or jumped to, a recording or a mission that grows.
 
 use picture::Picture;
-use picture::geometry::{METRES_PER_NM, MPS_PER_KNOT, offset};
+use picture::geometry::{METRES_PER_NM, MPS_PER_KNOT, distance_m, offset};
 use radar::{Answer, Detector, Look, OurModel, Replay};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -112,7 +112,12 @@ fn the_past_of_a_mission_is_the_same_whether_it_was_looked_at_before_or_not() {
     assert!(sample_count(&looked_at) < count_before);
     let after = looked_at.picture_at(PAST_S);
     assert_eq!(after, left_alone.picture_at(PAST_S));
+    // chance does not depend on the samples left, and what they lost is small
     assert_eq!(after.tracks.len(), before.tracks.len());
+    for (track, former) in after.tracks.iter().zip(&before.tracks) {
+        assert_eq!((track.number, track.code), (former.number, former.code));
+        assert!(distance_m(track.position, former.position) < 30.0, "{track:?} instead of {former:?}");
+    }
 }
 
 /// As slow as a detection that would weigh every pulse.

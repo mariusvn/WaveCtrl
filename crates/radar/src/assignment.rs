@@ -1,7 +1,7 @@
 //! Which plot refreshes which track: all of them together, not each at its best. Of two aircraft that follow one another, the track of the
 //! first is often nearer to the plot of the second.
 
-/// A plot that may belong to a track, and what it costs to believe it.
+/// A plot that may belong to a track, and what it costs to believe it rather than to leave it alone: less than nothing when it is likely.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Edge {
     pub plot: usize,
@@ -12,32 +12,47 @@ pub(crate) struct Edge {
 /// Far more than any sum of real costs.
 const FORBIDDEN: f64 = 1e9;
 
-/// The pairs `(plot, track)` whose costs have the smallest sum, each plot and each track at most once; a plot left alone costs
-/// `alone_cost`, and no edge may cost more.
-pub(crate) fn cheapest(edges: &[Edge], alone_cost: f64) -> Vec<(usize, usize)> {
-    // nearly all of them are alone with one another
-    let is_disputed = |edge: &Edge| edges.iter().filter(|other| other.plot == edge.plot || other.track == edge.track).count() > 1;
-    let (disputed, plain): (Vec<Edge>, Vec<Edge>) = edges.iter().copied().partition(|edge| is_disputed(edge));
-    let mut pairs: Vec<(usize, usize)> = plain.iter().map(|edge| (edge.plot, edge.track)).collect();
-    if disputed.is_empty() {
-        return pairs;
+/// The pairs `(plot, track)` whose costs have the smallest sum, each plot and each track at most once. A plot left alone costs nothing:
+/// an edge that does not cost less than that is of no use.
+pub(crate) fn cheapest(edges: &[Edge]) -> Vec<(usize, usize)> {
+    let mut left: Vec<Edge> = edges.iter().copied().filter(|edge| edge.cost < 0.0).collect();
+    let mut pairs = Vec::new();
+    // each group that has something in common is a matter of its own, and nearly all are of one edge
+    while let Some(edge) = left.pop() {
+        let mut group = vec![edge];
+        let mut done = 0;
+        while let Some(known) = group.get(done).copied() {
+            let mut index = 0;
+            while index < left.len() {
+                if left[index].plot == known.plot || left[index].track == known.track {
+                    group.push(left.swap_remove(index));
+                } else {
+                    index += 1;
+                }
+            }
+            done += 1;
+        }
+        if group.len() == 1 { pairs.push((edge.plot, edge.track)) } else { pairs.extend(cheapest_of_group(&group)) }
     }
-    let plots = sorted(disputed.iter().map(|edge| edge.plot));
-    let tracks = sorted(disputed.iter().map(|edge| edge.track));
+    pairs
+}
+
+fn cheapest_of_group(edges: &[Edge]) -> impl Iterator<Item = (usize, usize)> {
+    let plots = sorted(edges.iter().map(|edge| edge.plot));
+    let tracks = sorted(edges.iter().map(|edge| edge.track));
     // after the tracks, one column for each plot, where it is alone
     let width = tracks.len() + plots.len();
     let mut costs = vec![FORBIDDEN; plots.len() * width];
     for row in 0..plots.len() {
-        costs[row * width + tracks.len() + row] = alone_cost;
+        costs[row * width + tracks.len() + row] = 0.0;
     }
-    for edge in &disputed {
+    for edge in edges {
         if let (Ok(row), Ok(column)) = (plots.binary_search(&edge.plot), tracks.binary_search(&edge.track)) {
             costs[row * width + column] = edge.cost;
         }
     }
     let chosen = columns_of_rows(&costs, plots.len(), width);
-    pairs.extend(chosen.into_iter().zip(&plots).filter_map(|(column, &plot)| Some((plot, *tracks.get(column)?))));
-    pairs
+    chosen.into_iter().zip(plots).filter_map(move |(column, plot)| Some((plot, *tracks.get(column)?)))
 }
 
 /// Each once.
@@ -103,8 +118,8 @@ mod tests {
     use super::*;
 
     fn sorted_pairs(edges: &[(usize, usize, f64)]) -> Vec<(usize, usize)> {
-        let edges: Vec<Edge> = edges.iter().map(|&(plot, track, cost)| Edge { plot, track, cost }).collect();
-        let mut pairs = cheapest(&edges, 16.0);
+        let edges: Vec<Edge> = edges.iter().map(|&(plot, track, cost)| Edge { plot, track, cost: cost - 16.0 }).collect();
+        let mut pairs = cheapest(&edges);
         pairs.sort_unstable();
         pairs
     }
@@ -120,6 +135,7 @@ mod tests {
     fn a_plot_stays_alone_rather_than_push_another_away() {
         assert_eq!(sorted_pairs(&[(0, 7, 1.0), (1, 7, 2.0), (5, 3, 15.0)]), [(0, 7), (5, 3)]);
         assert_eq!(sorted_pairs(&[(0, 7, 1.0), (1, 7, 2.0), (0, 8, 4.0)]), [(0, 8), (1, 7)]);
+        assert_eq!(sorted_pairs(&[(0, 7, 1.0), (1, 7, 2.0), (1, 8, 17.0)]), [(0, 7)]);
         assert!(sorted_pairs(&[]).is_empty());
     }
 }

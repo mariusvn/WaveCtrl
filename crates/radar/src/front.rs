@@ -3,11 +3,12 @@
 //! Plots never depend on tracks. Those of one radar during one block of ticks are a pure function of the stage: blocks are computed in any
 //! order, by several threads, ahead of the tracker, and those of late are kept.
 
-use crate::detection::{Antenna, Detector, Findings, Look};
+use crate::detection::{Antenna, Detector, Findings, Look, Sweep};
 use crate::plot::{Plot, plot_order};
 use crate::scan::{Beams, TICK_S};
+use crate::sight::drop_m;
 use crate::stage::Stage;
-use picture::geometry::bearing_deg;
+use picture::geometry::{bearing_deg, distance_m};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -34,6 +35,7 @@ struct Pass {
     flyer: usize,
     antenna: Antenna,
     state: State,
+    /// Along the ray.
     range_m: f64,
     bearing_deg: f64,
 }
@@ -141,6 +143,34 @@ impl<'a> Lookout<'a> {
         }
     }
 
+    fn sweep(&self, antenna: Antenna, from_s: f64, to_s: f64, beam: u32) -> Sweep<'a> {
+        let site = &self.stage.sites[self.radar];
+        let from_deg = self.beams.beam_deg(from_s) + self.beams.origin_deg(antenna.facing_deg) + self.beams.spacing_deg * beam as f64;
+        Sweep {
+            from_s,
+            to_s,
+            turn: self.beams.turn(from_s),
+            from_deg,
+            to_deg: from_deg + (to_s - from_s) / self.beams.turn_s * self.beams.spacing_deg,
+            radar: self.radar,
+            station: &site.station,
+            model: site.model,
+            antenna,
+            terrain: &self.stage.world.terrain,
+        }
+    }
+
+    /// Those of all its beams until `to_s`; before turning them there.
+    fn false_plots(&self, from_s: f64, to_s: f64, detector: &dyn Detector, plots: &mut Vec<Plot>) {
+        let Some(antenna) = self.antenna else { return };
+        for beam in 0..self.beams.count() {
+            let sweep = self.sweep(antenna, from_s, to_s, beam);
+            let known = plots.len();
+            detector.false_plots(&sweep, plots);
+            plots[known..].iter_mut().for_each(|plot| plot.false_per_m2 = detector.false_plots_per_m2(&sweep, plot.slant_range_m, plot.outwards) as f32);
+        }
+    }
+
     /// Exactly when the beam went over an aircraft between two moments, if it did. Judged at both ends, so that an aircraft is met once and
     /// only once whatever its movement.
     fn pass(&self, index: usize, from_s: f64, step_s: f64, to_s: f64) -> Option<Pass> {
@@ -166,8 +196,9 @@ impl<'a> Lookout<'a> {
         if !self.beams.covers(bearing_deg, antenna.facing_deg) {
             return None;
         }
-        let ground_m = picture::geometry::distance_m(antenna.position, state.position);
-        Some(Pass { time_s, flyer: index, range_m: ground_m, antenna, state, bearing_deg })
+        let ground_m = distance_m(antenna.position, state.position);
+        let range_m = ground_m.hypot(state.altitude_m - antenna.altitude_m - drop_m(ground_m));
+        Some(Pass { time_s, flyer: index, range_m, antenna, state, bearing_deg })
     }
 }
 
@@ -212,20 +243,22 @@ impl Stream {
         let step_count = lookout.beams.steps_in_a_tick();
         let step_s = TICK_S / step_count as f64;
         let already_waiting = self.waiting.len();
+        let start_s = tick as f64 * TICK_S;
+        let is_of_block = tick >= self.first_tick;
+        self.plots.extend(self.early.drain(..).filter(|_| is_of_block).map(|plot| (tick, plot)));
         let mut passed = Vec::new();
         for step in 0..step_count {
             let [from_s, to_s] = [step, step + 1].map(|step| (tick as f64 + step as f64 / step_count as f64) * TICK_S);
+            lookout.false_plots(from_s, to_s, detector, &mut self.early);
             lookout.turn_to(to_s, |index| passed.push(index));
             self.waiting.extend(passed.drain(..).filter_map(|index| lookout.pass(index, from_s, step_s, to_s)));
         }
         // nothing may depend on the order of the recording, which is that of the simulator's identifiers
         self.waiting[already_waiting..].sort_by(pass_order);
 
-        let start_s = tick as f64 * TICK_S;
-        let is_of_block = tick >= self.first_tick;
-        self.plots.extend(self.early.drain(..).filter(|_| is_of_block).map(|plot| (tick, plot)));
-        while self.waiting.first().is_some_and(|first| first.time_s < start_s) {
-            let neighbours = self.take_neighbours(lookout, detector);
+        let mut is_taken = vec![false; self.waiting.len()];
+        while let Some(first) = (0..self.waiting.len()).find(|&index| !is_taken[index]).filter(|&first| self.waiting[first].time_s < start_s) {
+            let neighbours = neighbours_of(first, &self.waiting, &mut is_taken, lookout, detector);
             let findings = look(lookout, detector, &neighbours);
             let (due, early): (Vec<Plot>, Vec<Plot>) = findings.plots.into_iter().partition(|plot| plot.time_s < start_s);
             self.early.extend(early);
@@ -236,37 +269,9 @@ impl Stream {
                 self.sightings.extend(findings.detected.iter().map(sighting));
             }
         }
+        let mut taken = is_taken.into_iter();
+        self.waiting.retain(|_| !taken.next().unwrap_or(false));
         self.next_tick = tick + 1;
-    }
-
-    /// Takes out the first one that waits, and whoever is near it, near them, and so on; no later than a tick after it, or a whole sky of
-    /// aircraft would hold together.
-    fn take_neighbours(&mut self, lookout: &Lookout, detector: &dyn Detector) -> Vec<Pass> {
-        let near = detector.neighbourhood(lookout.stage.sites[lookout.radar].model);
-        let (near_s, near_deg) = (lookout.beams.crossing_s(near.across_deg), lookout.beams.spacing_deg / 2.0);
-        let last_s = self.waiting[0].time_s + TICK_S;
-        let mut neighbours = vec![self.waiting.remove(0)];
-        let mut done = 0;
-        while let Some(centre) = neighbours.get(done).map(|pass| (pass.time_s, pass.range_m, pass.bearing_deg)) {
-            let (time_s, range_m, bearing_deg) = centre;
-            let is_near = |other: &Pass| {
-                (other.time_s - time_s).abs() <= near_s
-                    && (other.range_m - range_m).abs() <= near.along_m
-                    // another fixed array looks elsewhere at the same moment
-                    && ((other.bearing_deg - bearing_deg + 180.0).rem_euclid(360.0) - 180.0).abs() <= near_deg
-            };
-            let mut index = 0;
-            while index < self.waiting.len() && self.waiting[index].time_s <= last_s {
-                if is_near(&self.waiting[index]) {
-                    neighbours.push(self.waiting.remove(index));
-                } else {
-                    index += 1;
-                }
-            }
-            done += 1;
-        }
-        neighbours.sort_by(pass_order);
-        neighbours
     }
 
     fn of_tick<T>(items: &[(u64, T)], tick: u64) -> &[(u64, T)] {
@@ -275,11 +280,43 @@ impl Stream {
     }
 }
 
-fn look(lookout: &Lookout, detector: &dyn Detector, passes: &[Pass]) -> Findings {
+/// Of those that wait, one with whoever is near it, near them, and so on; no later than a tick after it, or a whole sky of aircraft would
+/// hold together.
+fn neighbours_of<'a>(first: usize, waiting: &'a [Pass], is_taken: &mut [bool], lookout: &Lookout, detector: &dyn Detector) -> Vec<&'a Pass> {
+    let near = detector.neighbourhood(lookout.stage.sites[lookout.radar].model);
+    let (near_s, near_deg) = (lookout.beams.crossing_s(near.across_deg), lookout.beams.spacing_deg / 2.0);
+    let are_near = |one: &Pass, other: &Pass| {
+        (other.time_s - one.time_s).abs() <= near_s
+            && (other.range_m - one.range_m).abs() <= near.along_m
+            // another fixed array looks elsewhere at the same moment
+            && ((other.bearing_deg - one.bearing_deg + 180.0).rem_euclid(360.0) - 180.0).abs() <= near_deg
+    };
+    let end = waiting.partition_point(|pass| pass.time_s <= waiting[first].time_s + TICK_S);
+    is_taken[first] = true;
+    let mut neighbours = vec![&waiting[first]];
+    let mut done = 0;
+    while let Some(centre) = neighbours.get(done).copied() {
+        for index in first..end {
+            if !is_taken[index] && are_near(centre, &waiting[index]) {
+                is_taken[index] = true;
+                neighbours.push(&waiting[index]);
+            }
+        }
+        done += 1;
+    }
+    neighbours.sort_by(|a, b| pass_order(a, b));
+    neighbours
+}
+
+fn look(lookout: &Lookout, detector: &dyn Detector, passes: &[&Pass]) -> Findings {
     let stage = lookout.stage;
     let looks: Vec<Look> = passes.iter().map(|pass| stage.look(lookout.radar, pass.antenna, &stage.flyers[pass.flyer], &pass.state, pass.time_s)).collect();
     let mut findings = Findings::default();
     detector.observe(&looks, &mut findings);
+    if let Some(first) = passes.first() {
+        let sweep = lookout.sweep(first.antenna, first.time_s, first.time_s, 0);
+        findings.plots.iter_mut().for_each(|plot| plot.false_per_m2 = detector.false_plots_per_m2(&sweep, plot.slant_range_m, plot.outwards) as f32);
+    }
     findings
 }
 
@@ -417,5 +454,130 @@ impl Work<'_> {
 
     pub fn complete(&self) {
         self.while_following(|work| while work.take_one() {});
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detection::OurModel;
+    use crate::model::{RadarModel, radar_model};
+    use crate::scan::Scan;
+    use picture::geometry::offset;
+    use std::sync::Arc;
+    use world::{Mount, ObjectId, Recording, Side, Station, Terrain, World};
+
+    /// One radar at the origin, and aircraft that fly past all around it.
+    fn stage(scan: Scan, turn_s: f64) -> Stage {
+        let model = RadarModel { scan, turn_s, slowest_kt: 0.0, ..radar_model("Approach").unwrap().clone() };
+        let aircraft = |index: u64| {
+            let from = offset([0.0, 0.0], index as f64 * 37.0, 20_000.0 + index as f64 * 1000.0);
+            let sample = |step: u32| Sample::new(step as f64 * 10.0, [from[0] + 1500.0 * step as f64, from[1]], 4000.0, 90.0);
+            Object { id: ObjectId(index), kind: "Su-27".into(), tags: vec!["Air".into()], samples: (0..7).map(sample).collect(), ..Object::default() }
+        };
+        let station = Station { name: "Test".into(), kind: "Approach".into(), mount: Mount::Fixed { position: [0.0, 0.0], mast_m: 25.0 }, side: Side::Blue };
+        let recording = Recording { duration_s: 60.0, objects: (0..10).map(aircraft).collect(), ..Recording::default() };
+        let mut stage = Stage::new(Arc::new(World { recording, terrain: Terrain::flat(), stations: vec![station], airports: Vec::new() }), Side::Blue);
+        // a test is the only place where a radar is not of the table
+        let model: &'static RadarModel = Box::leak(Box::new(model));
+        stage.sites[0].model = model;
+        stage.sites[0].beams = Beams::new(scan, turn_s, 77.0);
+        stage
+    }
+
+    fn streams(stage: &Stage, detector: &dyn Detector, until_tick: u64) -> Vec<Stream> {
+        let blocks = 0..until_tick.div_ceil(BLOCK_TICKS);
+        let mut streams: Vec<Stream> = blocks.map(Stream::new).collect();
+        streams.iter_mut().for_each(|stream| assert!(stream.advance(stage, detector, 0, until_tick, None)));
+        streams
+    }
+
+    #[test]
+    fn every_kind_of_radar_meets_each_aircraft_once_a_turn() {
+        for (scan, turn_s) in [(Scan::Turning, 4.8), (Scan::Turning, 1.0), (Scan::AllAround, 2.0), (Scan::AllAround, 0.5)] {
+            let stage = stage(scan, turn_s);
+            let streams = streams(&stage, &OurModel, 150);
+            for flyer in 0..stage.flyers.len() {
+                let met_s: Vec<f64> = streams.iter().flat_map(|stream| &stream.sightings).filter(|(_, sighting)| sighting.flyer == flyer).map(|(_, sighting)| sighting.time_s).collect();
+                let turns = 60.0 / turn_s;
+                assert!((met_s.len() as f64 - turns).abs() <= 2.0, "{scan:?} in {turn_s} s: aircraft {flyer} met {} times", met_s.len());
+                assert!(met_s.windows(2).all(|pair| (pair[1] - pair[0] - turn_s).abs() < turn_s / 4.0), "{scan:?} in {turn_s} s: {met_s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fixed_array_sees_nothing_behind_it() {
+        let stage = stage(Scan::Sector { width_deg: 120.0 }, 2.0);
+        let streams = streams(&stage, &OurModel, 150);
+        let bearings_deg: Vec<f64> = streams.iter().flat_map(|stream| &stream.plots).map(|(_, plot)| bearing_deg([0.0, 0.0], plot.outwards)).collect();
+        assert!(bearings_deg.len() > 50 && bearings_deg.iter().all(|&bearing_deg| !(61.0..299.0).contains(&bearing_deg)), "{bearings_deg:?}");
+    }
+
+    /// Tells how many aircraft are given together, and makes a false plot at each sweep.
+    struct Counting;
+
+    impl Detector for Counting {
+        fn examine(&self, look: &Look) -> crate::detection::Answer {
+            OurModel.examine(look)
+        }
+
+        fn neighbourhood(&self, _model: &RadarModel) -> crate::detection::Neighbourhood {
+            crate::detection::Neighbourhood { across_deg: 40.0, along_m: 1500.0 }
+        }
+
+        fn observe(&self, looks: &[Look], findings: &mut Findings) {
+            OurModel.observe(looks, findings);
+            findings.plots.iter_mut().for_each(|plot| plot.chance = looks.len() as f32);
+        }
+
+        fn false_plots(&self, sweep: &Sweep, plots: &mut Vec<Plot>) {
+            let (east, north) = sweep.from_deg.to_radians().sin_cos();
+            let any = Look {
+                time_s: sweep.from_s,
+                turn: sweep.turn,
+                entropy: 0,
+                radar: sweep.radar,
+                station: sweep.station,
+                model: sweep.model,
+                antenna: sweep.antenna,
+                aircraft: &Object::default(),
+                state: &State { position: [east * 9000.0, north * 9000.0], ..State::default() },
+                echo: crate::model::Echo { nose_m2: 1.0, side_m2: 1.0, tail_m2: 1.0 },
+                terrain: sweep.terrain,
+            };
+            plots.push(Plot { chance: 0.0, ..crate::plot::measure(&any, &crate::detection::Answer { echo: Ok(()), has_answered: false }) });
+        }
+
+        fn false_plots_per_m2(&self, _radar: &Sweep, slant_range_m: f64, _outwards: Flat) -> f64 {
+            if slant_range_m < 10_000.0 { 0.5 } else { 0.0 }
+        }
+    }
+
+    #[test]
+    fn neighbours_are_given_together_and_false_plots_come_with_their_density() {
+        let stage = stage(Scan::Turning, 4.8);
+        let streams = streams(&stage, &Counting, 150);
+        let plots: Vec<&Plot> = streams.iter().flat_map(|stream| &stream.plots).map(|(_, plot)| plot).collect();
+        let (made_up, true_ones): (Vec<&Plot>, Vec<&Plot>) = plots.into_iter().partition(|plot| plot.chance == 0.0);
+        // one at each tick, whichever block it is in; those of the last one are not given yet
+        assert_eq!(made_up.len(), 149);
+        assert!(made_up.iter().all(|plot| plot.false_per_m2 == 0.5) && true_ones.iter().all(|plot| plot.false_per_m2 == 0.0));
+        // 37 degrees and a kilometre apart, each with the next
+        assert!(true_ones.iter().any(|plot| plot.chance > 1.0));
+    }
+
+    /// Computed in one go, or tick after tick as a mission does.
+    #[test]
+    fn a_block_is_the_same_in_pieces() {
+        let stage = stage(Scan::Turning, 4.8);
+        let whole = streams(&stage, &Counting, 150);
+        for (number, whole) in whole.iter().enumerate() {
+            let mut pieces = Stream::new(number as u64);
+            for tick in (number as u64 * BLOCK_TICKS..).take(BLOCK_TICKS as usize) {
+                pieces.advance(&stage, &Counting, 0, tick + 1, None);
+            }
+            assert_eq!((&pieces.plots, pieces.sightings.len()), (&whole.plots, whole.sightings.len()));
+        }
     }
 }
