@@ -17,6 +17,7 @@ pub use study::{Truth, passes, study};
 pub use video::{TurnOfVideo, beam, turn_of_video, video};
 pub use wave_cut::wave_cut;
 
+use crate::model::Reason;
 use picture::Flat;
 
 /// What one looks at with a radar.
@@ -169,6 +170,8 @@ pub enum Term {
     Elevation,
     Aircraft,
     Losses,
+    /// What the filters take of it with the echoes of the ground: not in `EchoStudy::budget`, which ends before them.
+    Filters,
 }
 
 /// One turn of the radar over an aircraft.
@@ -179,6 +182,21 @@ pub struct Pass {
     pub strength_db: f32,
     pub needed_db: f32,
     pub is_seen: bool,
+    /// None when it was seen.
+    pub miss: Option<Miss>,
+}
+
+/// Why a turn did not see an aircraft: its strength is not always what failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Miss {
+    /// Under the threshold.
+    Weak,
+    /// Taken away with what does not move.
+    Still,
+    /// Out of the volume that the radar watches.
+    Outside,
+    /// Strong enough, and yet no plot came out of it.
+    NoCrossing,
 }
 
 /// All that one radar has to do with one aircraft: the truth, for recordings alone.
@@ -203,6 +221,10 @@ pub struct EchoStudy {
     pub noise_dbm: f64,
     /// Of one pulse, over the noise.
     pub pulse_db: f64,
+    /// What the filters then take away with the ground: an echo that does not move goes with it.
+    pub taken_db: f64,
+    /// Why it is seen less than every other turn; none when it is seen.
+    pub reason: Option<Reason>,
     /// In one turn, 0 to 1.
     pub chance: f64,
     /// The last ones, the oldest first.
@@ -221,11 +243,12 @@ pub struct Attempts {
 }
 
 impl Attempts {
-    /// What the echo lacks in the mean, in decibels.
+    /// What the echo lacks, in decibels, in the mean of the turns when its strength is what failed; none without such a turn.
     pub fn missing_db(&self) -> Option<f64> {
-        let count = self.passes.len() as f64;
-        let missing_db = self.passes.iter().map(|pass| f64::from(pass.needed_db - pass.strength_db)).sum::<f64>() / count;
-        (count > 0.0).then_some(missing_db.max(0.0))
+        let weak = || self.passes.iter().filter(|pass| pass.miss == Some(Miss::Weak));
+        let count = weak().count() as f64;
+        let missing_db = weak().map(|pass| f64::from(pass.needed_db - pass.strength_db)).sum::<f64>();
+        (count > 0.0).then(|| missing_db / count)
     }
 }
 

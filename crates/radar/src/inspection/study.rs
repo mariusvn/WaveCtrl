@@ -3,8 +3,8 @@
 
 use super::site::Passage;
 use super::video::Ground;
-use super::{EchoStudy, Measured, Pass, RangeDoppler, Term};
-use crate::engine::{Machine, Passing, machine, pass, with_returns};
+use super::{EchoStudy, Measured, Miss, Pass, RangeDoppler, Term};
+use crate::engine::{EVEN_CHANCE, Machine, Passing, machine, pass, why, with_returns};
 use crate::plot::Plot;
 use picture::geometry::{METRES_PER_FOOT, bearing_deg};
 use wave::ground::near_gain;
@@ -27,20 +27,30 @@ fn played(terrain: &Terrain, passage: &Passage) -> Passing {
 }
 
 fn as_pass(passage: &Passage, passing: &Passing) -> Pass {
-    let machine = machine(passage.post.model.radar);
-    let needed_db = f64::from(machine.receiver.video_threshold_db());
+    let (radar, met) = (passage.post.model.radar, &passing.met);
+    let machine = machine(radar);
     let is_seen = passing.heard.as_ref().is_some_and(|heard| heard.is_seen);
-    let (strength_db, needed_db) = match &passing.heard {
-        // what was played: what a crossing had, and what it needed
-        Some(heard) if is_seen => (heard.evidence.signal_db.max(heard.evidence.threshold_db), heard.evidence.threshold_db),
-        Some(heard) => (heard.evidence.signal_db.min(heard.evidence.threshold_db - 0.1), heard.evidence.threshold_db),
-        // too weak to be worth it: what is expected
-        None => {
-            let strength = passing.met.mean_strength(machine, passage.post.model.radar);
-            (machine.receiver.filtered_db(strength, passing.met.ground, Some(passing.met.away_mps)).min(needed_db - 0.1), needed_db)
-        }
+    let is_still = met.is_taken_as_still(machine, radar);
+    // too weak to be played, or taken away: what is expected
+    let expected_db = || machine.receiver.filtered_db(met.mean_strength(machine, radar), met.ground, Some(met.away_mps));
+    let (strength_db, needed_db) = match passing.heard.as_ref().map(|heard| heard.evidence) {
+        Some(evidence) if is_seen => (evidence.signal_db.max(evidence.threshold_db), evidence.threshold_db),
+        Some(evidence) if !is_still => (evidence.signal_db, evidence.threshold_db),
+        Some(evidence) => (expected_db(), evidence.threshold_db),
+        None => (expected_db(), f64::from(machine.receiver.video_threshold_db())),
     };
-    Pass { time_s: passage.time_s, strength_db: strength_db as f32, needed_db: needed_db as f32, is_seen }
+    let miss = if is_seen {
+        None
+    } else if met.is_outside() {
+        Some(Miss::Outside)
+    } else if is_still {
+        Some(Miss::Still)
+    } else if strength_db < needed_db {
+        Some(Miss::Weak)
+    } else {
+        Some(Miss::NoCrossing)
+    };
+    Pass { time_s: passage.time_s, strength_db: strength_db as f32, needed_db: needed_db as f32, is_seen, miss }
 }
 
 /// Each turn of one radar over an aircraft.
@@ -57,6 +67,10 @@ pub fn study(terrain: &Terrain, radar_index: usize, passages: &[Passage], truth:
     let model = last.post.model;
     let machine = machine(model.radar);
     let budget = budget(machine, model.radar, &passing);
+    let (met, radar) = (&passing.met, model.radar);
+    let chance = met.chance(machine, radar);
+    let filters_db = machine.receiver.filter_loss_db(met.ground, met.away_mps).max(0.0);
+    let taken_db = if met.is_taken_as_still(machine, radar) { filters_db.max(radar.best_improvement_db) } else { filters_db };
     let received_dbm = budget.iter().map(|(_, decibels)| decibels).sum::<f64>();
     let noise_dbm = machine.receiver.noise_dbm();
     Some(EchoStudy {
@@ -73,7 +87,9 @@ pub fn study(terrain: &Terrain, radar_index: usize, passages: &[Passage], truth:
         received_dbm,
         noise_dbm,
         pulse_db: received_dbm - noise_dbm,
-        chance: passing.met.chance(machine, model.radar),
+        taken_db,
+        reason: (chance < EVEN_CHANCE).then(|| why(&last.look(terrain), machine, met)),
+        chance,
         passes,
         measured: passing.plot.as_ref().map(measured),
         speeds: Some(speeds(terrain, last)),

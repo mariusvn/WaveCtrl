@@ -306,6 +306,9 @@ fn why(app: &mut App, ui: &mut Ui) {
         let cause = words::cause(reason, |time_s| session.short_clock(time_s));
         let missing = match reason.missing_db().or_else(|| attempts_of(radar)?.missing_db()) {
             _ if is_dead => Cell::weak(tr!("nothing")),
+            // its strength is not what fails
+            _ if matches!(reason, Reason::TooSlow { is_hovering: true, .. }) => Cell::weak(tr!("does not move")),
+            _ if matches!(reason, Reason::TooSlow { .. }) => Cell::weak(tr!("too slow")),
             Some(missing_db) => Cell::new(tr!("{strength} dB", strength = missing_db.round())),
             // out of its volume, or not worked out yet
             None => Cell::new(""),

@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What every graphics card accepts.
 const LARGEST_SIDE: usize = 8192;
+/// Half of the depth of the smallest echo on the screen.
+const SPOT_POINTS: f64 = 3.0;
 /// The turn under way and the one before.
 pub(crate) const BYTES_PER_TEXEL: usize = 2;
 
@@ -115,7 +117,7 @@ pub(crate) struct Uniforms {
     strength: f32,
     kind: u32,
     levels: f32,
-    padding: f32,
+    spot_m: f32,
     color: [f32; 4],
     second_color: [f32; 4],
 }
@@ -145,7 +147,7 @@ impl PolarLayer {
             strength,
             kind,
             levels: data.levels.len() as f32,
-            padding: 0.0,
+            spot_m: (view.metres_per_point * SPOT_POINTS) as f32,
             color: rgba(color),
             second_color: rgba(second_color),
         }

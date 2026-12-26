@@ -27,7 +27,7 @@ const HOVERING_KT: f64 = 20.0;
 /// An echo with less chance than this to be seen is not worth playing its pulses.
 const SURELY_NOT: f64 = 1e-3;
 /// Seen from there, an aircraft is seen more often than not.
-const EVEN_CHANCE: f64 = 0.5;
+pub(crate) const EVEN_CHANCE: f64 = 0.5;
 /// A detection farther than this from any aircraft, in cells and in beams, is not made by one: see `is_without_aircraft`.
 const FARTHEST_CELLS: f64 = 3.0;
 const FARTHEST_BEAMS: f64 = 1.0;
@@ -185,6 +185,16 @@ impl Met {
     /// Left out for being slow, whatever its echo.
     pub fn is_rejected(&self, radar: &wave::Radar) -> bool {
         self.away_mps.abs() < radar.rejected_below_kt * MPS_PER_KNOT
+    }
+
+    /// Taken away for not moving, however strong its echo is.
+    pub fn is_taken_as_still(&self, machine: &Machine, radar: &wave::Radar) -> bool {
+        self.is_still(machine) || self.is_rejected(radar)
+    }
+
+    /// Where the radar does not look, or listens no more.
+    pub fn is_outside(&self) -> bool {
+        self.volume.is_err()
     }
 
     /// Of being seen in one turn, whatever it does from turn to turn.
@@ -767,7 +777,7 @@ fn bell(key: u64) -> f64 {
 }
 
 /// Of an echo that is not seen every other turn: the first of these that would be enough to lose it.
-fn why(look: &Look, machine: &Machine, met: &Met) -> Reason {
+pub(crate) fn why(look: &Look, machine: &Machine, met: &Met) -> Reason {
     if let Err(reason) = met.volume {
         return reason;
     }

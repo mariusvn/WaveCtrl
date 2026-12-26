@@ -44,7 +44,7 @@ impl Default for RawVideo {
 /// More would hide the labels: the brightest echo covers less than half of the ground.
 const STRONGEST: f32 = 0.45;
 /// Once filtered, echoes are few and small: they may be brighter.
-const STRONGEST_FILTERED: f32 = 0.75;
+const STRONGEST_FILTERED: f32 = 1.2;
 
 impl RawVideo {
     pub fn within_limits(self) -> RawVideo {

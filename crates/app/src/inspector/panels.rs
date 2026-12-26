@@ -6,6 +6,7 @@ use crate::app::App;
 use crate::charts;
 use crate::control::draw;
 use crate::control::radars::kind_text;
+use crate::debrief::words;
 use crate::mode::Panel;
 use crate::widgets::{self, Cell, Column, GOOD};
 use egui::scroll_area::ScrollBarVisibility;
@@ -13,7 +14,8 @@ use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec
 use i18n::tr;
 use picture::geometry::{METRES_PER_NM, MPS_PER_KNOT, bearing_deg, distance_m};
 use picture::{RadarState, RadarStatus};
-use radar::inspection::{self, EchoStudy, Pass, Term};
+use radar::Reason;
+use radar::inspection::{self, EchoStudy, Miss, Pass, Term};
 use ui::icons::{self, icon};
 use ui::theme;
 
@@ -277,20 +279,38 @@ fn term_text(term: Term) -> &'static str {
         Term::Elevation => tr!("Height in the beam"),
         Term::Aircraft => tr!("Size of the aircraft"),
         Term::Losses => tr!("Losses in the radar"),
+        Term::Filters => tr!("Taken away with the ground"),
+    }
+}
+
+/// In one line, why it is seen or not.
+fn verdict(app: &App, study: &EchoStudy) -> String {
+    let radar = super::radars(app).get(study.radar).map(|radar| radar.name.as_str()).unwrap_or_default();
+    match &study.reason {
+        None => tr!("Seen at most turns").to_string(),
+        // the sentence is about all radars
+        Some(reason @ Reason::OutOfRange { .. }) => words::short(reason).to_string(),
+        Some(reason) => words::sentence(reason, radar),
     }
 }
 
 fn strength(app: &App, ui: &mut Ui) {
     let Some(study) = study(app) else { return nothing(ui) };
     const ROW: f32 = 23.0;
-    ui.add_space(6.0);
+    ui.add_space(4.0);
+    let (row, response) = draw::row(ui, 22.0, Sense::hover());
+    let verdict = verdict(app, study);
+    let color = if study.reason.is_none() { GOOD } else { theme::ERROR };
+    draw::put(ui, pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, draw::cut(ui, &verdict, draw::body(), color, row.width() - 17.0));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &verdict));
+    let terms: Vec<(Term, f64)> = study.budget.iter().copied().chain([(Term::Filters, -study.taken_db)]).collect();
     // each bar starts where the one before ended
     let mut ends = vec![0.0];
-    for (_, decibels) in &study.budget {
+    for (_, decibels) in &terms {
         ends.push(ends[ends.len() - 1] + decibels);
     }
     let (least, most) = (ends.iter().copied().fold(0.0, f64::min), ends.iter().copied().fold(0.0, f64::max));
-    for (i, &(term, decibels)) in study.budget.iter().enumerate() {
+    for (i, &(term, decibels)) in terms.iter().enumerate() {
         let (row, _) = draw::row(ui, ROW, Sense::hover());
         let middle = row.center().y;
         let value = if i == 0 { i18n::format_decimal(decibels, 0) } else { charts::signed(decibels, if decibels.abs() < 9.95 { 1 } else { 0 }) };
@@ -301,7 +321,7 @@ fn strength(app: &App, ui: &mut Ui) {
         let (from, to) = (x(ends[i]), x(ends[i + 1]));
         let bar = Rect::from_x_y_ranges(from.min(to)..=from.max(to).max(from.min(to) + 2.0), middle - 6.0..=middle + 6.0);
         ui.painter().rect_filled(bar, 2.0, if decibels < 0.0 { charts::GREY } else { charts::BLUE });
-        if i + 1 < study.budget.len() {
+        if i + 1 < terms.len() {
             ui.painter().vline(to, middle + 7.0..=middle + ROW - 7.0, Stroke::new(1.0_f32, theme::DISABLED));
         }
     }
@@ -315,7 +335,7 @@ fn strength(app: &App, ui: &mut Ui) {
     for (name, value, color) in [
         (tr!("Received"), tr!("{power} dBm", power = decibels(study.received_dbm)), charts::BRIGHT),
         (tr!("Noise of the receiver"), tr!("{power} dBm", power = decibels(study.noise_dbm)), theme::MENU_TEXT),
-        (tr!("One pulse over the noise"), tr!("{strength} dB", strength = decibels(study.pulse_db)), judged(study.pulse_db > 0.0)),
+        (tr!("One pulse over the noise"), tr!("{strength} dB", strength = decibels(study.pulse_db)), if study.pulse_db > 0.0 { theme::MENU_TEXT } else { theme::ERROR }),
         (tr!("Chance to be seen each turn"), tr!("{chance} %", chance = chance), judged(chance >= 50.0)),
     ] {
         let (row, _) = draw::row(ui, 22.0, Sense::hover());
@@ -380,58 +400,15 @@ pub fn draw_pass(ui: &Ui, top: egui::Pos2, foot: f32, is_seen: bool) {
     }
 }
 
-/// "09:42:14: 27 dB, 13 needed".
+/// "09:42:14: 27 dB, 13 needed", and why it was not seen when that does not tell.
 pub fn pass_text(session: &crate::session::Session, pass: &Pass) -> String {
     let [strength, needed] = [pass.strength_db, pass.needed_db].map(|decibels| charts::signed(decibels.into(), 0).trim_start_matches('+').to_string());
-    tr!("{time}: {strength} dB, {needed} needed", time = session.clock(pass.time_s), strength = strength, needed = needed)
-}
-
-// ---------------- measures ----------------
-
-/// What the last plot said. While a mission goes on, where the track is, without the errors of one radar.
-fn measures(app: &App, ui: &mut Ui) {
-    let columns = [Column::left(tr!("Measure"), 117.0), Column::right(tr!("Value"), 92.0), Column::right(tr!("Error"), 171.0)];
-    let unknown = |why: &str| [Cell::weak(tr!("not measured")), Cell::weak(why)];
-    let Some(radar) = super::radars(app).get(app.inspector.radar) else { return };
-    let why_no_altitude = if radar.measures_altitude { String::new() } else { tr!("2D radar").to_string() };
-    let rows = if let Some(study) = study(app) {
-        let Some(measured) = &study.measured else { return ui::panels::message(ui, tr!("Not seen in the last turn: nothing is measured")) };
-        let error_nm = i18n::format_decimal(measured.error_distance_m / METRES_PER_NM, 2);
-        let speed = measured.closing_mps.map_or_else(
-            || unknown(""),
-            |(closing_mps, error_mps)| {
-                let error = tr!("± {error} kt", error = (error_mps / MPS_PER_KNOT).round());
-                [Cell::new(tr!("{speed} kt", speed = charts::signed(closing_mps / MPS_PER_KNOT, 0).trim_start_matches('+'))), Cell::weak(error)]
-            },
-        );
-        let altitude = measured.altitude_ft.map_or_else(|| unknown(&why_no_altitude), |(altitude_ft, error_ft)| [Cell::new(widgets::feet(altitude_ft)), Cell::weak(tr!("± {error} ft", error = i18n::group_digits(error_ft.round() as i64)))]);
-        let code = measured.code.map_or_else(|| [Cell::weak(tr!("no answer")), Cell::new("")], |code| [Cell::new(format!("{code:04}")), Cell::new("")]);
-        vec![
-            (tr!("Distance"), [Cell::new(charts::miles(measured.distance_m)), Cell::weak(tr!("± {error} NM", error = error_nm))]),
-            (tr!("Bearing"), [Cell::new(precise_bearing(app, measured.bearing_deg)), Cell::weak(format!("± {}°", i18n::format_decimal(measured.error_bearing_deg, 2)))]),
-            (tr!("Speed towards it"), speed),
-            (tr!("Altitude"), altitude),
-            (tr!("Code"), code),
-        ]
-    } else {
-        let Some(Aim::Track(number)) = app.inspector.aim else { return nothing(ui) };
-        let (Some(contact), Some(place)) = (contact_of(app, number), target_place(app)) else { return nothing(ui) };
-        let altitude = contact.track.altitude_ft.map_or_else(|| unknown(&why_no_altitude), |altitude_ft| [Cell::new(widgets::feet(altitude_ft)), Cell::new("")]);
-        let code = contact.track.code.map_or_else(|| [Cell::weak(tr!("no answer")), Cell::new("")], |code| [Cell::new(format!("{code:04}")), Cell::new("")]);
-        vec![
-            (tr!("Distance"), [Cell::new(charts::miles(distance_m(radar.position, place))), Cell::new("")]),
-            (tr!("Bearing"), [Cell::new(bearing_text(app, bearing_deg(radar.position, place))), Cell::new("")]),
-            (tr!("Altitude"), altitude),
-            (tr!("Code"), code),
-        ]
+    let text = tr!("{time}: {strength} dB, {needed} needed", time = session.clock(pass.time_s), strength = strength, needed = needed);
+    let why = match pass.miss {
+        None | Some(Miss::Weak) => return text,
+        Some(Miss::Still) => tr!("taken away with what does not move"),
+        Some(Miss::Outside) => tr!("where the radar does not look"),
+        Some(Miss::NoCrossing) => tr!("lost among its neighbours or the noise"),
     };
-    let rows: Vec<Vec<Cell>> = rows.into_iter().map(|(name, [value, error])| vec![Cell::new(name), value, error]).collect();
-    widgets::table(ui, &columns, &rows, None);
-}
-
-/// "354.9°", magnetic.
-fn precise_bearing(app: &App, bearing_deg: f64) -> String {
-    let tenths = ((bearing_deg - app.chart.variation_deg).rem_euclid(360.0) * 10.0).round() as u32 % 3600;
-    let tenths = if tenths == 0 { 3600 } else { tenths };
-    format!("{}°", i18n::format_decimal(f64::from(tenths) / 10.0, 1))
+    format!("{text}\n{why}")
 }
