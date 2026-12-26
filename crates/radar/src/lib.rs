@@ -12,6 +12,7 @@ mod plot;
 mod replay;
 mod sight;
 mod sites;
+mod stand;
 mod surface;
 mod tracker;
 
@@ -20,6 +21,7 @@ pub use model::{Echo, RadarModel, Reason, TABLES, echo_of, radar_model};
 pub use replay::{Hidden, Replay};
 pub use sight::{Cover, ProfilePoint, Ridge, Sight, coverage, echo_heights_m, lowest_visible, sight_profile};
 pub use sites::{antenna_at, stations};
+pub use stand::{Posting, Stand, postings, prepare};
 
 /// Add one when a change of the code may give a track another number, for the same recording, terrain, radars and `TABLES`: orders kept
 /// about numbered tracks would then name other aircraft.

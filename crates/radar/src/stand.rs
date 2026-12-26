@@ -1,0 +1,243 @@
+//! A radar that stands somewhere, and the ground that it sees from there: made once, for whoever looks through it.
+
+use crate::detection::Antenna;
+use picture::geometry::distance_m;
+use std::num::NonZero;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use wave::chance;
+use wave::ground::{FalsePlot, Ground, Level, Plan, Reflectivity, SECTORS, Site, Wind};
+use world::{Flat, Mount, Object, Terrain, World};
+
+/// A radar has moved once it is this far from where it stood: more than what a recording wavers by, less than what changes its ground.
+const MOVED_M: f64 = 25.0;
+/// What moved stands again once it has not moved for so long.
+const SETTLED_S: f64 = 60.0;
+
+/// One radar of the table where it is: at one place, or on what flies or sails.
+pub struct Stand {
+    pub radar: &'static wave::Radar,
+    /// None for a radar that moves.
+    pub antenna: Option<Antenna>,
+    /// Of what is drawn by chance for this radar.
+    pub key: u64,
+    terrain: Terrain,
+    wind: Wind,
+    pulse_level_db: f64,
+    reflectivity: Reflectivity,
+    ground: OnceLock<Ground>,
+}
+
+/// The terrain as the engine asks for it.
+struct Land<'a>(&'a Terrain);
+
+impl wave::ground::Terrain for Land<'_> {
+    #[inline]
+    fn height_m(&self, place: Flat) -> f64 {
+        self.0.height_m(place)
+    }
+
+    #[inline]
+    fn slope_deg(&self, place: Flat) -> f64 {
+        self.0.slope_deg(place)
+    }
+
+    #[inline]
+    fn is_sea(&self, place: Flat) -> bool {
+        self.0.is_sea(place)
+    }
+}
+
+impl Stand {
+    /// The one that everybody shares: it is made if nobody holds it. `place` is that of the antenna, or for a radar that moves (`moves`)
+    /// where it was first. `pulse_level_db`: see `wave::ground::Site`.
+    pub fn shared(radar: &'static wave::Radar, place: Antenna, moves: bool, terrain: &Terrain, wind: Wind, pulse_level_db: f64) -> Arc<Stand> {
+        static SHARED: Mutex<Vec<Weak<Stand>>> = Mutex::new(Vec::new());
+        let stand = Stand::new(radar, place, moves, terrain, wind, pulse_level_db);
+        // nothing under the lock can leave the table half made
+        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        shared.retain(|known| known.strong_count() > 0);
+        if let Some(known) = shared.iter().filter_map(Weak::upgrade).find(|known| known.is_same(&stand)) {
+            return known;
+        }
+        let stand = Arc::new(stand);
+        shared.push(Arc::downgrade(&stand));
+        stand
+    }
+
+    fn new(radar: &'static wave::Radar, place: Antenna, moves: bool, terrain: &Terrain, wind: Wind, pulse_level_db: f64) -> Stand {
+        let name = radar.shown_as.bytes().fold(0, |state, byte| chance::mix(state ^ u64::from(byte)));
+        // to the metre: the same place written otherwise is the same
+        let [east, north] = place.position.map(|metres| metres.round() as i64 as u64);
+        Stand {
+            radar,
+            antenna: (!moves && !radar.is_airborne).then_some(place),
+            key: chance::key(&[name, radar.frequency_mhz.to_bits(), east, north]),
+            terrain: terrain.clone(),
+            wind,
+            pulse_level_db,
+            reflectivity: Reflectivity::new(radar, wind),
+            ground: OnceLock::new(),
+        }
+    }
+
+    fn is_same(&self, other: &Stand) -> bool {
+        std::ptr::eq(self.radar, other.radar)
+            && self.antenna == other.antenna
+            && self.key == other.key
+            && self.wind == other.wind
+            && self.pulse_level_db == other.pulse_level_db
+            && self.terrain.is_same(&other.terrain)
+    }
+
+    /// The map of what it sees around, made on first need by all the threads there are. None for a radar that moves, and over a ground that
+    /// nobody described.
+    pub fn ground(&self) -> Option<&Ground> {
+        self.ground_with(std::thread::available_parallelism().map_or(1, NonZero::get).min(SECTORS))
+    }
+
+    fn ground_with(&self, threads: usize) -> Option<&Ground> {
+        let Antenna { position, altitude_m } = self.antenna.filter(|_| !self.terrain.is_flat())?;
+        Some(self.ground.get_or_init(|| {
+            let site = Site { position, antenna_altitude_m: altitude_m, pulse_level_db: self.pulse_level_db };
+            let plan = Plan::new(self.radar, site, self.wind, self.key);
+            let sectors = in_parallel(SECTORS, threads, |sector| plan.sector(&Land(&self.terrain), sector));
+            Ground::new(plan, sectors)
+        }))
+    }
+
+    /// What the beam receives from the ground beside an echo at that place. `antenna`: where it is at that moment.
+    pub fn level(&self, antenna: Antenna, place: Flat) -> Level {
+        if self.terrain.is_flat() {
+            return Level::default();
+        }
+        if let Some(ground) = self.ground() {
+            return ground.level_at(place);
+        }
+        let site = Site { position: antenna.position, antenna_altitude_m: antenna.altitude_m, pulse_level_db: self.pulse_level_db };
+        self.reflectivity.mean_level(site, &Land(&self.terrain), place)
+    }
+
+    /// Adds the false plots of one of the `SECTORS` of one turn; none for a radar that moves.
+    pub fn false_plots(&self, turn: u64, sector: usize, plots: &mut Vec<FalsePlot>) {
+        if let Some(ground) = self.ground() {
+            ground.false_plots(turn, sector, plots);
+        }
+    }
+
+    /// Mean number of them in a turn, for each square metre around that place.
+    pub fn false_plots_per_m2(&self, place: Flat) -> f64 {
+        self.ground().map_or(0.0, |ground| ground.false_plots_per_m2(place))
+    }
+}
+
+/// Makes the grounds of all of them together, which takes less time than one after the other: at the opening of a recording.
+pub fn prepare(stands: &[Arc<Stand>]) {
+    let threads = std::thread::available_parallelism().map_or(1, NonZero::get);
+    in_parallel(stands.len(), threads, |index| {
+        stands[index].ground_with(1);
+    });
+}
+
+/// Results in their order, whatever thread made them.
+fn in_parallel<T: Send>(count: usize, threads: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    if threads < 2 || count < 2 {
+        return (0..count).map(make).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut made = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= count {
+                return made;
+            }
+            made.push((index, make(index)));
+        }
+    };
+    let mut made: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads.min(count)).map(|_| scope.spawn(work)).collect();
+        workers.into_iter().flat_map(|worker| worker.join().expect("a thread that makes a ground has failed")).collect()
+    });
+    made.sort_unstable_by_key(|(index, _)| *index);
+    made.into_iter().map(|(_, made)| made).collect()
+}
+
+/// A stand and the seconds it lasts, the first included, the last not.
+#[derive(Clone)]
+pub struct Posting {
+    pub from_s: f64,
+    pub to_s: f64,
+    pub stand: Arc<Stand>,
+}
+
+/// The stands of one radar of a station, one after the other, from the first time it is seen on: a carrier that starts moving leaves its
+/// stand, and takes another where it stops. What is said of a second depends on what was recorded until then alone, so that a mission
+/// followed live and its recording agree. It says nothing of when the radar works.
+pub fn postings(world: &World, mount: Mount, radar: &'static wave::Radar, wind: Wind, pulse_level_db: f64) -> Vec<Posting> {
+    let terrain = &world.terrain;
+    let stand = |place: Antenna, moves: bool| Stand::shared(radar, place, moves, terrain, wind, pulse_level_db);
+    match mount {
+        Mount::Fixed { position, mast_m } => {
+            let antenna = Antenna { position, altitude_m: terrain.height_m(position) + mast_m };
+            vec![Posting { from_s: f64::NEG_INFINITY, to_s: f64::INFINITY, stand: stand(antenna, false) }]
+        }
+        Mount::Object { id, .. } => {
+            let Some(carrier) = world.recording.object(id) else { return Vec::new() };
+            let Some(first) = carrier.samples.first() else { return Vec::new() };
+            let antenna_at = |index: usize| {
+                let sample = &carrier.samples[index];
+                // on the ground, our terrain and the simulator's may differ by some metres: the antenna never sinks into either
+                let foot_m = if radar.is_airborne { sample.altitude_m } else { sample.altitude_m.max(terrain.height_m(sample.position)) };
+                Antenna { position: sample.position, altitude_m: foot_m + radar.mast_m }
+            };
+            let stops = if radar.is_airborne { Vec::new() } else { stops(carrier) };
+            let mut postings = Vec::with_capacity(2 * stops.len() + 1);
+            let mut until_s = first.time_s;
+            for Stop { from_s, to_s, first_sample } in stops {
+                if until_s < from_s {
+                    postings.push(Posting { from_s: until_s, to_s: from_s, stand: stand(antenna_at(0), true) });
+                }
+                postings.push(Posting { from_s, to_s, stand: stand(antenna_at(first_sample), false) });
+                until_s = to_s;
+            }
+            if until_s < f64::INFINITY {
+                postings.push(Posting { from_s: until_s, to_s: f64::INFINITY, stand: stand(antenna_at(0), true) });
+            }
+            postings
+        }
+    }
+}
+
+struct Stop {
+    from_s: f64,
+    to_s: f64,
+    first_sample: usize,
+}
+
+/// When a carrier stands still.
+fn stops(carrier: &Object) -> Vec<Stop> {
+    let samples = &carrier.samples;
+    // a vehicle was put where it is, a ship was sailing before it was seen
+    let stands_from_s = |index: usize| if index == 0 && !carrier.has_tag("Sea") { samples[0].time_s } else { samples[index].time_s + SETTLED_S };
+    let mut stops = Vec::new();
+    let mut first_sample = 0;
+    for (index, sample) in samples.iter().enumerate().skip(1) {
+        let place = samples[first_sample].position;
+        let away_m = distance_m(place, sample.position);
+        if away_m <= MOVED_M {
+            continue;
+        }
+        // it left between two samples
+        let before = &samples[index - 1];
+        let before_m = distance_m(place, before.position);
+        let left_s = before.time_s + (sample.time_s - before.time_s) * (MOVED_M - before_m) / (away_m - before_m);
+        let from_s = stands_from_s(first_sample);
+        if from_s < left_s {
+            stops.push(Stop { from_s, to_s: left_s, first_sample });
+        }
+        first_sample = index;
+    }
+    stops.push(Stop { from_s: stands_from_s(first_sample), to_s: f64::INFINITY, first_sample });
+    stops
+}
