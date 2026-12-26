@@ -167,7 +167,7 @@ mod tests {
     use crate::theme::contrast;
 
     fn drawn(identity: Identity, source: Source, is_coasting: bool) -> Canvas {
-        let mut canvas = Canvas { instances: Vec::new() };
+        let mut canvas = Canvas::default();
         identity_symbol(&mut canvas, Pos2::ZERO, identity, source, is_coasting, Color32::WHITE);
         canvas
     }

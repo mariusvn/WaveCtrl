@@ -177,6 +177,7 @@ impl MapShapes {
 pub fn draw(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart, shapes: &MapShapes, layers: &Layers, own_sectors: &[&str]) {
     let theme = &lit(theme, &layers.brightness);
     fill(canvas, view, &shapes.sea, theme.sea);
+    canvas.ground_count = canvas.instances.len();
     if layers.sectors {
         for (sector, shape) in chart.sectors.iter().zip(&shapes.sectors) {
             if own_sectors.contains(&sector.code.as_str()) {
