@@ -364,7 +364,12 @@ impl Opened {
         if let Some(time_s) = self.resumes_at_s() {
             return Some((tr!("Taken back where you stopped, at {time}", time = clock_text(start_unix_s, time_s)), false));
         }
-        self.exercise.plans.is_empty().then(|| (tr!("No flight plan came with this recording: flights are tracks, with the code they answer").to_string(), false))
+        let without_plans = if self.mission.is_some() {
+            tr!("No flight plan came with this mission: flights are tracks, with the code they answer")
+        } else {
+            tr!("No flight plan came with this recording: flights are tracks, with the code they answer")
+        };
+        self.exercise.plans.is_empty().then(|| (without_plans.to_string(), false))
     }
 }
 

@@ -560,7 +560,7 @@ impl App {
                         return;
                     }
                 }
-                self.control.floating.toggle(FloatingWindow::RawVideo);
+                crate::raw_video::toggle(self);
             }
             ShowControl => self.mode = Mode::Control,
             ShowLabels => self.mode = Mode::Labels,
