@@ -117,4 +117,5 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{name}, {speed} kt towards the radar, folded to {folded} kt", "{name}, {speed} kt vers le radar, repliée à {folded} kt"),
     ("{name}, {speed} kt away from the radar, folded to {folded} kt", "{name}, {speed} kt en s'éloignant du radar, repliée à {folded} kt"),
     ("For this radar, speeds {step} kt apart are the same: a fast aircraft is read among the slow ones", "Pour ce radar, des vitesses séparées de {step} kt sont les mêmes : un avion rapide se lit parmi les lents"),
+    ("{strength}, there and back", "{strength}, aller et retour"),
 ];

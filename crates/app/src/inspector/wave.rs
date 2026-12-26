@@ -8,7 +8,7 @@ use egui::{Align2, Color32, CursorIcon, Rect, Sense, Shape, Stroke, StrokeKind, 
 use i18n::tr;
 use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM, distance_m};
 use picture::{Flat, RadarStatus};
-use radar::inspection::{self, Cut, Frame};
+use radar::inspection::{self, Cut, Frame, Term};
 use ui::theme;
 
 /// Decibels of the darkest, of the middle and of the brightest colour: what matters is near empty space.
@@ -189,10 +189,12 @@ fn describe_target(app: &App, ui: &Ui, place: egui::Pos2, axes: &Axes, picture: 
     let title = if is_echo { tr!("{name}, an echo", name = name) } else if is_unseen { tr!("{name}, seen by no radar", name = name) } else { name };
     let mut lines = vec![(title, charts::BRIGHT)];
     let (distance_m, altitude_m) = axes.at(place);
-    if let Some(decibels) = strength_at(&picture.cut, distance_m, altitude_m) {
-        lines.push((strength_text(decibels), theme::WEAK));
-    }
-    match app.session.as_ref().and_then(|session| session.moment.study.as_ref()) {
+    let study = app.session.as_ref().and_then(|session| session.moment.study.as_ref()).filter(|study| study.radar == app.inspector.radar);
+    // the number of the budget where there is one: a cell of the picture is wider than the edge of a shadow
+    let path_db = study.and_then(|study| study.budget.iter().find(|(term, _)| *term == Term::Path)).map(|(_, decibels)| *decibels as f32);
+    let strength = path_db.map(|decibels| tr!("{strength}, there and back", strength = strength_text(decibels)));
+    lines.extend(strength.or_else(|| strength_at(&picture.cut, distance_m, altitude_m).map(strength_text)).map(|text| (text, theme::WEAK)));
+    match study {
         // the truth, in its own colour
         Some(study) => {
             let height = widgets::feet(study.altitude_ft);
