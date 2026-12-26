@@ -41,6 +41,21 @@ impl Beams {
         self.phase_deg + self.spacing_deg * (time_s / self.turn_s).fract()
     }
 
+    /// Where the first beam goes between two moments, less than one turn apart: from a second to another, and the bearing at the first of them,
+    /// as `beam_deg` counts it. The beam of a sector comes back to its left edge on the way: those are then two.
+    pub fn strokes(&self, from_s: f64, to_s: f64) -> impl Iterator<Item = (f64, f64, f64)> {
+        let from_deg = self.beam_deg(from_s);
+        let (whole, rest) = match self.half_sector_deg {
+            None => ((from_s, to_s, from_deg), None),
+            Some(half_deg) => {
+                let from_deg = (from_deg + half_deg).rem_euclid(self.spacing_deg) - half_deg;
+                let edge_s = from_s + self.crossing_s(half_deg - from_deg);
+                ((from_s, to_s.min(edge_s), from_deg), (edge_s < to_s).then_some((edge_s, to_s, -half_deg)))
+            }
+        };
+        std::iter::once(whole).chain(rest)
+    }
+
     /// Turns since second 0.
     pub fn turn(&self, time_s: f64) -> u64 {
         (time_s / self.turn_s) as u64
@@ -93,6 +108,23 @@ mod tests {
                 let expected = 60.0 / turn_s;
                 assert!((meetings_s.len() as f64 - expected).abs() <= 1.0, "{scan:?} in {turn_s} s, at {bearing_deg}: {} times", meetings_s.len());
                 assert!(meetings_s.windows(2).all(|pair| (pair[1] - pair[0] - turn_s).abs() < TICK_S), "{scan:?}: {meetings_s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_beam_goes_everywhere_once_a_turn_and_nowhere_else() {
+        for (scan, half_deg) in [(Scan::Turning, 180.0), (Scan::AllAround, 45.0), (Scan::Sector { width_deg: 90.0 }, 45.0)] {
+            let beams = Beams::new(scan, 4.0, 137.5);
+            let strokes: Vec<_> = (0..10).flat_map(|tick| beams.strokes(f64::from(tick) * TICK_S, f64::from(tick + 1) * TICK_S)).collect();
+            let gone_deg = |(from_s, to_s, _): &(f64, f64, f64)| (to_s - from_s) / 4.0 * beams.spacing_deg;
+            assert!((strokes.iter().map(gone_deg).sum::<f64>() - 2.0 * half_deg).abs() < 1e-9, "{scan:?}");
+            if beams.half_sector_deg.is_some() {
+                assert!(strokes.iter().all(|stroke| stroke.2 >= -half_deg && stroke.2 + gone_deg(stroke) <= half_deg + 1e-9), "{strokes:?}");
+            }
+            // where an aircraft is met is where the beam is
+            for (from_s, _, from_deg) in strokes {
+                assert!(beams.ahead_deg(from_deg, beams.beam_deg(from_s)).abs() < 1e-9);
             }
         }
     }
