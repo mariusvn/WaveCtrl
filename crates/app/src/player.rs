@@ -4,12 +4,12 @@
 //! Of a mission that goes on, the interface is not even given the truth: it stays in the thread until the mission is over (rule 1).
 
 use feed::live::{Client, Status};
-use picture::Picture;
+use picture::{Flat, Picture};
 use radar::{Hidden, Replay};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use world::{Clock, Recording, Side, World};
+use world::{Clock, Object, ObjectId, Recording, Side, World};
 
 /// The picture changes once a second, as the clock of the window does; a radar turns in 4 s at best, so nothing is lost.
 const PICTURE_STEP_S: f64 = 1.0;
@@ -32,6 +32,20 @@ enum Request {
     Leave,
     /// Whether what no radar sees is wanted too.
     Explain(bool),
+    /// Everybody on the radio, each time something changes.
+    Aboard(Vec<Aboard>),
+}
+
+/// A pilot as the radio knows them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Aboard {
+    pub name: String,
+    /// Of their aircraft, as DCS gives them to its own programs.
+    pub unit_id: u32,
+    pub kind: String,
+    /// What their transponder answers; none when the radio does not know.
+    pub transponder: Option<srs::Transponder>,
+    pub is_speaking: bool,
 }
 
 /// A mission that is being followed.
@@ -70,6 +84,10 @@ pub struct Moment {
     pub live: Option<Live>,
     /// Why the mission is over.
     pub ending: Option<Ending>,
+    /// Tracks of our side whose pilots speak on the radio, with their units: as a direction finder shows them.
+    pub speaking: Vec<(u32, u32)>,
+    /// Same, for those whom the surface radar shows on the ground: where they are.
+    pub speaking_on_ground: Vec<Flat>,
     /// Changes with each new moment.
     pub number: u64,
 }
@@ -104,7 +122,7 @@ impl Player {
     pub fn of_mission(world: Arc<World>, side: Side, mission: Mission, repaint: impl Fn() + Send + 'static) -> Player {
         let known = &world.recording;
         let recording = Recording { title: known.title.clone(), start_unix_s: known.start_unix_s, ..Recording::default() };
-        let shown_world = Arc::new(World { recording, terrain: world.terrain.clone(), stations: Vec::new() });
+        let shown_world = Arc::new(World { recording, terrain: world.terrain.clone(), stations: Vec::new(), airports: Vec::new() });
         let replay = Replay::of_mission(world, side, mission.settled_s);
         let clock = Clock::live(replay.end_s());
         Player::start(shown_world, replay, clock, Some(mission), side, repaint)
@@ -121,12 +139,14 @@ impl Player {
             duration_s: clock.duration_s(),
             live,
             ending: None,
+            speaking: Vec::new(),
+            speaking_on_ground: Vec::new(),
             number: 1,
         };
         let moment = Arc::new(Mutex::new(first));
         let revealed = Arc::new(Mutex::new(None));
         let (requests, receiver) = channel();
-        let given = Given { moment: moment.clone(), revealed: revealed.clone() };
+        let given = Given { moment: moment.clone(), revealed: revealed.clone(), side };
         std::thread::spawn(move || run(&receiver, replay, clock, mission, &given, repaint));
         Player { requests, moment, world: shown_world, revealed, side }
     }
@@ -168,6 +188,11 @@ impl Player {
     /// Leaves the mission: what was received of it stays, as a recording.
     pub fn leave(&self) {
         let _ = self.requests.send(Request::Leave);
+    }
+
+    /// Who is on the radio, during a mission: their transponders answer the radars, and the tracks of those who speak are given.
+    pub fn tell_aboard(&self, aboard: Vec<Aboard>) {
+        let _ = self.requests.send(Request::Aboard(aboard));
     }
 
     /// Whether the next moments also hold the aircraft that no radar sees. The truth stays in the thread otherwise.
@@ -218,12 +243,14 @@ impl Mission {
 struct Given {
     moment: Arc<Mutex<Moment>>,
     revealed: Arc<Mutex<Option<Arc<World>>>>,
+    side: Side,
 }
 
 fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut mission: Option<Mission>, given: &Given, repaint: impl Fn()) {
     let mut before = Instant::now();
     let mut is_prepared = false;
     let mut explains = false;
+    let mut aboard = Vec::new();
     let mut ending = None;
     // the clock when the last picture was made, and the time of that picture
     let (mut last_clock_s, mut last_shown_s) = (clock.time_s(), clock.time_s());
@@ -269,6 +296,7 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
                 Request::Follow => clock.follow(),
                 Request::Leave => wants_to_leave = true,
                 Request::Explain(is_wanted) => explains = is_wanted,
+                Request::Aboard(pilots) => aboard = pilots,
             }
         };
         match request {
@@ -282,6 +310,7 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
         }
         if let Some(followed) = &mut mission {
             let is_over = followed.take_in(&mut replay, &mut clock);
+            set_transponders(&mut replay, &aboard);
             // there may be more to compute ahead
             is_prepared = false;
             ending = is_over.or(wants_to_leave.then_some(Ending::Left));
@@ -305,6 +334,7 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
         let picture = replay.picture_at(time_s);
         // the enemy of a mission that goes on is nobody's to see, whoever asks
         let hidden = if explains && mission.is_none() { Arc::new(replay.hidden()) } else { Arc::default() };
+        let (speaking, speaking_on_ground) = if mission.is_some() { speaking_places(&replay, given.side, &picture, &aboard) } else { Default::default() };
         {
             let mut moment = given.moment.lock().expect("the interface does not panic while reading");
             *moment = Moment {
@@ -316,11 +346,63 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
                 duration_s: clock.duration_s(),
                 live,
                 ending,
+                speaking,
+                speaking_on_ground,
                 number: moment.number + 1,
             };
         }
         repaint();
     }
+}
+
+/// The aircraft of a pilot. DCS counts its aircraft from 0x01000000, Tacview from 1; the name tells when they do not agree.
+fn flown_by<'a>(world: &'a World, pilot: &Aboard) -> Option<&'a Object> {
+    let is_flown = |object: &&Object| object.is_aircraft() && object.kind == pilot.kind && object.removed_s.is_none();
+    let numbered = u64::from(pilot.unit_id & 0x00ff_ffff) + 1;
+    let by_name = |object: &&Object| !pilot.name.is_empty() && object.pilot == pilot.name;
+    let mut aircraft = world.recording.objects.iter().filter(is_flown);
+    aircraft.clone().find(|object| object.id.0 == numbered).or_else(|| aircraft.find(by_name))
+}
+
+/// Their codes become those of the mission from now on, and only a radar that sees them hears them. DCS gives none.
+fn set_transponders(replay: &mut Replay, aboard: &[Aboard]) {
+    let now_s = replay.end_s();
+    let changed = |pilot: &Aboard| {
+        let (object, squawk) = (flown_by(replay.world(), pilot)?, pilot.transponder?.squawk);
+        // shortcut: an aircraft that answers in mode 4 alone is taken for one that is silent; to be told apart when `Object` knows mode 4
+        let is_new = object.squawks.last().is_none_or(|&(_, last)| last != squawk);
+        // all of it but its samples: a piece says again what the object is
+        is_new.then(|| Object { squawks: vec![(now_s, squawk)], samples: Vec::new(), ..description_of(object) })
+    };
+    let objects: Vec<Object> = aboard.iter().filter_map(changed).collect();
+    if !objects.is_empty() {
+        let known = &replay.world().recording;
+        // a piece says again what the recording is
+        let piece = Recording { title: known.title.clone(), start_unix_s: known.start_unix_s, objects, ..Recording::default() };
+        replay.grow(piece, now_s);
+    }
+}
+
+fn description_of(object: &Object) -> Object {
+    Object {
+        id: object.id,
+        kind: object.kind.clone(),
+        pilot: object.pilot.clone(),
+        group: object.group.clone(),
+        side: object.side,
+        tags: object.tags.clone(),
+        removed_s: object.removed_s,
+        destroyed_s: object.destroyed_s,
+        ..Object::default()
+    }
+}
+
+/// Rule 1: only what the radars show now, and of our side. The tracks, then the places on the ground.
+fn speaking_places(replay: &Replay, side: Side, picture: &Picture, aboard: &[Aboard]) -> (Vec<(u32, u32)>, Vec<Flat>) {
+    let speaking = aboard.iter().filter(|pilot| pilot.is_speaking);
+    let heard: Vec<(u32, ObjectId)> = speaking.filter_map(|pilot| Some((pilot.unit_id, flown_by(replay.world(), pilot).filter(|object| object.side == Some(side))?.id))).collect();
+    let tracks = heard.iter().filter_map(|&(unit_id, id)| Some((unit_id, replay.track_of(id, picture)?))).collect();
+    (tracks, heard.iter().filter_map(|&(_, id)| replay.place_on_ground(id, picture)).collect())
 }
 
 /// What a new moment is worth being given for, even when its picture is the same: for one who went back, the present goes on.
@@ -370,7 +452,7 @@ pub mod tests {
         let mut recording = Recording::default();
         recording.add(first.piece);
         let stations = radar::stations(&recording, &[], Side::Blue);
-        let world = Arc::new(World { recording, terrain: Terrain::flat(), stations });
+        let world = Arc::new(World { recording, terrain: Terrain::flat(), stations, airports: Vec::new() });
         let mission = Mission { client, newest_s: first.newest_s, settled_s: first.settled_s };
         let mut player = Player::of_mission(world, Side::Blue, mission, || {});
         let live = |moment: &Moment| moment.live.clone().unwrap();
@@ -385,6 +467,17 @@ pub mod tests {
         player.explain(true);
         let moment = moment_when(&player, "the question is heard", |moment| moment.is_explained);
         assert!(moment.hidden.is_empty() && player.world.recording.objects.is_empty());
+
+        // a pilot of our side comes on the radio, with another code than that of the recording, and speaks: Enfield 1-1 is 101 in it
+        let pilot = |unit_id: u32, kind: &str, squawk: u16| Aboard { name: String::new(), unit_id, kind: kind.into(), transponder: Some(srs::Transponder { squawk: Some(squawk) }), is_speaking: true };
+        player.tell_aboard(vec![pilot(0x0100_0100, "F-16C_50", 1234), pilot(0x0100_0200, "MiG-29S", 4321)]);
+        host.play_until(75.0);
+        let moment = moment_when(&player, "the new code is heard", |moment| moment.picture.tracks.iter().any(|track| track.code == Some(1234)));
+        let speaking = moment.picture.tracks.iter().find(|track| track.code == Some(1234)).unwrap().number;
+        // the enemy who speaks is not shown, whatever the server says of them
+        assert_eq!(moment.speaking, [(0x0100_0100, speaking)]);
+        player.tell_aboard(Vec::new());
+        moment_when(&player, "nobody speaks", |moment| moment.speaking.is_empty());
 
         // one goes back while the mission goes on, and nothing pulls them forward
         player.play(false);

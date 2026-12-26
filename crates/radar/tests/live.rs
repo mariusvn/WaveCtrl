@@ -12,7 +12,7 @@ const SAMPLE: &str = include_str!("../../../samples/senaki.acmi");
 fn world_of(recording: Recording) -> World {
     let terrain = Terrain::parse(include_bytes!("../../../samples/senaki.terrain")).unwrap();
     let stations = stations(&recording, &[AirfieldRadar { name: "Senaki".into(), position: [0.0, 0.0], mast_m: 25.0 }], Side::Blue);
-    World { recording, terrain, stations }
+    World { recording, terrain, stations, airports: Vec::new() }
 }
 
 /// One text for each frame, with what comes before the first.
@@ -91,7 +91,7 @@ fn a_radar_that_comes_later_begins_to_see() {
     let first = telemetry.take().unwrap();
     let mut recording = Recording::default();
     recording.add(first.piece);
-    let world = World { recording, terrain: Terrain::flat(), stations: Vec::new() };
+    let world = World { recording, terrain: Terrain::flat(), stations: Vec::new(), airports: Vec::new() };
     let mut replay = Replay::of_mission(Arc::new(world), Side::Blue, first.settled_s);
     let picture = replay.picture_at(25.0);
     assert!(picture.tracks.is_empty() && picture.radars.is_empty());

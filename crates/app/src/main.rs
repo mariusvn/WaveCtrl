@@ -2,12 +2,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod action;
+mod airspace;
 mod app;
 mod approach;
 mod bars;
 mod connect;
 mod control;
 mod coverage;
+mod dcs_ground;
+mod dcs_pavement;
+mod dcs_ranges;
 mod debrief;
 mod fonts;
 mod french;
@@ -52,9 +56,13 @@ pub struct Args {
     exec: Vec<String>,
     size: Option<[f32; 2]>,
     language: Option<i18n::Language>,
+    /// A file of local procedures, instead of the one of the preferences.
+    procedures: Option<PathBuf>,
+    /// Files of lines, with those of the preferences.
+    maps: Vec<PathBuf>,
 }
 
-const USAGE: &str = "usage: wavectrl [recording.acmi] [--connect host[:port]] [--at seconds] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action]";
+const USAGE: &str = "usage: wavectrl [recording.acmi] [--connect host[:port]] [--procedures file.ron] [--map file.geojson]... [--at seconds] [--lang en|fr] [--size WxH] [--screenshot out.png] [--script \"click 10 10; key F11\"] [--exec Action,Action]";
 
 fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args::default();
@@ -65,6 +73,8 @@ fn parse_args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             "--screenshot" => args.screenshot = Some(value()?.into()),
             "--script" => args.script = Some(value()?),
             "--connect" => args.connect = Some(value()?),
+            "--procedures" => args.procedures = Some(value()?.into()),
+            "--map" => args.maps.push(value()?.into()),
             "--exec" => args.exec = value()?.split(',').map(str::to_string).collect(),
             "--lang" => args.language = Some(i18n::Language::from_code(&value()?).ok_or("--lang en|fr")?),
             "--size" => {
@@ -170,8 +180,8 @@ mod tests {
     #[test]
     fn reads_the_command_line() {
         let parse = |line: &str| parse_args(line.split_whitespace().map(str::to_string));
-        let args = parse("a.acmi --at 300 --size 1600x960 --lang fr --exec ShowDebrief,HidePanels").unwrap();
-        assert_eq!((args.at_s, args.size, args.language, args.exec.len()), (Some(300.0), Some([1600.0, 960.0]), Some(i18n::Language::French), 2));
+        let args = parse("a.acmi --at 300 --size 1600x960 --lang fr --exec ShowDebrief,HidePanels --map one.geojson --map two.geojson").unwrap();
+        assert_eq!((args.at_s, args.size, args.language, args.exec.len(), args.maps.len()), (Some(300.0), Some([1600.0, 960.0]), Some(i18n::Language::French), 2, 2));
         for wrong in ["--size 1600", "--lang xx", "--screenshot", "a.acmi b.acmi", "--word", "--at -1", "--at NaN"] {
             assert!(parse(wrong).is_err(), "{wrong}");
         }

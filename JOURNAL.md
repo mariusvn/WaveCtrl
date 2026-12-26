@@ -98,6 +98,61 @@ The two cross-builds were made again with the live missions and the twelve theat
 
 The graphics card's own time was not measured: this machine has none.
 
+## No more phrases in the Approach view
+Asked by the owner: the panel that wrote what to say on a precision approach is gone, and the choice of its words. The group flies overheads by day and the ILS by night; nobody is talked down. The code of the phrases stays for now, unused by the window: the tower view to come takes it or deletes it.
+
+## The maps of the user (B7, GeoJSON only)
+Asked by the owner, who had sectors on the scope of their group and none here: only the invented chart had some, and nothing could load others.
+Works: the airspace of the theatre and GeoJSON files as layers of a Sectors panel on the right: shown or hidden, moved by a grip, taken out, each with its names and colour; kept from one start to the next.
+Checked: ranges of the NTTR, class B and minimum altitudes over Nellis (some 3,800 corners, 1 ms a frame), beside the F10 map and the scope of the group.
+Choices: one place for them, the panel, and not the Layers menu and the preferences too. GeoJSON rather than sector files: the FAA publishes in it and every map editor writes it. The ranges come from the vectors of DCS's own F10 map, read when a recording is opened and never copied: that data is not ours to publish.
+Then, asked by the owner: each theatre has its airspace from the start (`tools/make_airspace.py`, 0.4 MB). Approaches and regions are those of VATSIM, under CC BY-SA 4.0 (`NOTICE`); class B, restricted areas and minimum altitudes those of the FAA. Of the three maps of DCS installed here, only Nevada draws airspace. Looked at over Nevada, Syria and Caucasus; a test reads every layer of the twelve.
+Missing: KML, EuroScope sector files, the inner limits of the control positions of the group, which nobody publishes; the minimum altitudes are those of Las Vegas Approach, not of Nellis.
+
+## The procedures of a group
+Asked by the owner, with the knowledge base of the group they fly with at Nellis. The repository is public and that document is not ours to publish: the program reads a file of the user's (`picture::procedures`, `docs/FORMATS.md`), and that of the group stays in `/local/`, which git ignores.
+Works: points by radial and distance with their altitudes, routes, circuit (altitude above the sea, breaks always to one side of the field), channels proposed first in the radio. In American words, a runway has no first zero, the wind has no "knots", and the altitude of the pattern is above the sea.
+Checked: two courses that the document gives apart from the positions of its points: 200 degrees computed for 201, 167 for 167. Pictures of Nellis, on a small recording made for it.
+Missing: the points whose place the document does not give, clearances by stereo route, the states of a flight in the circuit, formations.
+Added once the Nevada map was installed: its painted lines are called otherwise (`RunwayOnlay5.0`) and each mesh lists its own textures, by which the dirt of the concrete is told from the signs. Nellis looked at from far and from close: 17,496 lines, aircraft on their stands; Syria and Caucasus give the same counts as before. The other airports of Nevada were not looked at.
+
+## The ground of the airports
+Works: End shows the airport as DCS draws it: aprons, axes, stands with their numbers, marks of the runway (`docs/progress/ground.png`). A surface radar shows the aircraft there, with their vector and trail. A busy runway is outlined, and it is an alert when somebody lands on it within 40 s. The runways of the chart move to where DCS has them: 43 m in the middle case on Syria, more than 230 m at worst; finals and talkdowns follow.
+Where it comes from: files of the maps installed on this computer, in clear, read while the program runs and never copied into it. `AirfieldsTaxiways/*.rn5` has the network of taxiways, the stands and the thresholds (`dcs_ground.rs`); `surface/*.surface5` has the pavement and the paint (`dcs_pavement.rs`). Both formats were worked out by looking at them: a new version of DCS may change them, and there is then less to see, never a failure.
+A trap: in `surface5` the names of a mesh come after its columns. Read as if they came before, everything was off by one: Incirlik looked right, but the wear of the concrete passed for paint at Al-Dumayr, which the owner saw, and the first pavement of each airport was lost. Oil stains and tyre tracks share the meshes of the paint (Ben Gurion, seen by the owner too): the name of their texture tells them apart (`afb_oil_stains`, `afb_tire_tracks_taxiway`), not their size.
+Checked: the network of every airport of Syria (225 files) and of the Caucasus (21) is read; the 100 that have a runway were drawn and looked at one by one, and only T3, a strip without pavement, shows its network alone; Incirlik beside the F10 map; two F-16 of a real flight taxi on the axis; the owner's own F-16 on stand 01, live. Over 30 minutes of that flight, one situation was alerted: an F-16 on final while a UH-60 was on the runway. It was true. The pavement of Syria opens in 0.7 s and an airport in about 10 ms, off the interface's thread; a frame takes 1 to 1.4 ms, 2.4 at Ben Gurion and its 180,000 lines.
+Choices: not sector files (EuroScope), as the owner had supposed: they follow the real world, and DCS's airports are elsewhere by up to 200 m; importing them stays a separate idea (B7). First drawn with filled shapes and pictures of aircraft: the owner found that it looked like a game.
+Missing: buildings are not drawn, taxiways have no letters (DCS gives none), an aircraft in a shelter is seen, one on the ground cannot be selected. Other maps than Syria and the Caucasus were not tried.
+
+## The radio, by SRS
+- **Works** against a real server: joining a side, who is there, who speaks and on which frequency, hearing them. The voice was that of SRS's own test
+  program; a pilot in DCS was there with their frequencies and transponder, but parked. Their code then answers the radars: only tests saw that yet. `File > Radio…`, where positions, devices, volumes and the key are
+  set; `docs/SRS.md` says what goes over the wire and how it was written without the GPL's code.
+- **Rule 1**: the server gives everything of everybody. The other side is heard but never named, its aircraft never lights up, and a track lights up only
+  while a radar sees it, as with a direction finder. An aircraft on the ground answers no radar, or every parked one would be on the scope.
+- **Choices**: `opus-pure` (Rust, no C compiler) and `cpal`. The right Ctrl key (question 6) needs no system hook on Windows. It only works while the
+  window has the keyboard, unless one asks otherwise: in DCS it does other things. The microphone is only on while one speaks.
+- **Frequencies of airfields** are read in the maps of the DCS installed here (`Mods/terrains/*/Radio.lua`), UHF and VHF, and never copied into the program:
+  they are DCS's, and right for its version. Which map it is: that whose airfields the chart knows. In Syria 27 of 81 are spelt otherwise than ours, and come
+  last in the list. Without DCS on the computer nothing is proposed.
+- **Found by the owner**: a pilot who spoke from their parking lit up the aircraft landing beside them. The light now goes only to the track of an aircraft
+  that the radars see themselves.
+- **Not checked**: speaking with a real microphone, a pilot's voice and the light on their aircraft, other systems, a server with many players, how an identifier of SRS answers to one of Tacview (seen once).
+
+## First real DCS mission, on Windows
+On the owner's PC, with their graphics card: DCS 2.9.34, Tacview's exporter 1.9.6, a mission over Syria with two FPS-117, an E-3A and 15 AI aircraft.
+- **Works**: `--connect 127.0.0.1` at the first try, 1.2 s behind; theatre, runway in use and radars found; the ground of DCS under the aircraft agrees with
+  ours (median 0 m, 95 % within 225 m, worst 705 m). A real recording over Nevada opens too.
+- **Friends**: DCS exports no transponder code, so friends were echoes like any other. An aircraft whose source says nothing of its transponder now answers in
+  mode 4 to the radars of its side (disc, "Friend") once it flies: no name, type nor altitude come with it. An echo that was asked and did not answer never goes on with
+  the track of a friend, nor the reverse (rule 1).
+- **Speeds in turns**: a tanker in its half turn was shown at 730 kt. The filter of the tracks only knew straight lines, and took a change of direction
+  for a change of speed. It now knows turns, which keep the speed. Measured second by second against half an hour of that mission, for aircraft that
+  turn alone, the error of 9 seconds in 10 is under 40 kt instead of 80, of 99 in 100 under 82 instead of 230. In straight flight the speed is as good
+  as before, the course a little less steady (2 degrees half of the time, instead of 1). A pair that turns within what a radar can part stays bad: 100 kt.
+- **Also mended**: the menu of a label opened over the aircraft; the status bar of a live Debrief said that hidden aircraft were shown; a test failed on
+  Windows, where Git writes other line ends.
+
 ## The twelve theatres
 Caucasus, Persian Gulf, Nevada, Syria, Normandy, Marianas, Sinai, Kola, Afghanistan, Iraq, South Atlantic, Germany: coast, relief, airfields and runways of each (21 MB in the program), made by `tools/make_theatres.py` from Copernicus DEM GLO-90 and OurAirports (`NOTICE`). A recording opens on its own theatre, around the airfield its side uses.
 - **Checked**: invented recordings in the coordinates of the Caucasus, Syria and the Gulf, and a live mission over the Caucasus, looked at in Control, Coverage and Approach (`docs/progress/persian-gulf.png`). The other nine were only read by the tests. The runway headings of Kutaisi and Kobuleti agree with the published ends.

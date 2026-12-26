@@ -200,6 +200,7 @@ fn prepare(batch: Batch, client: Client, server: &Server, chart: &Chart, repaint
         exercise: None,
     };
     let mut opened = session::build(files, chart, side_of(server))?;
+    opened.read_plans();
     opened.mission = Some(Mission { client, newest_s: batch.newest_s, settled_s: batch.settled_s });
     Ok(Session::new(opened, 0.0, repaint))
 }
@@ -324,7 +325,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 }
 
 /// Writes the name of a field; returns its place.
-fn field(ui: &mut Ui, name: &str) -> Rect {
+pub fn field(ui: &mut Ui, name: &str) -> Rect {
     let (row, _) = draw::row(ui, FIELD_HEIGHT, Sense::hover());
     draw::put(ui, row.left_center(), Align2::LEFT_CENTER, draw::cut(ui, name, draw::body(), theme::WEAK, LABEL_WIDTH));
     row.with_min_x(row.left() + LABEL_WIDTH + 10.0)

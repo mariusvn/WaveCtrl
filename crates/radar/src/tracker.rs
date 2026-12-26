@@ -13,7 +13,7 @@ const FIRST_NUMBER: u32 = 4001;
 const GATE: f64 = 16.0;
 /// Two aircraft with one code are rarely so close: within this, the code decides.
 const SAME_CODE_M: f64 = 3.0 * METRES_PER_NM;
-/// A code not heard for this long may be used by another track, and says no more that this one is a friend.
+/// A code not heard for this long may be used by another track. A valid answer in mode 4 as old says no more that this one is a friend.
 const CODE_LIFE_S: f64 = 30.0;
 /// A track is lost once nobody saw it for this long.
 const TRACK_LIFE_S: f64 = 60.0;
@@ -55,7 +55,10 @@ struct Live {
     is_code_doubtful: bool,
     /// A radar that would have heard a transponder saw it without any answer, and none came since.
     is_silent: bool,
-    is_friend: bool,
+    /// Its last valid answer in mode 4, or the last time that it said again the code that came with it.
+    friend_heard_s: Option<f64>,
+    /// A radar asked it in mode 4, and got no valid answer since the last one.
+    has_failed_mode_4: bool,
     is_velocity_known: bool,
     former_numbers: Vec<u32>,
     last_plot_s: f64,
@@ -110,7 +113,7 @@ impl Tracker {
                 continue;
             }
             // two radars may discover one aircraft at the same moment
-            let same = (first_new..self.tracks.len()).find(|&index| self.tracks[index].may_be_discovery_of(plot));
+            let same = (first_new..self.tracks.len()).find(|&index| self.tracks[index].may_be_discovery_of(plot, models[plot.radar]));
             match same {
                 Some(index) => self.refresh(index, plot, models),
                 None => self.start(plot, models[plot.radar]),
@@ -181,7 +184,8 @@ impl Tracker {
             code_turn_s: model.turn_s,
             is_code_doubtful: false,
             is_silent: plot.would_have_answered(model),
-            is_friend: plot.is_friend,
+            friend_heard_s: plot.is_friend.then_some(plot.time_s),
+            has_failed_mode_4: plot.has_failed_mode_4(model),
             is_velocity_known: false,
             former_numbers: Vec::new(),
             last_plot_s: plot.time_s,
@@ -204,7 +208,7 @@ impl Tracker {
         for (index, track) in self.tracks.iter_mut().enumerate() {
             if track.code == code && Some(index) != keeper && time_s - track.code_heard_s > CODE_LIFE_S {
                 // the friendly answer came with it: without the code its age is not known any more
-                (track.code, track.is_friend, track.is_code_doubtful, track.code_before_emergency) = (None, false, false, None);
+                (track.code, track.friend_heard_s, track.is_code_doubtful, track.code_before_emergency) = (None, None, false, None);
             }
         }
     }
@@ -213,7 +217,7 @@ impl Tracker {
         self.tracks.retain(|track| time_s - track.last_plot_s <= TRACK_LIFE_S);
         for track in &mut self.tracks {
             if track.is_code_doubtful && time_s - track.code_heard_s > CODE_LIFE_S {
-                (track.code, track.is_friend, track.is_code_doubtful) = (None, false, false);
+                (track.code, track.friend_heard_s, track.is_code_doubtful) = (None, None, false);
                 track.code_before_emergency = None;
             }
         }
@@ -254,7 +258,7 @@ impl Tracker {
 
 impl From<&Plot> for Refresh {
     fn from(plot: &Plot) -> Refresh {
-        Refresh { radar: plot.radar, time_s: plot.time_s, has_echo: plot.has_echo, has_answer: plot.code.is_some() }
+        Refresh { radar: plot.radar, time_s: plot.time_s, has_echo: plot.has_echo, has_answer: plot.code.is_some() || plot.is_friend }
     }
 }
 
@@ -294,8 +298,18 @@ impl Live {
         match (self.code, plot.code) {
             (Some(_), None) => plot.would_have_answered(models[plot.radar]) || self.is_coasting(plot.time_s, models),
             (None, Some(_)) => self.is_silent && self.is_coasting(plot.time_s, models),
+            (None, None) => {
+                let is_vague = self.friend_heard_s.is_some() && !plot.is_friend && self.is_coasting(plot.time_s, models);
+                is_vague || self.is_other_in_mode_4(plot, models[plot.radar])
+            }
             _ => false,
         }
+    }
+
+    /// Neither says a code, but one is a friend and the other was asked and is not.
+    fn is_other_in_mode_4(&self, plot: &Plot, model: &RadarModel) -> bool {
+        let has_no_code = self.code.is_none() && plot.code.is_none();
+        has_no_code && if plot.is_friend { self.has_failed_mode_4 } else { self.friend_heard_s.is_some() && plot.has_failed_mode_4(model) }
     }
 
     /// A second plot of the same turn of the same radar, inside its resolution: the same aircraft again, not a new one.
@@ -314,8 +328,9 @@ impl Live {
         along_m.abs() < model.resolution_m + error_count * model.error_range_m && across_m.abs() < width_m
     }
 
-    fn may_be_discovery_of(&self, plot: &Plot) -> bool {
+    fn may_be_discovery_of(&self, plot: &Plot, model: &RadarModel) -> bool {
         self.refresh_by(plot.radar).is_none()
+            && !self.is_other_in_mode_4(plot, model)
             && (plot.code.is_none() || self.code.is_none() || plot.code == self.code)
             && self.movement.distance_to(plot.time_s, plot.position, &plot.spread).is_some_and(|(distance, _)| distance <= GATE)
     }
@@ -337,7 +352,7 @@ impl Live {
                 self.code_before_emergency = self.code.filter(|_| is_sure);
             }
             // not every radar asks mode 4
-            self.is_friend = plot.is_friend || self.is_friend && plot.code == self.code;
+            self.friend_heard_s = self.friend_heard_s.filter(|_| plot.code == self.code).map(|_| plot.time_s);
             self.code = plot.code;
             self.code_heard_s = plot.time_s;
             self.code_turn_s = model.turn_s;
@@ -345,6 +360,11 @@ impl Live {
             self.is_silent = false;
         } else if plot.would_have_answered(model) {
             self.is_silent = true;
+        }
+        if plot.is_friend {
+            (self.friend_heard_s, self.has_failed_mode_4) = (Some(plot.time_s), false);
+        } else if plot.has_failed_mode_4(model) {
+            self.has_failed_mode_4 = true;
         }
         // two plots of nearly the same moment leave the error of the speed as it was
         self.is_velocity_known |= self.movement.speed_error_mps() < VELOCITY_ERROR_MPS;
@@ -367,6 +387,10 @@ impl Live {
         if is_silent_beside(self, younger) || is_silent_beside(younger, self) {
             return false;
         }
+        let is_foreign_beside = |foreign: &Live, friend: &Live| foreign.has_failed_mode_4 && friend.friend_heard_s.is_some();
+        if self.code.is_none() && younger.code.is_none() && (is_foreign_beside(self, younger) || is_foreign_beside(younger, self)) {
+            return false;
+        }
         if !are_codes_compatible || !is_steady(self) || !is_steady(younger) {
             return false;
         }
@@ -383,10 +407,14 @@ impl Live {
 
     fn take_over(&mut self, younger: Live) {
         if younger.code.is_some() && (self.code.is_none() || younger.code_heard_s > self.code_heard_s) {
-            (self.code, self.code_heard_s, self.is_friend) = (younger.code, younger.code_heard_s, younger.is_friend);
+            (self.code, self.code_heard_s, self.friend_heard_s) = (younger.code, younger.code_heard_s, younger.friend_heard_s);
             self.code_before_emergency = younger.code_before_emergency.or(self.code_before_emergency).filter(|_| is_emergency(self.code));
             (self.code_turn_s, self.is_code_doubtful, self.is_silent) = (younger.code_turn_s, younger.is_code_doubtful, false);
         }
+        if self.code.is_none() {
+            self.friend_heard_s = self.friend_heard_s.into_iter().chain(younger.friend_heard_s).reduce(f64::max);
+        }
+        self.has_failed_mode_4 = self.friend_heard_s.is_none() && (self.has_failed_mode_4 || younger.has_failed_mode_4);
         self.is_silent |= self.code.is_none() && younger.is_silent;
         self.is_velocity_known |= younger.is_velocity_known;
         self.former_numbers.push(younger.number);
@@ -444,7 +472,7 @@ impl Live {
             code: self.code,
             code_age_s,
             code_before_emergency: self.code_before_emergency,
-            is_friend: self.is_friend && code_age_s <= CODE_LIFE_S,
+            is_friend: self.friend_heard_s.is_some_and(|heard_s| time_s - heard_s <= CODE_LIFE_S),
             source: match (has_echo, has_answer) {
                 (true, true) => Source::Both,
                 (false, true) => Source::Transponder,
@@ -518,7 +546,33 @@ mod tests {
         }
         tracker.receive(&[answer(72.0, [-60_000.0, -20_000.0])], &models);
         assert_eq!(numbers_and_codes(&tracker), [(4001, None), (4002, Some(4201))]);
-        assert_eq!([tracker.tracks[0].is_friend, tracker.tracks[1].is_friend], [false, true]);
+        assert_eq!(friends(&tracker, 72.0), [(4001, false), (4002, true)]);
+    }
+
+    fn friends(tracker: &Tracker, time_s: f64) -> Vec<(u32, bool)> {
+        let models = [radar_model("Approach").unwrap(); 2];
+        tracker.tracks_at(time_s, &models, &[None; 2]).iter().map(|track| (track.number, track.is_friend)).collect()
+    }
+
+    /// DCS gives no code: mode 4 is then all that tells a friend, and it must not go to who flies beside.
+    #[test]
+    fn a_friend_without_a_code_does_not_give_its_answer_to_a_foe_that_crosses_it() {
+        let place = |time_s: f64, side: f64| [200.0 * time_s, 30_000.0 + side * (1500.0 - 60.0 * time_s)];
+        let friend = |time_s: f64| Plot { is_friend: true, ..plot(time_s, 0, place(time_s, 1.0), None) };
+        let tracker = one_for_each_turn(12, |time_s| vec![friend(time_s), plot(time_s, 0, place(time_s, -1.0), None)]);
+        assert_eq!(friends(&tracker, 52.8), [(4001, true), (4002, false)]);
+        assert!(tracker.tracks[0].movement.velocity_mps()[1] < 0.0 && tracker.tracks[1].movement.velocity_mps()[1] > 0.0);
+    }
+
+    #[test]
+    fn a_foe_where_a_friend_was_lost_is_somebody_else() {
+        let flight = |time_s: f64| [150.0 * time_s, 30_000.0];
+        let tracker = one_for_each_turn(12, |time_s| {
+            let is_friend = time_s < 28.0;
+            vec![Plot { is_friend, ..plot(time_s, 0, flight(time_s), None) }]
+        });
+        assert_eq!(friends(&tracker, 52.8), [(4001, true), (4002, false)]);
+        assert_eq!(friends(&tracker, 60.0)[0], (4001, false), "an answer lives half a minute");
     }
 
     #[test]

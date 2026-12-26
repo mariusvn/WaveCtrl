@@ -300,6 +300,12 @@ impl HeightsPicture {
     }
 }
 
+/// As it is before any recording.
+#[cfg(test)]
+pub fn chart_called(name: &str) -> Option<Chart> {
+    THEATRES.iter().map(|theatre| theatre.read().chart).find(|chart| chart.name == name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

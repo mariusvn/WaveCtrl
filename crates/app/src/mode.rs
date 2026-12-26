@@ -46,13 +46,13 @@ impl Mode {
             (Mode::Control, Coordination) => in_column(200.0),
             (Mode::Control, Radars) => in_column(200.0),
             (Mode::Control, Controllers) => in_column(240.0),
+            (Mode::Control, Sectors) => in_column(260.0),
             (Mode::Coverage, Detection) => in_column(130.0),
             (Mode::Coverage, CoverageRadars) => in_column(200.0),
             (Mode::Coverage, ChosenPoint) => in_column(170.0),
             (Mode::Coverage, RadarDetails) => in_column(180.0),
             (Mode::Coverage, Answers) => in_column(180.0),
             (Mode::Coverage, LineOfSight) => Some((Dock::Bottom, 221.0)),
-            (Mode::Approach, SayNow) => in_column(230.0),
             (Mode::Approach, Sequence) => in_column(180.0),
             (Mode::Approach, ApproachSettings) => in_column(270.0),
             (Mode::Approach, BrokenOff) => in_column(100.0),
@@ -71,6 +71,14 @@ impl Mode {
         self.place(panel).is_some()
     }
 
+    /// As they were saved, but for those that are no longer in this view.
+    pub fn restore(self, panels: &mut Panels, setting: &str) {
+        panels.restore(setting);
+        for panel in Panel::ALL.into_iter().filter(|&panel| !self.has_panel(panel)) {
+            panels.state_mut(panel as usize).open = false;
+        }
+    }
+
     pub fn panels(self) -> Panels {
         let state = |&panel: &Panel| match self.place(panel) {
             Some((dock, height)) => PanelState::new(true, dock, height),
@@ -85,6 +93,7 @@ impl Mode {
 pub enum Panel {
     // Control
     Flight,
+    /// In no view since the owner took it out: the phrases of a precision approach. Its number stays, for the saved settings.
     SayNow,
     Sequence,
     Radio,
@@ -108,12 +117,14 @@ pub enum Panel {
     Check,
     Done,
     Timeline,
+    // Control
+    Sectors,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 21] = [
+    pub const ALL: [Panel; 22] = [
         Panel::Flight, Panel::SayNow, Panel::Sequence, Panel::Radio, Panel::Coordination, Panel::Radars, Panel::Controllers, Panel::Detection, Panel::CoverageRadars, Panel::ChosenPoint,
-        Panel::RadarDetails, Panel::Answers, Panel::LineOfSight, Panel::ApproachSettings, Panel::BrokenOff, Panel::Spacing, Panel::Unseen, Panel::Why, Panel::Check, Panel::Done, Panel::Timeline,
+        Panel::RadarDetails, Panel::Answers, Panel::LineOfSight, Panel::ApproachSettings, Panel::BrokenOff, Panel::Spacing, Panel::Unseen, Panel::Why, Panel::Check, Panel::Done, Panel::Timeline, Panel::Sectors,
     ];
 
     pub fn title(self) -> &'static str {
@@ -138,6 +149,7 @@ impl Panel {
             Panel::Check => tr!("Check against DCS"),
             Panel::Done => tr!("What you did"),
             Panel::Timeline => tr!("Recording"),
+            Panel::Sectors => tr!("Sectors"),
         }
     }
 }
@@ -145,6 +157,16 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panel_taken_out_does_not_come_back_from_the_settings() {
+        let mut panels = Mode::Approach.panels();
+        panels.show(Panel::SayNow as usize);
+        let saved = panels.to_setting();
+        let mut restored = Mode::Approach.panels();
+        Mode::Approach.restore(&mut restored, &saved);
+        assert!(!restored.state(Panel::SayNow as usize).open && restored.state(Panel::Sequence as usize).open);
+    }
 
     #[test]
     fn panels_are_listed_in_the_order_of_their_numbers() {

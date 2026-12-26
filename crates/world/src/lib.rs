@@ -36,4 +36,12 @@ pub struct World {
     pub recording: Recording,
     pub terrain: Terrain,
     pub stations: Vec<Station>,
+    /// Where the airports are: the recording does not say it.
+    pub airports: Vec<Airport>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Airport {
+    pub position: Flat,
+    pub elevation_m: f64,
 }

@@ -1,4 +1,4 @@
-//! Alerts: conflicts, emergency codes, codes used twice. Those of now and those that ended, as they were seen while it was played.
+//! Alerts: conflicts, occupied runways, emergency codes, codes used twice. Those of now and those that ended, as they were seen while it was played.
 
 use super::draw;
 use super::floating::{Pointed, shadow};
@@ -6,6 +6,7 @@ use crate::session::Session;
 use crate::widgets::Cell;
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use i18n::tr;
+use picture::surface::Occupied;
 use picture::{Conflict, Contact, Subject};
 use scope::Theme;
 use std::collections::HashMap;
@@ -21,6 +22,8 @@ const SHARED_CODES: [u16; 4] = [0, 1200, 2000, 7000];
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum Key {
     Conflict([Subject; 2]),
+    /// Somebody lands on it.
+    Occupied { track: u32, airfield: String, runway: String },
     Emergency { track: u32, code: u16 },
     SameCode(u16),
 }
@@ -44,6 +47,12 @@ struct Alert {
     is_acknowledged: bool,
 }
 
+impl Alert {
+    fn is_waiting(&self) -> bool {
+        self.is_on && !self.is_acknowledged && matches!(self.seen.key, Key::Occupied { .. } | Key::Emergency { .. })
+    }
+}
+
 /// What 7500, 7600 and 7700 say.
 fn emergency_text(code: u16) -> Option<&'static str> {
     match code {
@@ -54,8 +63,23 @@ fn emergency_text(code: u16) -> Option<&'static str> {
     }
 }
 
-fn find(contacts: &[Contact], conflicts: &[Conflict]) -> Vec<Seen> {
-    let mut found = Vec::new();
+/// What a box says of an alert that waits to be acknowledged; the conflicts have one of their own.
+fn waiting_title(key: &Key) -> Option<String> {
+    match key {
+        Key::Emergency { code, .. } => emergency_text(*code).map(str::to_string),
+        Key::Occupied { runway, .. } => Some(tr!("Runway {runway} occupied", runway = runway)),
+        Key::Conflict(_) | Key::SameCode(_) => None,
+    }
+}
+
+fn find(contacts: &[Contact], conflicts: &[Conflict], occupied: &[Occupied]) -> Vec<Seen> {
+    // before the codes, which leave more time
+    let landing = |occupied: &Occupied| Seen {
+        key: Key::Occupied { track: occupied.track, airfield: occupied.airfield.clone(), runway: occupied.runway.clone() },
+        aircraft: vec![(occupied.subject.clone(), occupied.name.clone())],
+        closest_nm: 0.0,
+    };
+    let mut found: Vec<Seen> = occupied.iter().map(landing).collect();
     if !conflicts.is_empty() {
         let of_track: HashMap<u32, &Contact> = contacts.iter().map(|contact| (contact.track.number, contact)).collect();
         let name = |subject: &Subject| match subject {
@@ -129,9 +153,10 @@ impl History {
         of(true).chain(of(false))
     }
 
-    /// The emergency code that nobody acknowledged, the first one.
+    /// The occupied runway or the emergency code that nobody acknowledged: runways first, then the oldest.
     fn emergency(&self) -> Option<usize> {
-        self.alerts.iter().position(|alert| alert.is_on && !alert.is_acknowledged && matches!(alert.seen.key, Key::Emergency { .. }))
+        let waiting = self.alerts.iter().enumerate().filter(|(_, alert)| alert.is_waiting());
+        waiting.min_by_key(|(_, alert)| !matches!(alert.seen.key, Key::Occupied { .. })).map(|(index, _)| index)
     }
 }
 
@@ -179,7 +204,7 @@ impl Alerts {
                 self.callsigns.insert(contact.track.number, (plan.callsign.clone(), now_s));
             }
         }
-        self.history.follow(session.time_s(), find(&session.contacts, &session.conflicts));
+        self.history.follow(session.time_s(), find(&session.contacts, &session.conflicts, &session.occupied));
         for alert in &mut self.history.alerts {
             if let Key::Conflict(between) = &alert.seen.key {
                 alert.is_acknowledged = session.acknowledged.contains(between);
@@ -200,12 +225,14 @@ impl Alerts {
     /// The soonest conflict, else the first emergency code, and how many there are with it.
     pub fn urgent(&self, session: &Session) -> Option<Urgent> {
         let conflicts = session.conflicts.iter().filter(|conflict| !session.acknowledged.contains(&conflict.between)).count();
-        let is_waiting = |alert: &&Alert| alert.is_on && !alert.is_acknowledged && matches!(alert.seen.key, Key::Emergency { .. });
-        let emergencies = self.history.alerts.iter().filter(is_waiting).count();
-        let (first, subject) = match (session.alert(), self.history.alerts.iter().find(is_waiting)) {
+        let emergencies = self.history.alerts.iter().filter(|alert| alert.is_waiting()).count();
+        let (first, subject) = match (session.alert(), self.history.emergency()) {
             (Some(conflict), _) => (conflict_title(conflict), conflict.between[0].clone()),
-            (None, Some(Alert { seen: Seen { key: Key::Emergency { code, .. }, aircraft, .. }, .. })) => (emergency_text(*code)?.to_string(), aircraft.first()?.0.clone()),
-            _ => return None,
+            (None, Some(index)) => {
+                let Seen { key, aircraft, .. } = &self.history.alerts[index].seen;
+                (waiting_title(key)?, aircraft.first()?.0.clone())
+            }
+            (None, None) => return None,
         };
         let others = conflicts + emergencies - 1;
         let text = if others > 0 { tr!("{alert}, and {count} more", alert = first, count = others) } else { first };
@@ -247,9 +274,10 @@ impl Alerts {
 }
 
 fn cells(alert: &Alert, clock: impl Fn(f64) -> String) -> Vec<Cell> {
-    let what = match alert.seen.key {
+    let what = match &alert.seen.key {
+        Key::Occupied { airfield, runway, .. } => tr!("{airfield}: runway {runway} occupied", airfield = airfield, runway = runway),
         Key::Conflict(_) => tr!("Conflict, {distance} NM", distance = i18n::format_decimal(alert.seen.closest_nm, 1)),
-        Key::Emergency { code, .. } => emergency_text(code).unwrap_or_default().to_string(),
+        Key::Emergency { code, .. } => emergency_text(*code).unwrap_or_default().to_string(),
         Key::SameCode(code) => tr!("Code {code} used twice", code = format!("{code:04}")),
     };
     let names: Vec<&str> = alert.seen.aircraft.iter().map(|(_, name)| name.as_str()).collect();
@@ -306,9 +334,14 @@ pub fn conflict_box(ctx: &egui::Context, scope: Rect, corner: Pos2, session: &Se
     Some(message_box(ctx, scope, corner, theme, &Message { id: "conflict-alert", title: &title, aircraft: &aircraft, text: &text }))
 }
 
-/// The first emergency code nobody acknowledged.
+/// The first occupied runway or emergency code nobody acknowledged.
 pub fn emergency_box(ctx: &egui::Context, scope: Rect, corner: Pos2, alerts: &Alerts, theme: &Theme) -> Option<Answer> {
     let alert = &alerts.history.alerts[alerts.history.emergency()?];
+    let title = waiting_title(&alert.seen.key)?;
+    if let Key::Occupied { airfield, .. } = &alert.seen.key {
+        let text = tr!("About to land at {airfield}: send it around", airfield = airfield);
+        return Some(message_box(ctx, scope, corner, theme, &Message { id: "emergency-alert", title: &title, aircraft: &alert.seen.aircraft, text: &text }));
+    }
     let Key::Emergency { track, code } = alert.seen.key else { return None };
     // it lost its name with its code: only what the radars knew before is recalled
     let has_name = matches!(alert.seen.aircraft.first(), Some((Subject::Callsign(_), _)));
@@ -320,7 +353,7 @@ pub fn emergency_box(ctx: &egui::Context, scope: Rect, corner: Pos2, alerts: &Al
             _ => tr!("It has priority over everything").to_string(),
         },
     };
-    Some(message_box(ctx, scope, corner, theme, &Message { id: "emergency-alert", title: emergency_text(code)?, aircraft: &alert.seen.aircraft, text: &text }))
+    Some(message_box(ctx, scope, corner, theme, &Message { id: "emergency-alert", title: &title, aircraft: &alert.seen.aircraft, text: &text }))
 }
 
 fn message_box(ctx: &egui::Context, scope: Rect, corner: Pos2, theme: &Theme, message: &Message) -> Answer {
@@ -420,10 +453,21 @@ mod tests {
     }
 
     #[test]
+    fn an_occupied_runway_comes_before_an_older_code() {
+        let occupied = Occupied { airfield: "Home".into(), runway: "09".into(), threshold: [0.0, 0.0], subject: Subject::Track(3), track: 3, name: "P3".into() };
+        let mut alerts = Alerts::default();
+        alerts.history.follow(10.0, vec![emergency(1)]);
+        alerts.history.follow(11.0, [vec![emergency(1)], find(&[], &[], &[occupied])].concat());
+        assert_eq!(alerts.history.emergency(), Some(1));
+        alerts.acknowledge();
+        assert_eq!(alerts.history.emergency(), Some(0));
+    }
+
+    #[test]
     fn codes_say_what_they_mean() {
         let contact = |number, code, coasting_s| Contact { track: Track { number, code: Some(code), coasting_s, ..Track::default() }, ..Contact::default() };
         let contacts = [contact(1, 4201, None), contact(2, 4201, None), contact(3, 7600, None), contact(4, 7000, None), contact(5, 7000, None), contact(6, 4212, None), contact(7, 4212, Some(40.0))];
-        let found = find(&contacts, &[]);
+        let found = find(&contacts, &[], &[]);
         assert_eq!(found.iter().map(|seen| seen.key.clone()).collect::<Vec<_>>(), [Key::Emergency { track: 3, code: 7600 }, Key::SameCode(4201)]);
         assert_eq!(found[1].aircraft.len(), 2);
     }

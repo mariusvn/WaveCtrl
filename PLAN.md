@@ -31,6 +31,7 @@ Write the interfaces they will plug into, and test with fakes.
 | `picture` | what a controller may know: plots, tracks, identity, states, clearances | nothing of ours |
 | `radar` | the only bridge: turns `world` into `picture` (section 4) | `world`, `picture` |
 | `scope` | projection, layers, labels, renderer | `picture`, never `world` |
+| `srs` | the radio: SRS's network and sound (`docs/SRS.md`) | nothing of ours |
 | `app` | the `wavectrl` program: window, panels, session | all; `world` only to run `radar` and in Debrief |
 
 A test reads `cargo metadata` and fails if `scope` or `picture` depends on `world` or `feed`.
@@ -67,6 +68,9 @@ A detection makes a **plot**: position with the radar's own error, time, radar, 
 
 **Plots become tracks without help from the truth**: association by predicted position, speed and code, never by the simulator's identifier. Two aircraft
 closer than the radar's resolution are one echo. A track nobody refreshes coasts, dashed, then is lost. The tracker's numbers (`P4041`) say nothing.
+
+**On the ground**, only surface radars see an aircraft: one at each airport the side holds (where its aircraft were the first to stand), within 2.5 NM
+and 60 m of the height of the airport. They give a shape, where it points, its speed, and the code if there is one; never a type or a side.
 
 Every hidden aircraft has a **reason** (which radar, which rule, which ridge, how many feet too low): Debrief shows it, and tests check it.
 

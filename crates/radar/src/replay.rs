@@ -9,8 +9,8 @@ use crate::model::{Echo, RadarModel, Reason, echo_of, radar_model};
 use crate::plot::{Heard, Plot, measure, take_complete};
 use crate::sites::{carried_antenna, is_during, station_on, working_periods};
 use crate::tracker::Tracker;
-use picture::geometry::{METRES_PER_FOOT, MPS_PER_KNOT, bearing_deg};
-use picture::{HISTORY_STEP_S, Picture, RadarState, RadarStatus};
+use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM, MPS_PER_KNOT, bearing_deg, distance_m};
+use picture::{HISTORY_STEP_S, Picture, RadarState, RadarStatus, Track};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use world::{Flat, Mount, Object, ObjectId, Recording, Side, State, Station, World};
@@ -36,6 +36,10 @@ const PHASE_STEP_DEG: f64 = 137.507_764;
 /// On its wheels, an aircraft is not hidden: it is parked. The ground that we know may be some metres under that of the simulator.
 const PARKED_HEIGHT_M: f64 = 20.0;
 const PARKED_SPEED_KT: f64 = 5.0;
+/// The slowest radar turns in 12 s.
+const SEEN_LATELY_S: f64 = 15.0;
+/// How far a track may be from its aircraft, in a turn.
+const SAME_PLACE_M: f64 = 1.5 * METRES_PER_NM;
 
 /// An aircraft that no radar of the side detects. This is the truth: it is for Debrief alone, and goes in no `Picture`.
 #[derive(Clone, PartialEq, Debug)]
@@ -181,7 +185,9 @@ impl Replay {
         for &radar in tracks.iter().flat_map(|track| &track.seen_by) {
             radars[radar].contacts += 1;
         }
-        Arc::new(Picture { time_s, tracks, radars })
+        let aircraft: Vec<&Object> = self.stage.flyers.iter().map(|flyer| &self.stage.world.recording.objects[flyer.object]).collect();
+        let surface = crate::surface::targets(&self.stage.world, self.stage.side, &aircraft, time_s);
+        Arc::new(Picture { time_s, tracks, radars, surface })
     }
 
     /// Plays ahead for about `budget`, to make later jumps short; true once the whole recording was played.
@@ -225,6 +231,30 @@ impl Replay {
                 self.remember(self.engine.progress.clone());
             }
         }
+    }
+
+    /// The track of an aircraft in the last picture, for a direction finder that hears its pilot. Only if the radars of the side see that very
+    /// aircraft now: a pilot parked beside the runway is not the one who lands.
+    pub fn track_of(&self, id: ObjectId, picture: &Picture) -> Option<u32> {
+        let index = self.stage.flyers.iter().position(|flyer| flyer.id == id)?;
+        let last_seen_s = f64::from(self.engine.progress.last_seen_s[index]?);
+        let aircraft = &self.stage.world.recording.objects[self.stage.flyers[index].object];
+        let place = aircraft.state_at(picture.time_s)?.position;
+        if picture.time_s - last_seen_s > SEEN_LATELY_S {
+            return None;
+        }
+        let code = aircraft.squawk_at(picture.time_s);
+        // the track may not have heard its code yet, but never says another one
+        let is_possible = |track: &&Track| track.coasting_s.is_none() && (track.code.is_none() || track.code == code);
+        let gap_m = |track: &Track| distance_m(track.position, place);
+        let nearest = picture.tracks.iter().filter(is_possible).min_by(|a, b| gap_m(a).total_cmp(&gap_m(b)))?;
+        (gap_m(nearest) < SAME_PLACE_M).then_some(nearest.number)
+    }
+
+    /// Where an aircraft is on the ground of an airport, if the last picture shows it there.
+    pub fn place_on_ground(&self, id: ObjectId, picture: &Picture) -> Option<Flat> {
+        let place = self.stage.world.recording.object(id)?.state_at(picture.time_s)?.position;
+        picture.surface.iter().any(|target| target.position == place).then_some(place)
     }
 
     /// The aircraft in flight at the last moment asked that no radar of the side detects there. Debrief only.
@@ -530,13 +560,14 @@ impl Engine {
             let time_s = start_s + TICK_S * ahead_deg / (ahead_deg - left_deg);
             let aircraft = &stage.world.recording.objects[flyer.object];
             let (Some(state), Some(antenna)) = (aircraft.state_at(time_s), stage.antenna_at(site, time_s)) else { continue };
-            let answer = detector.examine(&stage.look(site, antenna, flyer, &state, time_s));
+            let look = stage.look(site, antenna, flyer, &state, time_s);
+            let answer = detector.examine(&look);
             if !answer.is_detected() {
                 continue;
             }
             self.progress.last_seen_s[index] = Some(time_s as f32);
-            let code = aircraft.squawk_at(time_s).filter(|_| answer.has_answered);
-            let is_friend = code.is_some() && site.model.has_mode_4 && aircraft.side == Some(stage.side);
+            let code = look.squawk().filter(|_| answer.has_answered);
+            let is_friend = answer.has_answered && look.is_friend_in_mode_4();
             let heard = Heard { has_echo: answer.echo.is_ok(), code, is_friend };
             self.progress.pending[radar].push(measure(SEED, time_s, radar, site.model, antenna, &state, heard));
         }

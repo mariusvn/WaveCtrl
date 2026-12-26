@@ -36,6 +36,7 @@ pub(crate) struct Plot {
     pub height: Option<Height>,
     /// Given: the transponder answered.
     pub code: Option<u16>,
+    /// Given: a valid answer in mode 4, which comes with or without a code.
     pub is_friend: bool,
     pub has_echo: bool,
 }
@@ -46,7 +47,16 @@ const EDGE_ERRORS: f64 = 3.0;
 impl Plot {
     /// The aircraft showed no transponder where this radar would have heard one: it has none, or keeps silent.
     pub fn would_have_answered(&self, model: &RadarModel) -> bool {
-        self.code.is_none() && model.transponder_range_m().is_some_and(|range_m| self.range_m + EDGE_ERRORS * model.error_range_m < range_m)
+        self.code.is_none() && self.is_well_in_transponder_range(model)
+    }
+
+    /// This radar asked in mode 4 and got no valid answer.
+    pub fn has_failed_mode_4(&self, model: &RadarModel) -> bool {
+        !self.is_friend && model.has_mode_4 && self.is_well_in_transponder_range(model)
+    }
+
+    fn is_well_in_transponder_range(&self, model: &RadarModel) -> bool {
+        model.transponder_range_m().is_some_and(|range_m| self.range_m + EDGE_ERRORS * model.error_range_m < range_m)
     }
 }
 

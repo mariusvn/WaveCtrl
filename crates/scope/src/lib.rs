@@ -9,6 +9,7 @@ pub mod label;
 pub mod map;
 pub mod relief;
 pub mod render;
+pub mod surface;
 pub mod symbol;
 pub mod theme;
 pub mod traffic;

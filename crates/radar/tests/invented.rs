@@ -19,7 +19,7 @@ fn world_of(objects: Vec<Object>) -> Arc<World> {
     let mount = Mount::Fixed { position: [0.0, 0.0], mast_m: 25.0 };
     let station = Station { name: "Test".into(), kind: "Approach".into(), mount, side: Side::Blue };
     let recording = Recording { duration_s: LENGTH_S as f64, objects, ..Recording::default() };
-    Arc::new(World { recording, terrain: Terrain::flat(), stations: vec![station] })
+    Arc::new(World { recording, terrain: Terrain::flat(), stations: vec![station], airports: Vec::new() })
 }
 
 #[test]
@@ -34,6 +34,23 @@ fn a_tight_pair_is_one_echo_until_it_splits() {
     let split = replay.picture_at(200.0);
     assert_eq!(split.tracks.iter().map(|track| track.number).collect::<Vec<_>>(), [4001, 4002]);
     assert!(split.tracks.iter().all(|track| track.code.is_none() && track.altitude_ft.is_none() && track.coasting_s.is_none()));
+}
+
+/// A pilot who speaks from their parking must not light up the one who lands beside them.
+#[test]
+fn a_voice_belongs_to_the_aircraft_that_the_radars_see() {
+    let ours = |id: u64, squawk: Option<u16>, speed_mps: f64, altitude_m: f64| {
+        let mut object = aircraft(id, squawk, |time_s| [20_000.0 + speed_mps * time_s, 0.0]);
+        object.side = Some(Side::Blue);
+        object.samples.iter_mut().for_each(|sample| sample.altitude_m = altitude_m);
+        object
+    };
+    let mut replay = Replay::new(world_of(vec![ours(1, Some(77), 0.0, 2.0), ours(2, Some(4201), 70.0, 300.0), ours(3, None, 0.0, 2.0)]), Side::Blue);
+    // the one who flies goes over the others
+    let picture = replay.picture_at(30.0);
+    assert_eq!(picture.tracks.len(), 1);
+    let voices = [1, 2, 3, 9].map(|id| replay.track_of(ObjectId(id), &picture));
+    assert_eq!(voices, [None, Some(picture.tracks[0].number), None, None]);
 }
 
 /// Sees everything until it is told to stop: DCS's own detection will answer through the same trait.
@@ -136,7 +153,7 @@ fn one_track_through_a_break_with_or_without_a_transponder() {
         for (squawk, sixth) in [Some(4256), None].into_iter().flat_map(|squawk| (0..6).map(move |sixth| (squawk, sixth))) {
             let aircraft = overhead_break(100.0 + sixth as f64 * 0.8, squawk);
             let recording = Recording { duration_s: LENGTH_S as f64, objects: vec![aircraft.clone()], ..Recording::default() };
-            let mut replay = Replay::new(Arc::new(World { recording, terrain: Terrain::flat(), stations: stations.clone() }), Side::Blue);
+            let mut replay = Replay::new(Arc::new(World { recording, terrain: Terrain::flat(), stations: stations.clone(), airports: Vec::new() }), Side::Blue);
             let what = format!("{} radars, code {squawk:?}, break {sixth}/6 of a turn later", stations.len());
             for second in 60..=160 {
                 let time_s = second as f64;

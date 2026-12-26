@@ -7,3 +7,5 @@ target/
 .DS_Store
 /.cargo/config.toml
 __pycache__/
+# Files of the user and of their group, which are not ours to publish.
+/local/

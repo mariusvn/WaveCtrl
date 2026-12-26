@@ -26,7 +26,7 @@ fn sample() -> World {
     };
     let airfield_radars = [airfield_radar("Senaki", [0.0, 0.0]), airfield_radar("Kobuleti", [-8.306564, -18.6])];
     let stations = stations(&recording, &airfield_radars, Side::Blue);
-    World { recording, terrain: terrain(), stations }
+    World { recording, terrain: terrain(), stations, airports: Vec::new() }
 }
 
 fn replay_of(world: World) -> Replay {

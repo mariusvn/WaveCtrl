@@ -1,6 +1,6 @@
 //! The column of the precision approach: what to say, who comes, the settings, and what to do when the approach is broken off.
 
-use super::talkdown::{self, Phraseology, Progress};
+use super::talkdown::{self, Progress};
 use super::{Follows, leg_text, name_text, runway_name, short_decimal};
 use crate::app::App;
 use crate::widgets::{self, Cell, Column};
@@ -103,8 +103,8 @@ pub fn sequence(app: &mut App, ui: &mut Ui) {
     let miles = |nm: f64| tr!("{distance} NM", distance = i18n::format_decimal(nm.max(0.0), if nm < 20.0 { 1 } else { 0 }));
     let columns = [
         Column::left(tr!("Callsign"), 72.0),
-        Column::left(tr!("Type"), 76.0),
-        Column::right(tr!("To go"), 60.0),
+        Column::left(tr!("Type"), 66.0),
+        Column::right(tr!("To go"), 70.0),
         Column::right(tr!("Behind"), 62.0),
         Column::left(tr!("State"), 84.0),
     ];
@@ -114,7 +114,6 @@ pub fn sequence(app: &mut App, ui: &mut Ui) {
         .enumerate()
         .map(|(index, inbound)| {
             let progress = match inbound.progress {
-                Progress::OnFinal if state.followed == Some(index) => tr!("Talkdown"),
                 Progress::OnFinal => tr!("On final"),
                 Progress::Overhead(leg) => leg_text(leg),
                 Progress::Vectors => tr!("Vectors"),
@@ -291,16 +290,6 @@ pub fn settings(app: &mut App, ui: &mut Ui) {
     choice(ui, place, "follows", follows(settings.follows), |ui| {
         for possible in [Follows::Selected, Follows::First] {
             ui.selectable_value(&mut settings.follows, possible, follows(possible));
-        }
-    });
-    let place = value_place(ui, tr!("Words"));
-    let words = |phraseology: Phraseology| match phraseology {
-        Phraseology::American => tr!("American"),
-        Phraseology::Icao => tr!("ICAO"),
-    };
-    choice(ui, place, "words", words(settings.phraseology), |ui| {
-        for possible in [Phraseology::American, Phraseology::Icao] {
-            ui.selectable_value(&mut settings.phraseology, possible, words(possible));
         }
     });
     if let (Some(end), Some(session)) = (chosen_end, &mut app.session) {

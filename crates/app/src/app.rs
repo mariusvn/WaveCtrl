@@ -10,7 +10,8 @@ use crate::{Args, approach, bars, connect, control, coverage, debrief, labels, p
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Key, Rect, RichText, Ui};
 use i18n::tr;
-use picture::{Chart, ControlState, Identity, Order, Subject};
+use picture::geometry::{METRES_PER_FOOT, distance_m};
+use picture::{Chart, ControlState, Identity, Order, Procedures, Subject};
 use scope::label::LabelProfile;
 use scope::map::{Layers, MapShapes};
 use scope::traffic::Traffic;
@@ -86,6 +87,9 @@ pub struct App {
     about_open: bool,
     pub preferences_open: bool,
     pub preferences: preferences::Preferences,
+    /// Of the user's group.
+    pub procedures: Option<Procedures>,
+    pub sectors: control::sectors::State,
     pub language_at_next_start: i18n::Language,
     pub recent_recordings: Vec<PathBuf>,
     pub welcome: welcome::State,
@@ -154,6 +158,8 @@ impl App {
             about_open: false,
             preferences_open: false,
             preferences: Default::default(),
+            procedures: None,
+            sectors: Default::default(),
             language_at_next_start: i18n::language(),
             recent_recordings: Vec::new(),
             welcome: Default::default(),
@@ -169,6 +175,11 @@ impl App {
         if let Some(storage) = cc.storage.filter(|_| !automated) {
             app.restore(storage);
         }
+        if let Some(path) = args.procedures.or(app.preferences.procedures.clone()) {
+            app.take_procedures(Some(path));
+        }
+        control::sectors::load(&mut app);
+        args.maps.into_iter().rev().for_each(|path| control::sectors::add(&mut app, path));
         app.view.up_deg = app.preferences.north_deg(&app.chart);
         app.apply_preferences(&cc.egui_ctx);
         if !app.keymap.errors.is_empty() {
@@ -193,7 +204,7 @@ impl App {
 
     fn restore(&mut self, storage: &dyn eframe::Storage) {
         for (mode, panels) in Mode::ALL.into_iter().zip(&mut self.arrangements) {
-            panels.restore(&storage.get_string(&format!("panels_{mode:?}")).unwrap_or_default());
+            mode.restore(panels, &storage.get_string(&format!("panels_{mode:?}")).unwrap_or_default());
         }
         self.recent_recordings = storage.get_string("recent_recordings").unwrap_or_default().lines().map(PathBuf::from).collect();
         let read = |key: &str| storage.get_string(key).unwrap_or_default();
@@ -202,6 +213,7 @@ impl App {
         self.views = views::State::from_setting(&read("saved_views"));
         self.welcome.restore(storage);
         self.connect.restore(storage);
+        self.control.srs.restore(storage);
         labels::restore(self, storage);
     }
 
@@ -268,6 +280,7 @@ impl App {
         std::thread::spawn(move || {
             let ready = session::open(&path, &chart).map(|mut opened| {
                 opened.declare_radars(&declared_radars);
+                opened.read_plans();
                 if let Some(reader) = &reader {
                     reader.take_back(&mut opened);
                 }
@@ -327,7 +340,10 @@ impl App {
     }
 
     /// Puts a recording in place of the one that was open, of which nothing stays; or none.
-    fn hold(&mut self, session: Option<Session>) {
+    fn hold(&mut self, mut session: Option<Session>) {
+        if let (Some(session), Some(procedures)) = (&mut session, &self.procedures) {
+            session.take_procedures(procedures);
+        }
         let former_north_deg = self.preferences.north_deg(&self.chart);
         self.chart = session.as_ref().map_or_else(|| self.published_chart.clone(), |session| session.chart.clone());
         // each map has a north of its own: the scope keeps the rotation it was given
@@ -339,7 +355,29 @@ impl App {
         self.map_shapes.rings_centre = session.as_ref().and_then(Session::suggested_centre).unwrap_or_default();
         self.is_view_placed = false;
         self.session = session;
+        control::sectors::load(self);
         control::opened(self);
+    }
+
+    /// Reads the file of the user's group and keeps where it is; none: forgets it. What is already open takes it at once.
+    pub fn take_procedures(&mut self, path: Option<PathBuf>) {
+        let read = path.as_ref().map(|path| std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|text| Procedures::read(&text)));
+        self.procedures = match read.transpose() {
+            Ok(procedures) => procedures,
+            Err(e) => {
+                self.status = Some((tr!("The local procedures could not be read: {error}", error = e), true));
+                return;
+            }
+        };
+        self.preferences.procedures = path.map(|path| std::path::absolute(&path).unwrap_or(path));
+        if let (Some(session), Some(procedures)) = (&mut self.session, &self.procedures) {
+            session.take_procedures(procedures);
+            self.chart = session.chart.clone();
+            let rings_centre = self.map_shapes.rings_centre;
+            self.map_shapes = MapShapes::new(&self.chart);
+            self.map_shapes.rings_centre = rings_centre;
+            control::sectors::place(self);
+        }
     }
 
     // ---------------- actions ----------------
@@ -352,6 +390,17 @@ impl App {
     /// And whether it is placed.
     pub fn view_on_show_mut(&mut self) -> (&mut View, &mut bool) {
         if self.mode == Mode::Coverage { self.coverage.view_mut() } else { (&mut self.view, &mut self.is_view_placed) }
+    }
+
+    /// The airport nearest to the middle of the scope, its runway across it.
+    fn show_airport(&mut self) {
+        let chart = self.chart.clone();
+        let view = self.view_on_show_mut().0;
+        let nearest = chart.airfields.iter().min_by(|a, b| distance_m(a.position, view.centre).total_cmp(&distance_m(b.position, view.centre)));
+        if let Some(airfield) = nearest {
+            view.centre = airfield.position;
+            view.metres_per_point = airfield.runway.length_ft * METRES_PER_FOOT * 1.2 / f64::from(view.rect.size().min_elem().max(100.0));
+        }
     }
 
     /// Where the selected flight goes next, by its plan.
@@ -371,6 +420,7 @@ impl App {
         match action {
             CloseRecording | PlayPause | Faster | Slower | JumpBack | JumpForward | CommandLine | SaveExercise => self.session.is_some(),
             CentreOnPosition => has_scope && self.session.is_some(),
+            ShowAirport => has_scope && !self.chart.airfields.is_empty(),
             ZoomIn | ZoomOut | NorthUp | RotateLeft | RotateRight => has_scope,
             HidePanels => self.mode != Mode::Labels,
             ForgetOrders => self.session.as_ref().is_some_and(Session::has_orders),
@@ -410,6 +460,7 @@ impl App {
             }
             Practise => self.practise(ctx),
             Connect => connect::open(self),
+            ConnectRadio => control::srs_radio::open(self, ctx),
             ShowWelcome => self.welcome.open(),
             SaveExercise => {
                 if let Some(status) = self.session.as_ref().and_then(saved_session::save_exercise_as) {
@@ -430,6 +481,7 @@ impl App {
                 view.zoom_at(if action == ZoomIn { 1.25 } else { 0.8 }, view.rect.center());
             }
             CentreOnPosition => *self.view_on_show_mut().1 = false,
+            ShowAirport => self.show_airport(),
             NorthUp => {
                 let north_deg = self.preferences.north_deg(&self.chart).rem_euclid(360.0);
                 self.view_on_show_mut().0.up_deg = north_deg;
@@ -458,6 +510,7 @@ impl App {
             ToggleSectors => self.layers.sectors = !self.layers.sectors,
             TogglePoints => self.layers.points = !self.layers.points,
             ToggleRadars => self.layers.radars = Some(!self.layers.shows_radars(self.profile.symbols)),
+            ToggleGround => self.layers.ground = !self.layers.ground,
             ToggleHistory => self.layers.history = !self.layers.history,
             ToggleVectors => self.layers.vectors = !self.layers.vectors,
             ReplaceLabels => self.traffic.put_labels_back(),
@@ -564,6 +617,7 @@ impl App {
             ToggleSectors => self.layers.sectors,
             TogglePoints => self.layers.points,
             ToggleRadars => self.layers.shows_radars(self.profile.symbols),
+            ToggleGround => self.layers.ground,
             ToggleHistory => self.layers.history,
             ToggleVectors => self.layers.vectors,
             HidePanels => self.panels_hidden,
@@ -583,7 +637,7 @@ impl App {
             let titles = [
                 ui.menu_button(tr!("File"), |ui| self.file_menu(ui)).response,
                 ui.menu_button(tr!("View"), |ui| {
-                    self.menu_groups(ui, &[&[ShowControl, ShowLabels, ShowCoverage, ShowApproach, ShowDebrief], &[ZoomIn, ZoomOut, CentreOnPosition], &[RotateLeft, RotateRight, NorthUp]]);
+                    self.menu_groups(ui, &[&[ShowControl, ShowLabels, ShowCoverage, ShowApproach, ShowDebrief], &[ZoomIn, ZoomOut, CentreOnPosition, ShowAirport], &[RotateLeft, RotateRight, NorthUp]]);
                     ui.separator();
                     ui.menu_button((ui::bars::menu_icon(None), tr!("Saved Views")), |ui| views::menu(self, ui));
                     ui.separator();
@@ -639,7 +693,7 @@ impl App {
 
     fn file_menu(&mut self, ui: &mut Ui) {
         use Action::*;
-        self.menu_groups(ui, &[&[OpenRecording, Connect, Practise]]);
+        self.menu_groups(ui, &[&[OpenRecording, Connect, ConnectRadio, Practise]]);
         ui.add_enabled_ui(!self.recent_recordings.is_empty(), |ui| {
             ui.menu_button((ui::bars::menu_icon(None), tr!("Open Recent")), |ui| {
                 for recent in self.recent_recordings.clone() {
@@ -739,6 +793,7 @@ impl eframe::App for App {
         ui::panels::drop_overlay(self, &ctx);
         welcome::show(self, &ctx, closes_something);
         connect::show(self, &ctx);
+        control::srs_radio::show(self, &ctx);
         if let Some(path) = ctx.input(|input| input.raw.dropped_files.iter().find_map(|file| file.path.clone())) {
             self.open_file(&ctx, &path);
         }
@@ -794,6 +849,7 @@ impl eframe::App for App {
         storage.set_string("saved_views", self.views.to_setting());
         self.welcome.store(storage);
         self.connect.store(storage);
+        self.control.srs.store(storage);
         labels::store(self, storage);
     }
 

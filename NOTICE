@@ -18,4 +18,16 @@ Airfields and runways of the theatres: OurAirports, https://ourairports.com/data
 
 Runways of 23 military airfields, measured on pictures of Sentinel-2: contains modified Copernicus Sentinel data 2022 and 2023.
 
+Airspace of the theatres (crates/app/data/airspace), made by tools/make_airspace.py:
+
+    approaches.geojson: SimAware TRACON Project, https://github.com/vatsimnetwork/simaware-tracon-project
+    regions.geojson: VAT-Spy Client Data Update Project, https://github.com/vatsimnetwork/vatspy-data-project
+    Both by VATSIM and their contributors, under the Creative Commons Attribution-ShareAlike 4.0 International licence
+    (https://creativecommons.org/licenses/by-sa/4.0/). Changes: cut to the theatres, simplified, renamed and coloured. These two kinds of files
+    stay under that licence.
+
+    class_b.geojson, restricted.geojson, minimum_altitudes.geojson: Federal Aviation Administration, in the public domain.
+
+    For simulation only: not to be used for real navigation.
+
 Font of the labels: B612 Mono, under the SIL Open Font License 1.1 (crates/scope/assets/fonts/OFL.txt).

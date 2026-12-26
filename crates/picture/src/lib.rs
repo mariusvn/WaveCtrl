@@ -7,8 +7,11 @@ pub mod exercise;
 pub mod flight;
 pub mod geometry;
 pub mod identity;
+pub mod map_file;
 pub mod placement;
 pub mod pattern;
+pub mod procedures;
+pub mod surface;
 
 pub use chart::Chart;
 pub use conflict::Conflict;
@@ -16,7 +19,9 @@ pub use exercise::Exercise;
 pub use flight::{Approach, Board, BreakSide, Command, Contact, ControlState, FlightPlan, Order, Subject, Work};
 pub use geometry::Flat;
 pub use identity::Identity;
+pub use map_file::MapFile;
 pub use placement::Placement;
+pub use procedures::Procedures;
 
 /// The picture of one moment, never changed once made: the interface receives it from the radar's thread.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -25,6 +30,8 @@ pub struct Picture {
     pub time_s: f64,
     pub tracks: Vec<Track>,
     pub radars: Vec<RadarStatus>,
+    /// What the surface radars of the side's airports show.
+    pub surface: Vec<surface::Target>,
 }
 
 /// Which kind of answer the last plots brought: it chooses the symbol.

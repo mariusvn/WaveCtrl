@@ -66,11 +66,13 @@ pub struct Pattern {
     pub initial_nm: f64,
     /// Between two aircraft of one formation.
     pub break_interval_s: f64,
+    /// Where the breaks go, whatever the runway, from the north of the map; `side` follows it. None: always `side`.
+    pub break_towards_deg: Option<f64>,
 }
 
 impl Default for Pattern {
     fn default() -> Pattern {
-        Pattern { height_ft: 1500.0, side: BreakSide::Left, initial_nm: 5.0, break_interval_s: 5.0 }
+        Pattern { height_ft: 1500.0, side: BreakSide::Left, initial_nm: 5.0, break_interval_s: 5.0, break_towards_deg: None }
     }
 }
 
@@ -97,6 +99,9 @@ pub struct Runway {
 pub struct Point {
     pub name: String,
     pub position: Flat,
+    /// That to be over it at, as written under its name: "4,000", "9,500+".
+    #[serde(default)]
+    pub altitude: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -155,6 +160,12 @@ impl Chart {
         self.sectors.iter().find(|sector| sector.code == code)
     }
 
+    /// Where a latitude and a longitude are on the chart itself, before it is placed on a map.
+    pub fn on_chart(&self, latitude: f64, longitude: f64) -> Flat {
+        let across_deg = (longitude - self.origin_longitude + 180.0).rem_euclid(360.0) - 180.0;
+        [across_deg * 60.0 * self.origin_latitude.to_radians().cos() * METRES_PER_NM, (latitude - self.origin_latitude) * 60.0 * METRES_PER_NM]
+    }
+
     /// Latitude and longitude of a flat position, to be read by a person: nothing is computed from them.
     pub fn latitude_longitude(&self, position: Flat) -> [f64; 2] {
         let position = self.placement.on_chart(position);
@@ -185,6 +196,9 @@ impl Airfield {
         let chosen = self.other_runways.remove(index);
         let former = RunwayEnd { centre: self.position, runway: std::mem::replace(&mut self.runway, chosen.runway) };
         self.position = chosen.centre;
+        if let Some(towards_deg) = self.pattern.break_towards_deg {
+            self.pattern.side = crate::procedures::side_towards(towards_deg, self.runway.true_heading_deg);
+        }
         // the other end of the one in use comes first
         let opposite_deg = self.runway.true_heading_deg + 180.0;
         self.other_runways.push(former);

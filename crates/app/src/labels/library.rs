@@ -286,7 +286,8 @@ mod tests {
     /// What `docs/FORMATS.md` shows is what people copy.
     #[test]
     fn the_examples_of_the_documentation_are_read() {
-        let page = include_str!("../../../../docs/FORMATS.md");
+        // Git may write it with the line ends of Windows
+        let page = include_str!("../../../../docs/FORMATS.md").replace('\r', "");
         let examples: Vec<&str> = page.split("```ron\n").skip(1).filter_map(|rest| rest.split("```").next()).collect();
         let [exercise, profiles] = examples[..] else { panic!("{} examples", examples.len()) };
         let exercise: picture::exercise::Exercise = ron::from_str(exercise).unwrap();

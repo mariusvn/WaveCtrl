@@ -28,18 +28,25 @@ pub struct Menu {
     pub at: Pos2,
     /// What it must not cover: the label as it was then, for a label changes size with the mouse.
     beside: Rect,
+    /// Nor the aircraft itself, as it was then.
+    symbol: Option<Rect>,
 }
 
 impl Menu {
     pub fn new(app: &App, subject: Subject, kind: MenuKind, at: Pos2) -> Menu {
         let label = app.traffic.label_rect(&subject).filter(|label| label.expand(4.0).contains(at));
-        Menu { subject, kind, at, beside: label.unwrap_or(Rect::from_min_size(at, Vec2::ZERO)) }
+        let symbol = app.traffic.symbol_position(&subject).map(|centre| Rect::from_center_size(centre, Vec2::splat(SYMBOL_ROOM)));
+        Menu { subject, kind, at, beside: label.unwrap_or(Rect::from_min_size(at, Vec2::ZERO)), symbol }
     }
 }
 
 const WIDTH: f32 = 236.0;
 const ROW_HEIGHT: f32 = 24.0;
 const VISIBLE_ROWS: f32 = 11.0;
+/// Around the centre of a symbol: that of a selected aircraft, with its ring.
+const SYMBOL_ROOM: f32 = 24.0;
+/// Between the menu and what it leaves free.
+const GAP: f32 = 6.0;
 const FREE: Color32 = Color32::from_rgb(0x7c, 0xc0, 0x8a);
 /// Below this a level is refused in red, below the minimum it is a caution.
 const TOO_CLOSE_NM: f64 = 3.0;
@@ -180,6 +187,20 @@ fn identity_rows(contact: &Contact) -> Vec<Row> {
     Identity::ALL.into_iter().map(row).chain([identify]).collect()
 }
 
+/// On the left of the label if there is room, else on its right, or on a side of the symbol: where it covers neither.
+fn left_edge(label: Rect, symbol: Option<Rect>, rows: egui::Rangef, window: Rect) -> f32 {
+    // the tool palette is on the left
+    let is_inside = |left: f32| left > window.left() + 40.0 && left + WIDTH <= window.right();
+    let is_free = |left: f32| {
+        let menu = Rect::from_x_y_ranges(left..=left + WIDTH, rows);
+        !menu.intersects(label) && !symbol.is_some_and(|symbol| menu.intersects(symbol))
+    };
+    let sides = |rect: Rect| [rect.left() - GAP - WIDTH, rect.right() + GAP];
+    let of_label = sides(label);
+    let places = of_label.into_iter().chain(symbol.into_iter().flat_map(sides));
+    places.into_iter().find(|&left| is_inside(left) && is_free(left)).unwrap_or(if is_inside(of_label[0]) { of_label[0] } else { of_label[1] })
+}
+
 /// The menu that is open, if any; a choice or a click elsewhere closes it.
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(menu) = app.work.menu.clone() else { return };
@@ -204,8 +225,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let height = ROW_HEIGHT * (rows.len() as f32).min(VISIBLE_ROWS) + ROW_HEIGHT + 2.0;
     // beside the label, or it could not be read; never outside the window
     let window = ctx.content_rect();
-    let left = if menu.beside.left() - 6.0 - WIDTH > window.left() + 40.0 { menu.beside.left() - 6.0 - WIDTH } else { menu.beside.right() + 6.0 };
     let top = (menu.at.y - height / 2.0).clamp(window.top() + 80.0, (window.bottom() - 60.0 - height).max(window.top() + 80.0));
+    let left = left_edge(menu.beside, menu.symbol, egui::Rangef::new(top, top + height), window);
     let mut chosen = None;
     let area = egui::Area::new(egui::Id::new("clearance-menu")).order(egui::Order::Foreground).fixed_pos(egui::pos2(left, top)).show(ctx, |ui| {
         let frame = egui::Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(0x38, 0x3c, 0x43))).corner_radius(3).shadow(ctx.global_style().visuals.window_shadow);
@@ -283,4 +304,24 @@ fn show_row(ui: &mut Ui, row: &Row) -> bool {
     ui::panels::fit_text(ui, egui::pos2(note_left, rect.center().y), &row.note, FontId::proportional(12.0), note_color, rect.right() - note_left - 6.0);
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, row.is_current, format!("{} {}", row.value, row.note)));
     response.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_menu_covers_neither_the_label_nor_the_aircraft() {
+        let window = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1600.0, 960.0));
+        let rows = egui::Rangef::new(300.0, 590.0);
+        let label_at = |left: f32| Rect::from_min_size(egui::pos2(left, 385.0), Vec2::new(105.0, 70.0));
+        let symbol_at = |x: f32| Some(Rect::from_center_size(egui::pos2(x, 371.0), Vec2::splat(SYMBOL_ROOM)));
+        // as in control.png: the aircraft is on the right of its label
+        assert_eq!(left_edge(label_at(394.0), symbol_at(521.0), rows, window), 152.0);
+        // on the left, where the menu would open: it goes to the right
+        assert_eq!(left_edge(label_at(539.0), symbol_at(521.0), rows, window), 650.0);
+        // no room on the left, and the aircraft on the right
+        assert_eq!(left_edge(label_at(60.0), symbol_at(190.0), rows, window), 208.0);
+        assert_eq!(left_edge(label_at(539.0), None, rows, window), 297.0);
+    }
 }

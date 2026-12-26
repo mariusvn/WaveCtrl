@@ -8,6 +8,7 @@ use crate::view::View;
 use egui::{Color32, Pos2, Rect, Stroke, vec2};
 use picture::Flat;
 use picture::chart::{Airfield, Chart, MinimumArea, Point, Sector};
+use picture::map_file::{MapFile, MapName};
 use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM, distance_nm, offset};
 use picture::{RadarState, RadarStatus};
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,7 @@ use std::ops::RangeInclusive;
 pub struct Layers {
     pub relief: bool,
     pub rings: bool,
-    /// Limits, minimum levels, names of the neighbours.
+    /// Limits, minimum levels, names of the neighbours, and the maps of the user.
     pub sectors: bool,
     /// Points, beacons, airways and the bullseye.
     pub points: bool,
@@ -28,6 +29,8 @@ pub struct Layers {
     pub vectors: bool,
     /// The radars of the controller's side; none: as the symbols of the label profile want it (`shows_radars`).
     pub radars: Option<bool>,
+    /// The plan of the airports and the aircraft on it, from close.
+    pub ground: bool,
     pub brightness: Brightness,
     /// Speed vectors show where an aircraft will be then.
     pub vector_length_s: u16,
@@ -38,7 +41,7 @@ pub struct Layers {
 impl Default for Layers {
     fn default() -> Layers {
         let brightness = Brightness::default();
-        Layers { relief: true, rings: true, sectors: true, points: true, history: true, vectors: true, radars: None, brightness, vector_length_s: 60, history_dots: picture::HISTORY_LENGTH as u8 }
+        Layers { relief: true, rings: true, sectors: true, points: true, history: true, vectors: true, radars: None, ground: true, brightness, vector_length_s: 60, history_dots: picture::HISTORY_LENGTH as u8 }
     }
 }
 
@@ -50,8 +53,8 @@ impl Layers {
 
     /// With every number within its limits: a settings file can hold anything.
     pub fn within_limits(mut self) -> Layers {
-        let Brightness { relief, rings, sectors, points, history, vectors, radars } = &mut self.brightness;
-        for percent in [relief, rings, sectors, points, history, vectors, radars] {
+        let Brightness { relief, rings, sectors, points, history, vectors, radars, ground } = &mut self.brightness;
+        for percent in [relief, rings, sectors, points, history, vectors, radars, ground] {
             *percent = (*percent).clamp(*BRIGHTNESS_PERCENT.start(), *BRIGHTNESS_PERCENT.end());
         }
         self.vector_length_s = self.vector_length_s.clamp(30, 300);
@@ -74,11 +77,13 @@ pub struct Brightness {
     pub history: u8,
     pub vectors: u8,
     pub radars: u8,
+    /// Of the plan alone: aircraft keep theirs.
+    pub ground: u8,
 }
 
 impl Default for Brightness {
     fn default() -> Brightness {
-        Brightness { relief: 100, rings: 100, sectors: 100, points: 100, history: 100, vectors: 100, radars: 100 }
+        Brightness { relief: 100, rings: 100, sectors: 100, points: 100, history: 100, vectors: 100, radars: 100, ground: 100 }
     }
 }
 
@@ -108,6 +113,8 @@ pub struct MapShapes {
     /// In the order of `Chart::sectors`.
     sectors: Vec<SectorShape>,
     airways: Vec<[Flat; 2]>,
+    /// The maps of the user that are shown, on this chart.
+    pub files: Vec<MapFile>,
 }
 
 struct SectorShape {
@@ -123,6 +130,7 @@ impl MapShapes {
             sea: chart.sea.iter().flat_map(|polygon| triangles(polygon)).collect(),
             sectors: chart.sectors.iter().map(sector_shape).collect(),
             airways: chart.airways.iter().filter_map(|(one, other)| Some([chart.point(one)?, chart.point(other)?])).collect(),
+            files: Vec::new(),
         }
     }
 }
@@ -143,6 +151,7 @@ pub fn draw(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart, shap
     }
     if layers.sectors {
         sector_limits(canvas, view, theme, chart);
+        shapes.files.iter().for_each(|file| draw_file(canvas, view, theme, file, layers.brightness.sectors));
     }
     if layers.rings {
         rings(canvas, view, theme, shapes.rings_centre);
@@ -186,6 +195,7 @@ pub fn quiet_areas(areas: &mut Vec<Rect>, view: &View, chart: &Chart, shapes: &M
     }
     if layers.sectors {
         chart.minimum_areas.iter().filter_map(|area| level_name(view, area)).for_each(|name| add(name.rect()));
+        shapes.files.iter().flat_map(|file| &file.names).filter_map(|name| name_in_file(view, name)).for_each(|name| add(name.rect()));
         for (sector, shape) in chart.sectors.iter().zip(&shapes.sectors) {
             sector_names(view, sector, shape, own_sector).into_iter().flatten().for_each(|name| add(name.rect()));
         }
@@ -195,6 +205,7 @@ pub fn quiet_areas(areas: &mut Vec<Rect>, view: &View, chart: &Chart, shapes: &M
             // with its triangle
             let triangle = Rect::from_points(&point_triangle(view.to_screen(point.position)));
             point_name(view, point).into_iter().for_each(|name| add(name.rect().union(triangle)));
+            point_altitude(view, point).into_iter().for_each(|altitude| add(altitude.rect()));
         }
         bullseye_name(view, chart).into_iter().for_each(|name| add(name.rect()));
     }
@@ -291,6 +302,28 @@ fn sector_limits(canvas: &mut Canvas, view: &View, theme: &Theme, chart: &Chart)
     }
 }
 
+/// `theme`: already at that brightness.
+fn draw_file(canvas: &mut Canvas, view: &View, theme: &Theme, file: &MapFile, brightness: u8) {
+    let color_of = |color: Option<[u8; 3]>, opacity: f32, usual: Color32| color.map_or(usual, |[red, green, blue]| at_brightness(Color32::from_rgb(red, green, blue).gamma_multiply(opacity), brightness));
+    for line in &file.lines {
+        let stroke = Stroke::new(1.0_f32, color_of(line.color, 0.7, theme.sector_line));
+        canvas.clipped_polyline(line.places.iter().map(|&place| view.to_screen(place)), stroke, None, view.rect);
+    }
+    for name in &file.names {
+        if let Some(drawn) = name_in_file(view, name) {
+            drawn.draw(canvas, color_of(name.color, 1.0, theme.area_text));
+        }
+    }
+}
+
+fn name_in_file<'a>(view: &View, name: &'a MapName) -> Option<Name<'a>> {
+    let place = view.to_screen(name.place);
+    let is_drawn = view.is_visible(place, 60.0) && view.points_per_nm() > NAMES_FROM;
+    let drawn = is_drawn.then(|| Name::new(place + vec2(0.0, 4.0), name.text.as_str(), 11.0).centred())?;
+    // a name wider than its area says nothing of where it is
+    name.width_m.is_none_or(|width_m| width_m / view.metres_per_point > f64::from(drawn.width())).then_some(drawn)
+}
+
 fn level_name(view: &View, area: &MinimumArea) -> Option<Name<'static>> {
     let place = view.to_screen(area.label_position);
     let is_drawn = view.is_visible(place, 20.0) && view.points_per_nm() > NAMES_FROM;
@@ -372,7 +405,7 @@ fn runway_line(view: &View, airfield: &Airfield) -> (Pos2, Pos2, f32) {
 }
 
 fn airfield_name<'a>(view: &View, airfield: &'a Airfield) -> Option<Name<'a>> {
-    (view.points_per_nm() > NAMES_FROM).then(|| Name::new(view.to_screen(airfield.position) + vec2(11.0, 17.0), airfield.name.as_str(), 12.0))
+    (view.points_per_nm() > NAMES_FROM && !crate::surface::is_shown(view)).then(|| Name::new(view.to_screen(airfield.position) + vec2(11.0, 17.0), airfield.name.as_str(), 12.0))
 }
 
 const RUNWAY_WIDTH_M: f64 = 45.0;
@@ -417,6 +450,14 @@ fn point_name<'a>(view: &View, point: &'a Point) -> Option<Name<'a>> {
     is_drawn.then(|| Name::new(centre + vec2(9.0, 3.0), point.name.as_str(), 11.0))
 }
 
+/// Under its name, from closer: it matters to who flies there.
+fn point_altitude<'a>(view: &View, point: &'a Point) -> Option<Name<'a>> {
+    const ALTITUDES_FROM: f32 = 9.0;
+    let centre = view.to_screen(point.position);
+    let is_drawn = !point.altitude.is_empty() && view.points_per_nm() > ALTITUDES_FROM && view.is_visible(centre, 60.0);
+    is_drawn.then(|| Name::new(centre + vec2(9.0, 15.0), point.altitude.as_str(), 10.0))
+}
+
 fn bullseye_name<'a>(view: &View, chart: &'a Chart) -> Option<Name<'a>> {
     let centre = view.to_screen(chart.bullseye?);
     let is_drawn = !chart.bullseye_name.is_empty() && view.points_per_nm() > NAMES_FROM && view.is_visible(centre, 60.0);
@@ -430,7 +471,7 @@ fn points(canvas: &mut Canvas, view: &View, color: Color32, chart: &Chart) {
             continue;
         }
         canvas.polyline(&point_triangle(centre), 1.0, color);
-        if let Some(name) = point_name(view, point) {
+        for name in [point_name(view, point), point_altitude(view, point)].into_iter().flatten() {
             name.draw(canvas, color);
         }
     }
@@ -539,6 +580,22 @@ mod tests {
         assert_eq!([0.46, 1.2, 4.0, 8.7, 12.0, 40.0, 1852.0].map(ring_spacing_nm), [200, 50, 20, 10, 5, 2, 2]);
     }
 
+    #[test]
+    fn the_maps_of_the_user_are_drawn_with_the_sectors() {
+        let chart = Chart { origin_latitude: 36.0, origin_longitude: -115.0, ..Chart::default() };
+        let area = r##"{"type": "Feature", "properties": {"name": "ELGIN", "stroke": "#ff0000"}, "geometry": {"type": "Polygon", "coordinates": [[[-115.1, 35.9], [-114.9, 35.9], [-114.9, 36.1], [-115.1, 36.1], [-115.1, 35.9]]]}}"##;
+        let mut shapes = MapShapes::new(&chart);
+        shapes.files.push(MapFile::read(area).unwrap().on(&chart));
+        let drawn = |layers: &Layers| {
+            let (mut canvas, mut areas) = (Canvas::default(), Vec::new());
+            draw(&mut canvas, &View::default(), &Theme::night(), &chart, &shapes, layers, "");
+            quiet_areas(&mut areas, &View::default(), &chart, &shapes, layers, "");
+            (canvas.instances.iter().filter(|instance| instance.kind == kind::LINE).count(), areas.len())
+        };
+        let layers = Layers { rings: false, points: false, ..Layers::default() };
+        assert_eq!((drawn(&layers), drawn(&Layers { sectors: false, ..layers })), ((4, 1), (0, 0)));
+    }
+
     fn close(instance: &Instance, from: [f32; 2], to: [f32; 2]) -> bool {
         let near = |one: [f32; 2], other: [f32; 2]| (one[0] - other[0]).abs() < 0.2 && (one[1] - other[1]).abs() < 0.2;
         near(instance.a, from) && near(instance.b, to)
@@ -550,7 +607,7 @@ mod tests {
         let runway = Runway { name: "09".into(), true_heading_deg: 94.0, length_ft: 7860.0, glide_path_deg: 3.0, decision_altitude_ft: 243.0 };
         let chart = Chart {
             airfields: vec![Airfield { name: "Senaki".into(), code: "SNK".into(), position: [0.0, 0.0], elevation_ft: 43.0, runway, other_runways: Vec::new(), pattern: Default::default() }],
-            points: vec![Point { name: "LANOR".into(), position: nautical(-48.86, -8.52) }, Point { name: "OSTIR".into(), position: nautical(-14.66, 3.48) }],
+            points: vec![Point { name: "LANOR".into(), position: nautical(-48.86, -8.52), altitude: String::new() }, Point { name: "OSTIR".into(), position: nautical(-14.66, 3.48), altitude: String::new() }],
             airways: vec![("LANOR".into(), "OSTIR".into()), ("LANOR".into(), "NOWHERE".into())],
             sectors: vec![Sector { name: "Kutaisi Centre".into(), code: "KC".into(), frequency: "134.000".into(), limits: Vec::new(), name_position: nautical(53.0, 8.0) }],
             ..Chart::default()

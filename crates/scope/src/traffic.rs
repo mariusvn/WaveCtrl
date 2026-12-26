@@ -270,6 +270,12 @@ impl Traffic {
         self.drawn.iter().find(|label| label.flight == index).map(|label| label.rect)
     }
 
+    /// Where its symbol was drawn last.
+    pub fn symbol_position(&self, subject: &Subject) -> Option<Pos2> {
+        let flight = &self.flights[*self.index_of.get(subject)?];
+        flight.is_visible.then_some(flight.symbol)
+    }
+
     /// The label then stays where the mouse left it, and the others give way.
     pub fn drag_label(&mut self, subject: &Subject, delta: Vec2) {
         if let Some(&index) = self.index_of.get(subject) {

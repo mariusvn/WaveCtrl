@@ -35,6 +35,7 @@ Three moments worth a look:
 Tacview records DCS missions in `.acmi` files. Open one with Ctrl+O, or drop it on the window; `.zip.acmi`, `.zip` and `.txt` work too. The radars of the **blue** side found in the recording (early warning radars, AWACS, search radars of missile sites, ships) become yours.
 
 A DCS recording holds neither transponder codes nor flight plans. So:
+- those of your side still answer in mode 4 to the radars that ask: a disc instead of a cross, and **Friend** in the Flight panel, without name nor type;
 - aircraft are called `P4001`, `P4002`… instead of by their callsign;
 - their altitude is known only when a radar that measures it sees them, such as an AWACS;
 - you work them as any other flight, with the mouse or the command line: `P4001 C160 H090` takes the aircraft and gives it a level and a heading. When you know who it is, **Identify…** gives it a name or a flight plan.
@@ -157,7 +158,35 @@ To say who an echo is, right-click its symbol. **Identify…** also gives it a n
 
 **Tools**, on the left: M measures a distance and a bearing (Shift keeps several), P shows how close two flights will pass (click both), H draws a 5 NM circle around the flight you click, S comes back to the arrow. Escape removes the measures.
 
+**The radio** of a live mission is SRS (SimpleRadio Standalone). **File > Radio…** asks for the address of the SRS server, the password of its External AWACS Mode and your frequencies.
+- **Several positions**: one line for each frequency, ten at most, with its name ("Incirlik Tower") and its volume. **Frequencies and Sound…**, at the bottom of the Radio panel, changes them without disconnecting. The six dots on the left of a line move it, with the mouse or the arrows.
+- **Frequencies of airfields**: if DCS is installed on this computer, the list under your lines proposes those of the main airfield, then of all those of the map, the nearest first. A click adds them.
+- **Microphone and loudspeakers**: choose the devices and their volume in the same place. **Hold to Hear Yourself** plays your voice back and sends nothing to the pilots.
+- **RX**: listen to a frequency. **TX**: speak on it; Ctrl+click to speak on several.
+- To speak, hold the line of the microphone with the mouse. On Windows a key does the same: **right Ctrl** at first, while WaveCtrl's window is active. A box lets it work from DCS too.
+- Who speaks is named if the server allows it and they are on your side; their aircraft lights up on the scope, if a radar sees it.
+- The transponders of the pilots who are on SRS answer your radars: their code and altitude appear. Aircraft of the AI have none.
+- To hear yourself, speak on 247.200: SRS servers send your voice back on this test frequency, unless they are set otherwise.
+
 **The radio** of the practice is a fake: pilots light up when they read your orders back, but there is no sound, and your voice goes nowhere.
+
+## The procedures of your group
+
+A file can add to the map what your group agreed on: its points (FLEX, APEX…) with their altitude, its routes, its circuit and its radio channels. **File > Preferences… > Local procedures > Choose…**. The points also serve for directs and for the search, and the channels come first in **Radio…**. The format is in [FORMATS.md](FORMATS.md#local-procedures).
+
+The **Sectors** panel, on the right, draws the airspace of the theatre: approaches and control regions everywhere, and over Nevada class B, restricted areas, minimum altitudes and, with DCS and its map on this computer, the ranges of the NTTR. **+** adds your own, from GeoJSON files ([format](FORMATS.md#maps)). The eye hides a layer, and the six dots move it: the first of the list is above the others. The Layers menu keeps one switch and one brightness for all.
+
+## The ground of the airport
+
+The **End** key shows from close the airport nearest to the middle of the scope; Home goes back. The wheel gets there too.
+
+If DCS is installed on this computer, with the map, you see the real ground of DCS: aprons, axes of the taxiways, lines and numbers of the stands, marks of the runway. Without DCS, the runway remains.
+
+The surface radar shows the aircraft at the airports of your side: a square, a line ahead, dots behind. The number is the speed in knots. The callsign or the code is written only if the transponder answers. An airport is yours if the first aircraft parked there were of your side. An aircraft on the ground cannot be selected yet.
+
+**Runway occupied.** A yellow line surrounds the runway while an aircraft is on it. If another one is about to land there within 40 seconds, it turns red and a box says which. An aircraft that takes off, or rolls fast towards the other end, does not count.
+
+**Radar > Airport Ground** hides all this, or changes its brightness.
 
 ## Conflicts and emergencies
 
@@ -172,8 +201,6 @@ The transponder codes 7500 (hijack), 7600 (radio failure) and 7700 (emergency) h
 ![HAWG41 on final](progress/approach.png)
 
 **Approach** (F4) follows the selected flight, or the first to land. Above, the glide path seen from the side; below, the runway axis seen from above. The dashed lines are the limits. The wheel changes the distance shown.
-
-**Say now** gives the sentence to say, with the right distance and heading. The sentences are always in English, as on the radio, in American or ICAO words (**Words**, in Settings). **Said** writes it in the list with the time; **Next Phrase** offers others for quiet moments. If the aircraft gets too low or too far from the axis, the sentence tells it to break off unless the pilot sees the runway.
 
 **Sequence** says who lands after whom. **Spacing on final** warns when two aircraft get too close, and which speed to give. Everything in **Settings** can be changed, except the wind.
 
@@ -241,6 +268,7 @@ On a Mac, Ctrl is the Command key. Ctrl+F finds a flight, a point, a radar or an
 | Ctrl+Z, Ctrl+Y | take the last order back, give it again |
 | S, M, P, H | select, range and bearing, minimum separation, separation circle |
 | `+` and `-`, Home | zoom, centre on your position |
+| End | the airport from close |
 | Ctrl+left, Ctrl+right, Ctrl+Home | turn the map, north up |
 | Ctrl and `+`, `-`, `0` | size of the interface: larger, smaller, usual |
 | F11 | hide the panels |
@@ -281,4 +309,4 @@ In the first folder: `app.ron` (preferences, saved views, window), `profiles.ron
 
 ## Not built yet
 
-These need DCS or SRS, and come later: joining DCS itself, detection asked of DCS itself, the comparison with DCS in Debrief, speaking and hearing on SRS, several controllers together. The entries of the welcome card that are greyed out are for them.
+These need DCS, and come later: joining DCS itself, detection asked of DCS itself, the comparison with DCS in Debrief, several controllers together. The entries of the welcome card that are greyed out are for them.

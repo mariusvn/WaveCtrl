@@ -4,7 +4,8 @@ use egui::{Pos2, Rect, Vec2};
 use picture::Flat;
 use picture::geometry::METRES_PER_NM;
 
-const NEAREST_METRES_PER_POINT: f64 = 1.0;
+/// A fighter on its stand is then as long as a label is wide.
+const NEAREST_METRES_PER_POINT: f64 = 0.25;
 const FARTHEST_METRES_PER_POINT: f64 = 4000.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]

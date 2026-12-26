@@ -388,7 +388,8 @@ fn terrain_notice(app: &App, ui: &mut Ui, left: f32, right: f32, middle: f32) ->
 
 /// Debrief is the only view that shows what no radar gave: it is said as long as it does. As `terrain_notice`.
 fn shows_truth(app: &App, ui: &mut Ui, left: f32, right: f32, middle: f32) -> f32 {
-    if app.session.is_none() || app.mode != Mode::Debrief || !crate::debrief::shows_unseen(app) || right - left < 40.0 {
+    // closed as long as the mission is live
+    if app.session.as_ref().is_none_or(|session| session.is_live()) || app.mode != Mode::Debrief || !crate::debrief::shows_unseen(app) || right - left < 40.0 {
         return right;
     }
     let text = tr!("Debrief: what no radar saw is shown");
@@ -457,6 +458,7 @@ pub fn layers(app: &mut App, ui: &mut Ui) {
     layer_row(app, ui, Action::ToggleSectors, |brightness| &mut brightness.sectors);
     layer_row(app, ui, Action::TogglePoints, |brightness| &mut brightness.points);
     layer_row(app, ui, Action::ToggleRadars, |brightness| &mut brightness.radars);
+    layer_row(app, ui, Action::ToggleGround, |brightness| &mut brightness.ground);
     layer_row(app, ui, Action::ToggleHistory, |brightness| &mut brightness.history);
     under_name(ui, |ui| preferences::history_dots(ui, &mut app.layers));
     layer_row(app, ui, Action::ToggleVectors, |brightness| &mut brightness.vectors);

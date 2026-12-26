@@ -45,5 +45,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Tracks move", "Les pistes bougent"),
     ("Smoothly", "En continu"),
     ("At each turn of the antenna", "À chaque tour d'antenne"),
+    ("Local procedures", "Procédures locales"),
+    ("Choose…", "Choisir…"),
+    ("Remove", "Retirer"),
+    (
+        "The points, circuits and radio channels of your group, from its file. Removing it holds from the next opening.",
+        "Les points, les circuits et les canaux radio de votre groupe, lus dans son fichier. Le retrait vaut à la prochaine ouverture.",
+    ),
+    ("The local procedures could not be read: {error}", "Les procédures locales n'ont pas pu être lues : {error}"),
     ("Each track waits where it was last seen", "Chaque piste attend là où elle a été vue"),
 ];

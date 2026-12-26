@@ -179,7 +179,7 @@ fn break_words(side: BreakSide) -> &'static str {
 }
 
 fn words(path: &Path, call: Call, side: BreakSide, manoeuvre: Option<Manoeuvre>, was_extending: bool, following: Option<String>) -> Vec<String> {
-    let runway = format!("runway {}", path.airfield.runway.name);
+    let runway = format!("runway {}", path.runway_words());
     let report_base = "report base, gear down";
     let texts = |texts: &[&str]| texts.iter().map(|text| text.to_string()).collect::<Vec<_>>();
     match (call, manoeuvre) {
@@ -305,7 +305,7 @@ mod tests {
             }
         }
         let expected = [
-            "Colt 21, Kobuleti, runway 07, overhead approved, left break, report initial.",
+            "Colt 21, Kobuleti, runway 7, overhead approved, left break, report initial.",
             "Colt 21, report the break.",
             "Colt 21, break approved, report base, gear down.",
             "Colt 21, report base, gear down.",

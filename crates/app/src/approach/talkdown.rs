@@ -126,11 +126,17 @@ impl<'a> Path<'a> {
         if self.phraseology == Phraseology::Icao { icao } else { american }
     }
 
-    /// "wind 060 at 8 knots".
+    /// "3L" for 03L to Americans, who never say the first zero.
+    pub fn runway_words(&self) -> &str {
+        let name = self.airfield.runway.name.as_str();
+        self.words(name.trim_start_matches('0'), name)
+    }
+
+    /// "wind 060 at 8", "wind 060 degrees 8 knots".
     pub fn wind_words(&self) -> Option<String> {
         let wind = self.wind?;
         let (direction, speed_kt) = (whole_heading(wind.from_deg), wind.speed_kt);
-        Some(self.words(format!("wind {direction:03} at {speed_kt:.0} knots"), format!("wind {direction:03} degrees {speed_kt:.0} knots")))
+        Some(self.words(format!("wind {direction:03} at {speed_kt:.0}"), format!("wind {direction:03} degrees {speed_kt:.0} knots")))
     }
 
     fn slope(&self) -> f64 {
@@ -652,9 +658,9 @@ impl Talkdown {
 pub const OTHER_PHRASES: usize = 3;
 
 pub fn other_phrase(index: usize, spoken: &str, path: &Path, is_by_overhead: bool) -> Phrase {
-    let runway = &path.airfield.runway.name;
+    let runway = path.runway_words();
     let body = match index % OTHER_PHRASES {
-        0 if is_by_overhead => format!("runway {runway}, pattern altitude {:.0} feet", path.airfield.pattern.height_ft),
+        0 if is_by_overhead => format!("runway {runway}, pattern altitude {:.0} feet", ((path.airfield.elevation_ft + path.airfield.pattern.height_ft) / 100.0).round() * 100.0),
         0 => format!("this will be a {} runway {runway}, do not acknowledge further transmissions", path.words("P-A-R approach to", "precision radar approach")),
         1 => path.words("wheels should be down", "check gear down and locked").to_string(),
         // the clearance to land in the pattern is the tower's
@@ -957,6 +963,17 @@ mod tests {
     }
 
     /// One flight brought down twice, in the words of each document.
+    #[test]
+    fn americans_say_neither_the_first_zero_nor_the_knots() {
+        let airfield = kobuleti();
+        let american = Path { wind: Some(Wind { from_deg: 60.0, speed_kt: 8.0 }), ..Path::new(&airfield, 0.0) };
+        assert_eq!((american.runway_words(), american.wind_words().unwrap().as_str()), ("7", "wind 060 at 8"));
+        let icao = Path { phraseology: Phraseology::Icao, ..american };
+        assert_eq!((icao.runway_words(), icao.wind_words().unwrap().as_str()), ("07", "wind 060 degrees 8 knots"));
+        // above the sea: 45 ft and 1,500 ft
+        assert!(other_phrase(0, "Hawg 41", &american, true).short.contains("pattern altitude 1500 feet"));
+    }
+
     #[test]
     fn icao_words_are_those_of_doc_4444() {
         let airfield = kobuleti();

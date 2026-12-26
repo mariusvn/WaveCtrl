@@ -6,6 +6,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Zoom In", "Zoom avant"),
     ("Zoom Out", "Zoom arrière"),
     ("Centre on the Position", "Centrer sur la position"),
+    ("The Airport from Close", "L'aéroport de près"),
+    ("Airport Ground", "Sol de l'aéroport"),
     ("North Up", "Nord en haut"),
     ("Rotate Left", "Tourner à gauche"),
     ("Rotate Right", "Tourner à droite"),

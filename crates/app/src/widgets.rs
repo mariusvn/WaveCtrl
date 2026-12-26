@@ -154,3 +154,61 @@ pub fn feet(feet: f64) -> String {
     let rounded = (feet / 100.0).round() as i64 * 100;
     i18n::tr!("{height} ft", height = i18n::group_digits(rounded))
 }
+
+/// Six dots, to move a line of a list with the mouse, or with the arrows once it has the keyboard. Returns whether it was just taken, and how
+/// many lines down the arrows ask for.
+pub fn grip(ui: &mut Ui, rect: Rect, id: egui::Id, tooltip: &str, is_dragged: bool) -> (bool, isize) {
+    let response = ui.interact(rect, id, Sense::click_and_drag()).on_hover_text(tooltip);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
+    if is_dragged || response.hovered() {
+        ui.ctx().set_cursor_icon(if is_dragged { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+    }
+    let color = if is_dragged || response.has_focus() { theme::ACCENT } else if response.hovered() { theme::TEXT } else { theme::WEAK };
+    for dot in 0..6 {
+        let place = rect.center() + Vec2::new(if dot % 2 == 0 { -2.5 } else { 2.5 }, (dot / 2) as f32 * 5.0 - 5.0);
+        ui.painter().circle_filled(place, 1.2, color);
+    }
+    let mut step = 0;
+    if response.has_focus() {
+        // the arrows would go to the next field
+        let keeps_arrows = egui::EventFilter { vertical_arrows: true, ..Default::default() };
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, keeps_arrows));
+        step = ui.input(|input| isize::from(input.key_pressed(egui::Key::ArrowDown)) - isize::from(input.key_pressed(egui::Key::ArrowUp)));
+    }
+    (response.drag_started(), step)
+}
+
+/// While a line is dragged: from which one to which one it goes now, and `dragged` follows it.
+pub fn dragged_line(ui: &Ui, dragged: &mut Option<usize>, lines: &[Rect]) -> Option<(usize, usize)> {
+    let from = (*dragged)?;
+    if !ui.input(|input| input.pointer.any_down()) {
+        *dragged = None;
+        return None;
+    }
+    let pointer = ui.input(|input| input.pointer.is_decidedly_dragging().then(|| input.pointer.interact_pos()).flatten())?;
+    let to = line_at(lines, pointer.y).filter(|&to| to != from)?;
+    *dragged = Some(to);
+    Some((from, to))
+}
+
+pub fn move_line<T>(list: &mut Vec<T>, from: usize, to: usize) {
+    let moved = list.remove(from);
+    list.insert(to, moved);
+}
+
+/// The line under that height; beyond the ends, the first or the last one.
+fn line_at(lines: &[Rect], y: f32) -> Option<usize> {
+    lines.iter().position(|line| y < line.bottom()).or(lines.len().checked_sub(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_goes_where_the_mouse_is() {
+        let lines = [0.0, 32.0, 64.0].map(|top| Rect::from_min_size(egui::pos2(0.0, top), Vec2::new(400.0, 24.0)));
+        assert_eq!([-50.0, 10.0, 28.0, 40.0, 500.0].map(|y| line_at(&lines, y)), [Some(0), Some(0), Some(1), Some(1), Some(2)]);
+        assert_eq!(line_at(&[], 10.0), None);
+    }
+}

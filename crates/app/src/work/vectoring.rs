@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn the_nearest_point_under_the_mouse_is_caught() {
-        let point = |name: &str, position| picture::chart::Point { name: name.into(), position };
+        let point = |name: &str, position| picture::chart::Point { name: name.into(), position, altitude: String::new() };
         let view = View::default();
         let there = [10_000.0, 10_000.0];
         let chart = Chart { points: vec![point("FAR", [11_500.0, 10_000.0]), point("KTS", there)], ..Chart::default() };

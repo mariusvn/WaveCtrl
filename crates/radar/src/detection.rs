@@ -7,6 +7,9 @@ use world::{Flat, Object, State, Station, Terrain};
 
 /// Under this speed over the ground an aircraft is said to hover.
 const HOVERING_KT: f64 = 20.0;
+/// Slower and lower than both, an aircraft is taken to be parked or to taxi. Our ground is not exactly that of the simulator.
+const TAXIING_KT: f64 = 50.0;
+const TAXIING_M: f64 = 50.0;
 
 /// Which detection the server chose, for display: airfield radars always use our model (PLAN.md, 1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -41,13 +44,26 @@ impl Look<'_> {
     pub fn squawk(&self) -> Option<u16> {
         self.aircraft.squawk_at(self.time_s)
     }
+
+    /// Whether it would answer this radar in mode 4, as every aircraft of its side does unless its transponder is off. A simulator that
+    /// says nothing of transponders, as DCS, has not turned it off: it is then on.
+    pub fn is_friend_in_mode_4(&self) -> bool {
+        let is_transponder_on = self.aircraft.squawks.is_empty() || self.squawk().is_some();
+        self.model.has_mode_4 && is_transponder_on && self.aircraft.side == Some(self.station.side)
+    }
+
+    /// Transponders keep silent on the ground, or every parked aircraft would be on the scope.
+    fn is_on_ground(&self) -> bool {
+        let speed_kt = self.state.velocity_mps[0].hypot(self.state.velocity_mps[1]) / MPS_PER_KNOT;
+        speed_kt < TAXIING_KT && self.state.altitude_m - self.terrain.height_m(self.state.position) < TAXIING_M
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Answer {
     /// Why there is no echo, if there is none.
     pub echo: Result<(), Reason>,
-    /// The transponder answered.
+    /// The transponder answered, with a code or in mode 4.
     pub has_answered: bool,
 }
 
@@ -78,7 +94,8 @@ impl Detector for OurModel {
 
         let echo_range_m = model.echo_range_m();
         let is_in_echo_range = distance_m <= echo_range_m;
-        let is_in_transponder_range = look.squawk().is_some() && model.transponder_range_m().is_some_and(|range_m| distance_m <= range_m);
+        let has_transponder = (look.squawk().is_some() || look.is_friend_in_mode_4()) && !look.is_on_ground();
+        let is_in_transponder_range = has_transponder && model.transponder_range_m().is_some_and(|range_m| distance_m <= range_m);
         if !is_in_echo_range && !is_in_transponder_range {
             return nothing(Reason::OutOfRange { distance_m, range_m: echo_range_m });
         }
@@ -146,9 +163,12 @@ mod tests {
     use world::{Mount, Side};
 
     fn examine(east_nm: f64, altitude_m: f64, heading_deg: f64, speed_kt: f64, squawk: Option<u16>) -> Answer {
+        examine_object(east_nm, altitude_m, heading_deg, speed_kt, &Object { squawks: vec![(0.0, squawk)], ..Object::default() })
+    }
+
+    fn examine_object(east_nm: f64, altitude_m: f64, heading_deg: f64, speed_kt: f64, aircraft: &Object) -> Answer {
         let station =
             Station { name: "Test".into(), kind: "Approach".into(), mount: Mount::Fixed { position: [0.0, 0.0], mast_m: 25.0 }, side: Side::Blue };
-        let aircraft = Object { squawks: vec![(0.0, squawk)], ..Object::default() };
         let (sine, cosine) = heading_deg.to_radians().sin_cos();
         let velocity_mps = [sine, cosine].map(|part| part * speed_kt * MPS_PER_KNOT);
         let state = State { position: [east_nm * METRES_PER_NM, 0.0], altitude_m, heading_deg, velocity_mps, climb_mps: 0.0 };
@@ -157,7 +177,7 @@ mod tests {
             station: &station,
             model: radar_model("Approach").unwrap(),
             antenna: Antenna { position: [0.0, 0.0], altitude_m: 25.0 },
-            aircraft: &aircraft,
+            aircraft,
             state: &state,
             echo: Echo { nose_m2: 0.125, side_m2: 2.0, tail_m2: 2.0 },
             terrain: &Terrain::flat(),
@@ -184,5 +204,20 @@ mod tests {
         assert!(examine(100.0, 10_000.0, 0.0, 300.0, Some(4201)).has_answered);
         assert!(!examine(50.0, 100.0, 0.0, 300.0, Some(4201)).is_detected());
         assert!(!examine(130.0, 10_000.0, 90.0, 300.0, Some(4201)).is_detected());
+    }
+
+    #[test]
+    fn without_any_code_only_the_side_of_the_radar_answers_in_mode_4() {
+        let silent = |side| Object { side, ..Object::default() };
+        // slow, across the beam: no echo
+        let is_answered = |aircraft: Object| examine_object(20.0, 3000.0, 0.0, 0.0, &aircraft).has_answered;
+        assert!(is_answered(silent(Some(Side::Blue))));
+        assert!(!is_answered(silent(Some(Side::Red))) && !is_answered(silent(Some(Side::Neutral))) && !is_answered(silent(None)));
+        assert!(!is_answered(Object { squawks: vec![(0.0, None)], ..silent(Some(Side::Blue)) }), "its transponder is off");
+        assert!(!examine_object(50.0, 100.0, 0.0, 300.0, &silent(Some(Side::Blue))).is_detected(), "hidden");
+        let is_answered_low = |speed_kt| examine_object(5.0, 10.0, 0.0, speed_kt, &silent(Some(Side::Blue))).has_answered;
+        let parked_with_a_code = Object { squawks: vec![(0.0, Some(4201))], ..silent(Some(Side::Blue)) };
+        assert!(!examine_object(5.0, 10.0, 0.0, 0.0, &parked_with_a_code).has_answered);
+        assert!(!is_answered_low(0.0) && !is_answered_low(15.0) && is_answered_low(130.0), "parked, taxiing, taking off");
     }
 }

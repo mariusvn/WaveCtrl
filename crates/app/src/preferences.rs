@@ -1,6 +1,7 @@
 //! What the user chose once and for all, and the dialog where it is chosen. What the scope shows changes more often: it is in the layers
 //! menu too.
 
+use crate::control::sectors::MapChoice;
 use crate::app::App;
 use crate::control::draw;
 use egui::{Align2, Key, Sense, Stroke, Ui, vec2};
@@ -10,6 +11,7 @@ use scope::Theme;
 use scope::map::Layers;
 use scope::theme::{ColourVision, ThemeName};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use ui::dialog::{self, ButtonKind, DialogHeader};
 use ui::theme;
 
@@ -31,11 +33,15 @@ pub struct Preferences {
     pub reopens_last: bool,
     /// Tracks stay where their last plot put them until the next turn of an antenna, instead of moving with their speed.
     pub moves_at_turns: bool,
+    /// The file of the local procedures of the user's group (`picture::Procedures`).
+    pub procedures: Option<PathBuf>,
+    /// Those of the Sectors panel, from the highest.
+    pub maps: Vec<MapChoice>,
 }
 
 impl Default for Preferences {
     fn default() -> Preferences {
-        Preferences { interface_size: 100, colour_vision: ColourVision::Usual, is_north_magnetic: false, reopens_last: false, moves_at_turns: false }
+        Preferences { interface_size: 100, colour_vision: ColourVision::Usual, is_north_magnetic: false, reopens_last: false, moves_at_turns: false, procedures: None, maps: Vec::new() }
     }
 }
 
@@ -94,14 +100,14 @@ pub fn history_dots(ui: &mut Ui, layers: &mut Layers) {
 const NAME_WIDTH: f32 = 130.0;
 
 /// The name of a group of choices, with a line up to the right edge.
-fn section(ui: &mut Ui, name: &str) {
+pub fn section(ui: &mut Ui, name: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
     let name_rect = draw::put(ui, rect.left_center(), Align2::LEFT_CENTER, draw::cut(ui, name, theme::semibold(12.0), dialog::TITLE, rect.width()));
     ui.painter().hline(name_rect.right() + 8.0..=rect.right(), rect.center().y.floor() + 0.5, Stroke::new(1.0_f32, dialog::BOX_LINE));
 }
 
 /// One choice: its name, and what `add` draws on its right.
-fn choice(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+pub fn choice(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal_top(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(NAME_WIDTH, 22.0), Sense::hover());
         draw::put(ui, rect.left_center(), Align2::LEFT_CENTER, draw::cut(ui, name, draw::body(), dialog::LABEL, rect.width()));
@@ -187,8 +193,29 @@ fn choices(app: &mut App, ui: &mut Ui) {
         }
     });
 
+    section(ui, tr!("Local procedures"));
+    procedures(app, ui);
+
     section(ui, tr!("At the start"));
     ui.checkbox(&mut app.preferences.reopens_last, tr!("Open the last recording again"));
+}
+
+/// The file of the group one flies with: its points, its circuits and its channels.
+fn procedures(app: &mut App, ui: &mut Ui) {
+    let name = app.procedures.as_ref().map(|procedures| procedures.name.clone());
+    choice(ui, name.as_deref().unwrap_or(tr!("None")), |ui| {
+        ui.horizontal(|ui| {
+            if dialog::button(ui, tr!("Choose…"), ButtonKind::Plain, true).clicked()
+                && let Some(path) = rfd::FileDialog::new().add_filter(tr!("Local procedures"), &["ron"]).pick_file()
+            {
+                app.take_procedures(Some(path));
+            }
+            if dialog::button(ui, tr!("Remove"), ButtonKind::Plain, name.is_some()).clicked() {
+                app.take_procedures(None);
+            }
+        });
+        dialog::hint(ui, tr!("The points, circuits and radio channels of your group, from its file. Removing it holds from the next opening."));
+    });
 }
 
 fn interface_size(app: &mut App, ui: &mut Ui) {
@@ -226,7 +253,7 @@ mod tests {
 
     #[test]
     fn preferences_come_back_and_a_damaged_file_gives_the_usual_ones() {
-        let chosen = Preferences { interface_size: 125, colour_vision: ColourVision::RedGreen, is_north_magnetic: true, reopens_last: true, moves_at_turns: true };
+        let chosen = Preferences { interface_size: 125, colour_vision: ColourVision::RedGreen, is_north_magnetic: true, reopens_last: true, moves_at_turns: true, procedures: Some("group.ron".into()), maps: vec![MapChoice { path: "maps/class-b.geojson".into(), is_shown: false }] };
         assert_eq!(Preferences::from_setting(&chosen.to_setting()), chosen);
         let chart = Chart { variation_deg: 6.5, ..Chart::default() };
         assert_eq!((chosen.north_deg(&chart), Preferences::default().north_deg(&chart)), (6.5, 0.0));

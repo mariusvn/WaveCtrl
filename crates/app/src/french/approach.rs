@@ -24,7 +24,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Nobody is coming to this runway", "Personne ne vient vers cette piste"),
     ("To go", "Reste"),
     ("Behind", "Derrière"),
-    ("Talkdown", "Guidé"),
     ("On final", "En finale"),
     ("Vectors", "Vecteurs"),
     ("Expected", "Attendu"),
@@ -72,7 +71,4 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{callsign}, third aircraft", "{callsign}, troisième avion"),
     ("{callsign}, aircraft {number}", "{callsign}, avion {number}"),
     ("This map has no airfield: there is no approach to guide", "Cette carte n'a pas d'aérodrome : il n'y a aucune approche à guider"),
-    ("Words", "Langage"),
-    ("American", "Américain"),
-    ("ICAO", "OACI"),
 ];

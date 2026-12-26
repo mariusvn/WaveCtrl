@@ -2,11 +2,16 @@
 
 use crate::app::App;
 use crate::work::{Tool, vectoring};
-use egui::{Pos2, Sense, Ui};
+use crate::session::Session;
+use egui::{Pos2, Rect, Sense, Ui};
+use picture::chart::Airfield;
+use picture::geometry::distance_m;
+use picture::surface::Pavement;
 use picture::{Contact, Subject};
 use scope::label::{ClickAction, FieldKind};
 use scope::traffic::{Hit, Part, Scene};
-use scope::{Canvas, View};
+use scope::{Canvas, View, surface};
+use std::sync::Arc;
 
 /// A click on the traffic or on the map.
 pub enum Click {
@@ -24,6 +29,7 @@ pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: imp
     place(app, rect);
     let click = follow_mouse(app, ui, &response);
     app.obstacles.extend(crate::work::measure::rects(app));
+    let pavement = pavement_in_view(app, ui.ctx());
     let mut canvas = Canvas::new();
     scope::map::draw(&mut canvas, &app.view, &app.theme, &app.chart, &app.map_shapes, &app.layers, app.own_sector());
     let mut quiet_areas = Vec::new();
@@ -32,6 +38,11 @@ pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: imp
         && let Some(session) = &app.session
     {
         scope::map::draw_radars(&mut canvas, &mut quiet_areas, &app.view, &app.theme, &app.chart, &session.picture().radars, &app.layers);
+    }
+    if app.layers.ground
+        && let Some(session) = &app.session
+    {
+        draw_ground(app, session, pavement.as_deref(), &mut canvas, &mut quiet_areas);
     }
     under(app, &mut canvas);
     // taken out while it reads the rest of the app
@@ -87,8 +98,48 @@ pub fn show(app: &mut App, ui: &mut Ui, contacts: Option<&[Contact]>, under: imp
     (response, click)
 }
 
+/// Of the airport that one looks at, if DCS is here to tell and once it is read.
+fn pavement_in_view(app: &mut App, ctx: &egui::Context) -> Option<Arc<Pavement>> {
+    const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(50);
+    if !app.layers.ground || !surface::is_shown(&app.view) {
+        return None;
+    }
+    let pavements = app.session.as_mut()?.pavements.as_mut()?;
+    let from_centre_m = |airfield: &&Airfield| distance_m(airfield.position, app.view.centre);
+    let airfield = app.chart.airfields.iter().min_by(|a, b| from_centre_m(a).total_cmp(&from_centre_m(b)))?;
+    if from_centre_m(&airfield) > app.view.visible_radius_m() + surface::AIRPORT_WITHIN_M {
+        return None;
+    }
+    let (pavement, is_coming) = pavements.at(airfield.position);
+    if is_coming {
+        ctx.request_repaint_after(LOOK_AGAIN);
+    }
+    pavement
+}
+
+/// The airports from close: their plans, the runways where somebody is, and the aircraft on the ground.
+fn draw_ground(app: &App, session: &Session, pavement: Option<&Pavement>, canvas: &mut Canvas, quiet_areas: &mut Vec<Rect>) {
+    let (view, theme) = (&app.view, &app.theme);
+    surface::draw_plans(canvas, view, theme, &session.plans_of_airports, pavement, &session.picture().surface, app.layers.brightness.ground);
+    for axis in &session.busy_runways {
+        // known by either end
+        let is_alert = session.occupied.iter().any(|occupied| occupied.threshold == axis.threshold || occupied.threshold == axis.end);
+        surface::draw_occupied(canvas, view, theme, axis, is_alert);
+    }
+    for target in &session.picture().surface {
+        // once it rolls or flies, the other radars have a track of it, which says its name already
+        let is_tracked = target.code.is_some() && session.contacts.iter().any(|contact| contact.track.code == target.code);
+        let name = target.code.filter(|_| !is_tracked).map(|code| {
+            let plan = session.plans.iter().find(|plan| plan.code == Some(code));
+            plan.map_or_else(|| format!("{code:04}"), |plan| plan.callsign.clone())
+        });
+        let is_speaking = session.moment.speaking_on_ground.contains(&target.position);
+        quiet_areas.extend(surface::draw_target(canvas, view, theme, target, name.as_deref().unwrap_or_default(), is_speaking));
+    }
+}
+
 /// Follows the size of the window; the first time, puts the position a little below the centre, as in the mock-ups.
-fn place(app: &mut App, rect: egui::Rect) {
+fn place(app: &mut App, rect: Rect) {
     app.view.rect = rect;
     if !app.is_view_placed {
         app.is_view_placed = true;

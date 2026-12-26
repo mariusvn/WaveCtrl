@@ -8,6 +8,7 @@ For those who want to plug something into WaveCtrl: another simulator, a terrain
 | `name.terrain` | heights of the ground, optional | beside the recording |
 | `name.exercise.ron` | flight plans, weather, radio, orders already given, optional | beside the recording |
 | chart | airfields, sectors, points | inside the program |
+| `name.geojson` | lines and names of the user over the chart, optional | wherever you choose it |
 | `profiles.ron`, `keymap.txt` | labels and keys of the user | the user's folders |
 
 For `name.zip.acmi` and `name.txt.acmi` too, the files beside are called `name.terrain` and `name.exercise.ron`. One that exists and cannot be read stops the opening, with its reason: without its terrain, a recording would show what the mountains hide.
@@ -70,7 +71,7 @@ Longitude and latitude are in degrees, altitude in metres above the sea, U and V
 | `Pilot` | the name of a radar. Never shown for an aircraft |
 | `Color` | the side, `Blue` or `Red`. It wins over `Coalition` |
 | `Coalition` | the side when there is no colour: `Allies` or `Blue`, `Enemies` or `Red`, `Neutrals` or `Neutral` |
-| `Squawk` | mode 3/A code, up to four octal digits. Empty: the transponder is off. Without this property the aircraft is an echo and has no mode C altitude |
+| `Squawk` | mode 3/A code, up to four octal digits. Empty: the transponder is off. Without this property the aircraft has neither code nor mode C altitude, but still answers in mode 4 to the radars of its side that ask, which shows a friend and nothing more |
 | `Group` | read, not used yet |
 
 Names, types, pilots and sides of aircraft never reach the controller's screen. Debrief alone shows the types of those that no radar saw.
@@ -219,6 +220,49 @@ The charts are inside the program: changing one means building it again. `crates
 | `minimum_areas` | lowest level, limits, place of the number |
 | `airfield_radars` | name, position, height of the mast. They exist in no recording: the chart declares them |
 
+## Local procedures
+
+What a group agreed on for the airports it flies from. **File > Preferences… > Local procedures** takes the file, and `--procedures file.ron` for one run. It is read when a map has one of its stations. Keep it out of a public repository: `/local/` is ignored by git here.
+
+```text
+(
+    name: "My squadron",
+    variation_deg: 11.0,
+    stations: [(name: "HOM", latitude: 36.0, longitude: -115.0)],
+    points: [(name: "NORTH", from: "HOM", radial_deg: 350, distance_nm: 12, altitude: "9500+")],
+    routes: [["NORTH", "SOUTH"]],
+    circuits: [(airfield: "KHOM", altitude_ft: 3500, initial_nm: 5, break_towards_deg: 270)],
+    channels: [(number: 4, name: "Tower", frequencies: ["327.000", "132.550"])],
+)
+```
+
+| Field | Content |
+|---|---|
+| `variation_deg` | of the radials, east is positive |
+| `stations` | where radials are counted from: TACAN, VOR |
+| `points` | a magnetic radial and a distance from a station; `altitude` is written under the name, as you type it |
+| `routes` | names of points, joined by lines |
+| `circuits` | overhead pattern: code of the airfield, altitude above the sea, distance of the initial point, and where the breaks go whatever the runway (270: the west) |
+| `channels` | proposed first in **Radio…**, with their number |
+
+## Maps
+
+Lines and names over the chart: airspace, ranges, minimum altitudes. The **+** of the **Sectors** panel takes [GeoJSON](https://geojson.org) files, which geojson.io, QGIS and several aviation authorities write; `--map file.geojson` too, as many times as there are files. Each file is a layer, named like the file.
+
+```json
+{"type": "FeatureCollection", "features": [
+  {"type": "Feature", "properties": {"name": "ELGIN", "stroke": "#9a9348"},
+   "geometry": {"type": "Polygon", "coordinates": [[[-114.7, 37.0], [-114.2, 37.0], [-114.2, 37.5], [-114.7, 37.0]]]}}
+]}
+```
+
+| Property | Content |
+|---|---|
+| `name` | written in the area, or at the point. A line has none, and an area too small on the screen for its name hides it |
+| `stroke` | colour of the line and of the name, `#rrggbb`. Without it, that of the theme |
+
+Places are longitude, then latitude, in degrees (WGS 84). Everything else in the file is ignored.
+
 ## profiles.ron
 
 The label profiles made in the Labels view, in the [user's folder](GUIDE.md#files-on-your-computer). The program writes it; it can be copied to another computer. A damaged file is kept beside as `.bak`.
@@ -268,9 +312,9 @@ A line replaces all the keys of its action; nothing after `=` leaves it without 
 
 The actions:
 - **Files**: `OpenRecording` `Practise` `CloseRecording` `SaveExercise` `SaveProfile` `Preferences` `Exit`
-- **Views**: `ShowControl` `ShowLabels` `ShowCoverage` `ShowApproach` `ShowDebrief` `ZoomIn` `ZoomOut` `CentreOnPosition` `NorthUp` `RotateLeft` `RotateRight` `SaveView` `HidePanels` `LargerInterface` `SmallerInterface` `UsualInterfaceSize`
+- **Views**: `ShowControl` `ShowLabels` `ShowCoverage` `ShowApproach` `ShowDebrief` `ZoomIn` `ZoomOut` `CentreOnPosition` `ShowAirport` `NorthUp` `RotateLeft` `RotateRight` `SaveView` `HidePanels` `LargerInterface` `SmallerInterface` `UsualInterfaceSize`
 - **Windows over the scope**: `ToggleSectorInbound` `ToggleFinal` `ToggleAlerts`
-- **Layers**: `ToggleRelief` `ToggleRings` `ToggleSectors` `TogglePoints` `ToggleHistory` `ToggleVectors` `ReplaceLabels`
+- **Layers**: `ToggleRelief` `ToggleRings` `ToggleSectors` `TogglePoints` `ToggleRadars` `ToggleGround` `ToggleHistory` `ToggleVectors` `ReplaceLabels`
 - **Tools**: `ToolSelect` `ToolMeasure` `ToolSeparation` `ToolCircle` `CommandLine` `CommandPalette`
 - **Traffic**: `Assume` `Transfer` `DeclareHostile` `DeclareUnknown` `AcknowledgeConflict`
 - **Playing**: `PlayPause` `Faster` `Slower` `JumpBack` `JumpForward` `ForgetOrders`

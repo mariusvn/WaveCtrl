@@ -1,19 +1,21 @@
 //! What is being worked on: a recording played as if it were live, with its exercise, and what the controller does with it.
 
+use crate::dcs_pavement::Pavements;
 use crate::player::{Mission, Moment, Player};
 use crate::practice;
 use crate::saved_session::{self, SavedSession};
 use crate::theatres;
 use i18n::tr;
-use picture::geometry::{METRES_PER_NM, distance_m};
 use picture::chart::AirfieldRadar;
-use picture::{Board, Chart, Command, Conflict, Contact, Exercise, Flat, FlightPlan, Order, Picture, Placement, Subject, Work};
+use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM, distance_m};
+use picture::surface::{self, Occupied, Plan, RunwayAxis};
+use picture::{Board, Chart, Command, Conflict, Contact, Exercise, Flat, FlightPlan, MapFile, Order, Picture, Placement, Procedures, Subject, Work};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use world::{Recording, Side, Terrain, World};
+use world::{Airport, Recording, Side, Terrain, World};
 
 /// The position held where the chart has no sector to give: it is shown as it is, and no sector has this code.
 const NO_POSITION: &str = "—";
@@ -47,6 +49,10 @@ pub struct Opened {
     pub chart: Arc<Chart>,
     /// Where the side works, on the chart of a real theatre: the scope opens there.
     centre: Option<Flat>,
+    /// Of the airports, as DCS has them: `read_plans` fills it.
+    plans_of_airports: Vec<Plan>,
+    pavements: Option<Pavements>,
+    ranges: Option<MapFile>,
     /// Of the airfields of the chart, by their index: the wind of the exercise chose their runway.
     decided_runways: Vec<usize>,
     pub exercise: Exercise,
@@ -80,6 +86,12 @@ pub struct Session {
     /// Where this recording has it, with the runways in use.
     pub chart: Arc<Chart>,
     centre: Option<Flat>,
+    /// Of the airports, as DCS has them; none without it.
+    pub plans_of_airports: Vec<Plan>,
+    /// How the ground of each looks, from close.
+    pub pavements: Option<Pavements>,
+    /// Those of the NTTR as DCS draws them, in flat metres; none elsewhere, or without DCS.
+    pub ranges: Option<MapFile>,
     /// Airfields whose runway the wind or the user chose: the traffic does not change it.
     decided_runways: Vec<usize>,
     pub exercise: Exercise,
@@ -113,6 +125,10 @@ pub struct Session {
     pub conflicts: Vec<Conflict>,
     /// Pairs whose alert was acknowledged: still red on the scope, without the box.
     pub acknowledged: Vec<[Subject; 2]>,
+    /// Runways where an aircraft is.
+    pub busy_runways: Vec<RunwayAxis>,
+    /// Those where another one is about to land.
+    pub occupied: Vec<Occupied>,
 }
 
 /// The files beside a recording: `senaki.terrain`, `senaki.exercise.ron`.
@@ -205,7 +221,8 @@ pub fn build(files: Files, chart: &Chart, side: Side) -> Result<Opened, String> 
             station.name = plan.callsign.clone();
         }
     }
-    let world = World { recording, terrain, stations };
+    let airports = placed.airfields.iter().map(|airfield| Airport { position: airfield.position, elevation_m: airfield.elevation_ft * METRES_PER_FOOT }).collect();
+    let world = World { recording, terrain, stations, airports };
     Ok(Opened {
         path: files.path,
         key: files.key,
@@ -216,6 +233,9 @@ pub fn build(files: Files, chart: &Chart, side: Side) -> Result<Opened, String> 
         is_on_chart,
         chart: Arc::new(placed),
         centre,
+        plans_of_airports: Vec::new(),
+        ranges: None,
+        pavements: None,
         decided_runways,
         exercise,
         damaged_lines: files.recording.damage_count,
@@ -256,6 +276,23 @@ impl Opened {
         let carried = std::mem::replace(&mut world.stations, radar::stations(&Recording::default(), &declared, self.side));
         world.stations.extend(carried);
         self.numbering = saved_session::numbering_of(world);
+    }
+
+    /// Takes the plans of the airports from the DCS of this computer, if there is one: its runways are then those of the chart, to the
+    /// metre. Reads many files: not from the interface's thread.
+    pub fn read_plans(&mut self) {
+        let Some((map, plans)) = crate::dcs_ground::of_chart(&self.chart) else { return };
+        self.plans_of_airports = plans;
+        if self.chart.name == "Nevada" {
+            self.ranges = crate::dcs_ranges::read(&map);
+        }
+        self.pavements = Some(Pavements::new(map));
+        let chart = Arc::make_mut(&mut self.chart);
+        for airfield in &mut chart.airfields {
+            if let Some(plan) = surface::plan_of(&self.plans_of_airports, airfield) {
+                plan.correct(airfield);
+            }
+        }
     }
 
     /// Where one stopped the last time; none at the very end, where nothing is left to do.
@@ -328,6 +365,9 @@ impl Session {
             is_on_chart: opened.is_on_chart,
             chart: opened.chart,
             centre: opened.centre,
+            plans_of_airports: opened.plans_of_airports,
+            ranges: opened.ranges,
+            pavements: opened.pavements,
             decided_runways: opened.decided_runways,
             explains: false,
             plans: opened.exercise.plans.iter().cloned().map(Arc::new).collect(),
@@ -346,6 +386,8 @@ impl Session {
             contacts: Vec::new(),
             conflicts: Vec::new(),
             acknowledged: Vec::new(),
+            busy_runways: Vec::new(),
+            occupied: Vec::new(),
         };
         session.follow();
         session
@@ -379,6 +421,9 @@ impl Session {
         self.works = self.board.works_at(self.moment.picture.time_s);
         self.contacts = picture::flight::contacts(&self.moment.picture, &self.plans, &self.works);
         self.conflicts = picture::conflict::find(&self.contacts, &self.chart.airfields);
+        let targets = &self.moment.picture.surface;
+        self.occupied = surface::occupied(&self.chart, &self.plans_of_airports, targets, &self.contacts);
+        self.busy_runways = surface::busy(&self.chart, &self.plans_of_airports, targets);
         // an alert that ended may come back: it must be seen again
         self.acknowledged.retain(|pair| self.conflicts.iter().any(|conflict| conflict.between == *pair));
     }
@@ -410,6 +455,13 @@ impl Session {
             self.decided_runways.push(airfield);
         }
         self.follow();
+    }
+
+    /// Puts the points and the circuits of the user's group on the chart.
+    pub fn take_procedures(&mut self, procedures: &Procedures) {
+        if procedures.is_for(&self.chart) {
+            procedures.apply(Arc::make_mut(&mut self.chart));
+        }
     }
 
     /// Whether that airfield has a radar, of the chart or declared by the user.

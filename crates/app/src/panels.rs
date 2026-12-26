@@ -1,7 +1,7 @@
 //! The docked panels: which module draws each one, and which have nothing to say.
 
 use crate::app::App;
-use crate::control::{controllers, coordination, flight, radars, radio};
+use crate::control::{controllers, coordination, flight, radars, radio, sectors};
 use crate::mode::Panel;
 use crate::{approach, coverage, debrief};
 use egui::Ui;
@@ -13,7 +13,7 @@ pub fn has_something(app: &App, panel: Panel) -> bool {
     use Panel::*;
     let Some(session) = &app.session else { return true };
     match panel {
-        Radio => !session.exercise.channels.is_empty(),
+        Radio => !session.exercise.channels.is_empty() || session.is_live() || app.control.srs.is_connected(),
         Controllers => !session.exercise.controllers.is_empty() || !session.exercise.messages.is_empty(),
         // only a flight plan is discussed with a neighbour
         Coordination => !session.plans.is_empty() && !app.chart.sectors.is_empty(),
@@ -61,6 +61,7 @@ impl PanelHost for App {
             Coordination => coordination::note(self),
             Radars => radars::note(self),
             Controllers => controllers::note(self),
+            Sectors => sectors::note(self),
             Detection | CoverageRadars | ChosenPoint | RadarDetails | Answers | LineOfSight => coverage::panel_note(self, panel),
             SayNow | Sequence | ApproachSettings | BrokenOff | Spacing => approach::panel_note(self, panel),
             Unseen | Why | Check | Done | Timeline => debrief::panel_note(self, panel),
@@ -75,6 +76,7 @@ impl PanelHost for App {
             Coordination => coordination::panel(self, ui),
             Radars => radars::panel(self, ui),
             Controllers => controllers::panel(self, ui),
+            Sectors => sectors::panel(self, ui),
             Detection | CoverageRadars | ChosenPoint | RadarDetails | Answers | LineOfSight => coverage::panel(self, ui, panel),
             SayNow | Sequence | ApproachSettings | BrokenOff | Spacing => approach::panel(self, ui, panel),
             Unseen | Why | Check | Done | Timeline => debrief::panel(self, ui, panel),

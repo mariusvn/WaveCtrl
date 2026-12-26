@@ -38,6 +38,7 @@ Tacview enregistre les missions DCS dans des fichiers `.acmi`. Ouvrez-en un avec
 
 Un enregistrement DCS ne contient ni code transpondeur, ni plan de vol. Donc :
 - les avions s'appellent `P4001`, `P4002`… et non par leur indicatif ;
+- ceux de votre camp répondent quand même en mode 4 aux radars qui le demandent : un disque au lieu d'une croix, et **Ami** dans le panneau Vol, sans nom ni type ;
 - leur altitude n'est connue que si un radar capable de la mesurer les voit, un AWACS par exemple ;
 - vous les contrôlez comme n'importe quel vol, à la souris ou par la ligne de commande : `P4001 C160 H090` prend l'avion en charge et lui donne un niveau et un cap. Quand vous savez qui c'est, **Identifier…** lui donne un nom ou un plan de vol.
 
@@ -161,7 +162,35 @@ Pour dire ce qu'est un écho, faites un clic droit sur son symbole. **Identifier
 
 **Les outils**, à gauche : M mesure une distance et un relèvement (Maj en garde plusieurs), P montre à quelle distance deux vols vont se croiser (cliquez les deux), H trace un cercle de 5 NM autour du vol cliqué, S revient à la flèche. Échap efface les mesures.
 
+**La radio** d'une mission en direct est celle de SRS (SimpleRadio Standalone). **Fichier > Radio…** demande l'adresse du serveur SRS, le mot de passe de son External AWACS Mode et vos fréquences.
+- **Plusieurs positions** : une ligne par fréquence, dix au plus, avec son nom (« Tour Incirlik ») et son volume. **Fréquences et son…**, en bas du panneau Radio, les change sans se déconnecter. Les six points à gauche d'une ligne la déplacent, à la souris ou avec les flèches.
+- **Fréquences des aéroports** : si DCS est installé sur cet ordinateur, la liste sous vos lignes propose celles de l'aéroport principal, puis de tous ceux de la carte, du plus proche au plus lointain. Un clic les ajoute.
+- **Micro et écouteurs** : choisissez les appareils et leur volume au même endroit. **Maintenir pour s'entendre** renvoie votre voix sans rien envoyer aux pilotes.
+- **RX** : écouter une fréquence. **TX** : y parler ; Ctrl+clic pour parler sur plusieurs.
+- Pour parler, maintenez la ligne du micro avec la souris. Sous Windows, une touche fait pareil : **Ctrl droite** au départ, quand la fenêtre de WaveCtrl est active. Une case permet de s'en servir aussi depuis DCS.
+- Qui parle est nommé si le serveur l'autorise et s'il est de votre camp ; son avion s'allume sur le radar, si un radar le voit.
+- Le transpondeur des pilotes qui sont sur SRS répond à vos radars : leur code et leur altitude apparaissent. Les avions de l'IA n'en ont pas.
+- Pour vous entendre vous-même, parlez sur 247.200 : les serveurs SRS renvoient votre voix sur cette fréquence d'essai, sauf réglage contraire.
+
 **La radio** de l'entraînement est factice : les pilotes s'allument quand ils collationnent vos ordres, mais il n'y a pas de son, et votre voix ne part nulle part.
+
+## Les procédures de votre groupe
+
+Un fichier peut ajouter à la carte ce que votre groupe a décidé : ses points (FLEX, APEX…) avec leur altitude, ses trajets, son circuit et ses canaux radio. **Fichier > Préférences… > Procédures locales > Choisir…**. Les points servent aussi pour les directs et la recherche, et les canaux sont proposés en premier dans **Radio…**. Le format est dans [FORMATS.md](FORMATS.md#local-procedures).
+
+Le panneau **Secteurs**, à droite, dessine l'espace aérien du théâtre : approches et régions de contrôle partout, et au Nevada classe B, zones réglementées, altitudes minimales et, si DCS et sa carte sont sur cet ordinateur, les zones de tir du NTTR. **+** ajoute les vôtres, en fichiers GeoJSON ([format](FORMATS.md#maps)). L'œil cache un calque, et les six points le déplacent : le premier de la liste est au-dessus des autres. Le menu Calques garde un interrupteur et une luminosité pour tous.
+
+## Le sol de l'aéroport
+
+La touche **Fin** montre de près l'aéroport le plus proche du centre de l'écran ; Home revient en arrière. En zoomant à la molette, on y arrive aussi.
+
+Si DCS est installé sur ce PC, avec la carte, vous voyez le vrai sol de DCS : tarmacs, axes des taxiways, lignes et numéros des parkings, marques de la piste. Sans DCS, il reste la piste.
+
+Le radar sol montre les avions des aéroports de votre camp : un carré, un trait vers l'avant, des points derrière. Le nombre est la vitesse en nœuds. L'indicatif ou le code ne s'écrit que si le transpondeur répond. Un aéroport est à vous si les premiers avions garés là étaient de votre camp. Un avion au sol ne se sélectionne pas encore.
+
+**Piste occupée.** La piste s'entoure de jaune quand un avion est dessus. Si un autre va s'y poser dans les 40 secondes, elle passe au rouge et un cadre vous dit lequel. Un avion qui décolle ou qui roule vite vers l'autre bout ne compte pas.
+
+**Radar > Sol de l'aéroport** cache tout cela ou change sa luminosité.
 
 ## Conflits et urgences
 
@@ -176,8 +205,6 @@ Les codes transpondeur 7500 (détournement), 7600 (panne radio) et 7700 (détres
 ![HAWG41 en finale](progress/approach.png)
 
 **Approche** (F4) suit le vol choisi, sinon le premier à se poser. En haut, le plan de descente vu de côté ; en bas, l'axe de piste vu de dessus. Les tirets sont les limites. La molette change la distance affichée.
-
-**À dire maintenant** donne la phrase à prononcer, avec la bonne distance et le bon cap. Les phrases sont toujours en anglais, comme à la radio, dans le langage américain ou celui de l'OACI (**Langage**, dans les Réglages). **Dit** la note dans la liste avec l'heure ; **Phrase suivante** en propose d'autres pour les moments calmes. Si l'avion est trop bas ou trop loin de l'axe, la phrase lui demande d'interrompre l'approche, sauf s'il voit la piste.
 
 **Séquence** dit qui se pose après qui. **Espacement en finale** prévient quand deux avions se rapprochent trop, et donne la vitesse à demander. Tout se change dans **Réglages**, sauf le vent.
 
@@ -245,6 +272,7 @@ Sur un Mac, Ctrl est la touche Commande. Ctrl+F trouve un vol, un point, un rada
 | Ctrl+Z, Ctrl+Y | annuler le dernier ordre, le redonner |
 | S, M, P, H | sélectionner, distance et relèvement, séparation minimale, cercle de séparation |
 | `+` et `-`, Home (↖) | zoomer, centrer sur votre position |
+| Fin | l'aéroport de près |
 | Ctrl+gauche, Ctrl+droite, Ctrl+Home | tourner la carte, nord en haut |
 | Ctrl et `+`, `-`, `0` | taille de l'interface : plus grande, plus petite, habituelle |
 | F11 | masquer les panneaux |
@@ -283,4 +311,4 @@ Dans le premier dossier : `app.ron` (préférences, vues enregistrées, fenêtr
 
 ## Ce qui n'est pas encore fait
 
-Tout ceci demande DCS ou SRS, et viendra plus tard : se relier à DCS lui-même, demander à DCS ce que ses radars détectent, comparer avec lui au débriefing, parler et entendre sur SRS, contrôler à plusieurs. Les lignes grisées de la carte d'accueil sont là pour ça.
+Tout ceci demande DCS, et viendra plus tard : se relier à DCS lui-même, demander à DCS ce que ses radars détectent, comparer avec lui au débriefing, contrôler à plusieurs. Les lignes grisées de la carte d'accueil sont là pour ça.

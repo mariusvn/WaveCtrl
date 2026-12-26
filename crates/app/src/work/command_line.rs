@@ -265,7 +265,7 @@ mod tests {
 
     fn read(text: &str, selected: Option<&str>) -> Result<(String, Vec<Order>), String> {
         let chart = Chart {
-            points: vec![Point { name: "VEKTA".into(), position: [0.0, 0.0] }],
+            points: vec![Point { name: "VEKTA".into(), position: [0.0, 0.0], altitude: String::new() }],
             sectors: vec![Sector { name: "Kutaisi Centre".into(), code: "KC".into(), frequency: "134.000".into(), limits: vec![], name_position: [0.0, 0.0] }],
             ..Chart::default()
         };

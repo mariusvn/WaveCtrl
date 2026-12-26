@@ -1,7 +1,9 @@
 //! The radio panel, and the seam where a real radio plugs in. Recordings have none: a practice radio lets their pilots answer.
 
 use super::draw::{self, own_icon};
+use crate::action::Action;
 use crate::app::App;
+use crate::session::Session;
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, Vec2};
 use i18n::tr;
 use picture::exercise::Channel;
@@ -24,7 +26,7 @@ pub enum Heard<'a> {
     Quiet { for_s: Option<f64> },
 }
 
-/// What the panel needs of a radio. SimpleRadio Standalone will be another one, with a thread of its own; times are those of the session.
+/// What the panel needs of a radio: that of the practice below, or SRS (`srs_radio`). Times are those of the session.
 pub trait Radio {
     /// Which radio it is, after the title of the panel.
     fn note(&self) -> &'static str;
@@ -32,14 +34,23 @@ pub trait Radio {
     fn set_listening(&mut self, channel: usize, is_listening: bool);
     /// Whether the controller's voice goes there when they speak.
     fn set_transmitting(&mut self, channel: usize, is_transmitting: bool);
-    /// Push to talk.
-    fn hold_to_talk(&mut self, is_held: bool);
+    /// Push to talk. Returns whether that is new.
+    fn hold_to_talk(&mut self, is_held: bool) -> bool;
+    /// The key that does the same.
+    fn talk_key(&self) -> Option<&'static str> {
+        None
+    }
     fn is_talking(&self) -> bool;
     /// What is on a channel, listened to or not.
     fn heard(&self, channel: usize, time_s: f64) -> Heard<'_>;
 
     /// The orders given so far or in the recording, in time order. Real pilots answer by themselves.
     fn follow(&mut self, _commands: &[Command]) {}
+
+    /// What does not work, to be told in the panel.
+    fn trouble(&self) -> Option<&str> {
+        None
+    }
 
     /// Start and end of every call known, for Debrief.
     fn calls(&self) -> Vec<(f64, f64)> {
@@ -135,8 +146,8 @@ impl Radio for PractiseRadio {
         self.channels[channel].is_speaking = is_transmitting;
     }
 
-    fn hold_to_talk(&mut self, is_held: bool) {
-        self.is_talking = is_held;
+    fn hold_to_talk(&mut self, is_held: bool) -> bool {
+        std::mem::replace(&mut self.is_talking, is_held) != is_held
     }
 
     fn is_talking(&self) -> bool {
@@ -175,14 +186,23 @@ const ROW_HEIGHT: f32 = 40.0;
 const QUIET_TOLD_S: f64 = 120.0;
 
 pub fn note(app: &App) -> String {
-    app.control.radio.as_ref().map(|radio| radio.note().to_string()).unwrap_or_default()
+    let is_offered = !app.control.srs.is_connected() && app.session.as_ref().is_some_and(Session::is_live);
+    app.control.radio().filter(|_| !is_offered).map(|radio| radio.note().to_string()).unwrap_or_default()
 }
 
 pub fn panel(app: &mut App, ui: &mut Ui) {
     let is_automated = app.is_automated();
-    let (Some(session), Some(radio)) = (&app.session, app.control.radio.as_deref_mut()) else { return ui::panels::message(ui, tr!("No recording is open")) };
-    if radio.channels().is_empty() {
+    let is_connected = app.control.srs.is_connected();
+    if !is_connected && app.session.as_ref().is_some_and(Session::is_live) {
+        return offer(app, ui, tr!("Speak with the pilots through SRS."));
+    }
+    let (Some(session), Some(radio)) = (&app.session, app.control.radio_mut()) else { return ui::panels::message(ui, tr!("No recording is open")) };
+    if radio.channels().is_empty() && !is_connected {
         return ui::panels::message(ui, tr!("No radio channel goes with this recording"));
+    }
+    if let Some(trouble) = radio.trouble().map(str::to_string) {
+        let (rect, _) = draw::row(ui, 26.0, Sense::hover());
+        draw::put(ui, egui::pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, draw::cut(ui, &trouble, draw::body(), theme::WARN, rect.width() - 16.0));
     }
     let is_moving = session.moment.is_playing && !is_automated;
     let mut is_anyone_heard = false;
@@ -190,9 +210,29 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         is_anyone_heard |= channel_row(ui, radio, channel, session.time_s(), is_moving);
     }
     talk_row(ui, radio);
+    if is_connected && settings_row(ui) {
+        app.pending.push(Action::ConnectRadio);
+    }
+    let is_changing = is_moving || radio.is_talking();
     app.control.is_talk_row_shown = true;
-    if is_anyone_heard && (is_moving || radio.is_talking()) {
+    if is_anyone_heard && is_changing {
         ui.ctx().request_repaint_after(Duration::from_millis(100));
+    }
+}
+
+/// A line of text, and the way to the real radio.
+fn offer(app: &mut App, ui: &mut Ui, text: &str) {
+    ui::panels::message(ui, text);
+    let (rect, response) = draw::row(ui, 30.0, Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, theme::HOVER);
+    }
+    ui::icons::paint(ui, own_icon!("microphone"), egui::pos2(rect.left() + 15.0, rect.center().y), 14.0, theme::ICON);
+    let label = tr!("Connect the Radio…");
+    draw::put(ui, egui::pos2(rect.left() + 28.0, rect.center().y), Align2::LEFT_CENTER, draw::cut(ui, label, draw::body(), theme::TEXT, rect.width() - 36.0));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    if response.clicked() {
+        app.pending.push(Action::ConnectRadio);
     }
 }
 
@@ -260,19 +300,34 @@ fn draw_wave(ui: &Ui, rect: Rect, is_moving: bool) {
     }
 }
 
+/// Opens the frequencies and the sound. Returns whether it was clicked.
+fn settings_row(ui: &mut Ui) -> bool {
+    let (rect, response) = draw::row(ui, 28.0, Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, theme::HOVER);
+    }
+    let label = tr!("Frequencies and Sound…");
+    ui::icons::paint(ui, own_icon!("settings"), egui::pos2(rect.left() + 15.0, rect.center().y), 13.0, theme::ICON);
+    draw::put(ui, egui::pos2(rect.left() + 28.0, rect.center().y), Align2::LEFT_CENTER, draw::cut(ui, label, draw::body(), theme::TEXT, rect.width() - 36.0));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    response.clicked()
+}
+
 /// Speaks while it is held.
 fn talk_row(ui: &mut Ui, radio: &mut dyn Radio) {
     let (rect, response) = draw::row(ui, 30.0, Sense::click_and_drag());
     let mut frequencies = radio.channels().iter().filter(|channel| channel.is_speaking).map(|channel| channel.frequency.as_str());
     let text = match (frequencies.next(), frequencies.next()) {
-        (Some(only), None) => tr!("Hold here to speak on {frequency}", frequency = only),
+        (Some(only), None) => match radio.talk_key() {
+            Some(key) => tr!("Hold here or {key} to speak on {frequency}", key = key, frequency = only),
+            None => tr!("Hold here to speak on {frequency}", frequency = only),
+        },
         (Some(_), Some(_)) => tr!("Hold here to speak on several channels").to_string(),
         (None, _) => tr!("Choose TX on a channel to speak").to_string(),
     };
     let can_talk = radio.channels().iter().any(|channel| channel.is_speaking);
     let is_held = can_talk && response.is_pointer_button_down_on();
-    if is_held != radio.is_talking() {
-        radio.hold_to_talk(is_held);
+    if radio.hold_to_talk(is_held) {
         // the channel's row is above: it is drawn already
         ui.ctx().request_repaint();
     }

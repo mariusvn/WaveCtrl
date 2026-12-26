@@ -30,7 +30,7 @@ fn an_hour_of_a_hundred_aircraft_and_six_radars() {
         Station { name: format!("R{index}"), kind: if index < 3 { "Approach" } else { "55G6 EWR" }.into(), mount: Mount::Fixed { position, mast_m: 25.0 }, side: Side::Blue }
     };
     let recording = Recording { duration_s: DURATION_S, objects: (0..100).map(aircraft).collect(), ..Recording::default() };
-    let world = Arc::new(World { recording, terrain, stations: (0..6).map(station).collect() });
+    let world = Arc::new(World { recording, terrain, stations: (0..6).map(station).collect(), airports: Vec::new() });
     let mut replay = Replay::new(world, Side::Blue);
     let start = Instant::now();
     while !replay.prepare(std::time::Duration::from_millis(100)) {}

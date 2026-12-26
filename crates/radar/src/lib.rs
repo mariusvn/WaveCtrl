@@ -11,6 +11,7 @@ mod plot;
 mod replay;
 mod sight;
 mod sites;
+mod surface;
 mod tracker;
 
 pub use detection::{Answer, Antenna, DetectionMode, Detector, Look, OurModel};
