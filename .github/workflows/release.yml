@@ -1,0 +1,110 @@
+name: release
+# Only tags: pushing v1.2.3 tests that version, makes its installers and puts them in a draft release, published by hand.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  draft:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: The tag, VERSION and Cargo.toml agree
+        run: |
+          test "$TAG" = "v$(cat VERSION)"
+          grep -qx "version = \"$(cat VERSION)\"" crates/app/Cargo.toml
+      - run: gh release view "$TAG" || gh release create "$TAG" --draft --verify-tag --title "WaveCtrl ${TAG#v}" --notes ""
+
+  installers:
+    needs: draft
+    strategy:
+      # GitHub's macOS runners can be missing for hours: each system adds its installers as soon as it has them, and never
+      # waits for the others. Our own Mac is used when the variable MAC_RUNNER of the repository says "self-hosted".
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, formats: wix }
+          # not the latest Ubuntu: a program only runs where glibc is at least as recent as where it was built
+          - { os: ubuntu-24.04, formats: deb }
+          - { os: "${{ vars.MAC_RUNNER || 'macos-latest' }}", formats: app }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # faster to compile, and on Linux most of the size of the program
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # our own Mac keeps what it compiled
+          clean: ${{ runner.environment == 'github-hosted' }}
+      - name: Rust
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            # a runner keeps the PATH of the day it was set up
+            export PATH="$HOME/.cargo/bin:$PATH"
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          # WebAssembly: the tests build plugins
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          echo RUSTUP_TOOLCHAIN=stable >> "$GITHUB_ENV"
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: sh tools/setup-linux.sh
+      # GitHub shows the cache of a tag to that tag only: this one serves when a job is run again, not the next release
+      - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+        with:
+          cache-on-failure: true
+      # on what is released: the installers then only have the program itself left to compile
+      - run: cargo test --workspace --release
+      - uses: cargo-bins/cargo-binstall@v1.31.0
+      - name: Packaging tools, already compiled
+        run: cargo binstall --no-confirm cargo-packager@0.11.8 ${{ runner.os == 'macOS' && 'apple-codesign@0.29.0' || '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Installers
+        working-directory: crates/app
+        run: |
+          rm -rf ../../target/packages
+          cargo packager --release --formats ${{ matrix.formats }}
+          if [ "$RUNNER_OS" = Linux ]; then
+            # its AppRun comes unreadable for other users, which appimagetool refuses: a first try fetches it
+            cargo packager --release --formats appimage || true
+            chmod a+rx ~/.cache/.cargo-packager/AppImage/AppRun-x86_64
+            cargo packager --release --formats appimage
+          fi
+      # Always the same certificate, ours and not Apple's: macOS then sees each version as the same program, and keeps the
+      # permissions it was given (microphone, local network). rcodesign needs neither a keychain nor a trusted certificate.
+      - name: Sign and make the .dmg
+        if: runner.os == 'macOS'
+        working-directory: target/packages
+        env:
+          MACOS_SIGNING_PEM: ${{ secrets.MACOS_SIGNING_PEM }}
+        run: |
+          pem="$RUNNER_TEMP/signing.pem"
+          trap 'rm -f "$pem"' EXIT
+          (umask 077; printf '%s\n' "$MACOS_SIGNING_PEM" > "$pem")
+          rcodesign sign --pem-file "$pem" --timestamp-url none WaveCtrl.app
+          # the fingerprint of that certificate
+          codesign --verify --deep --strict --verbose=2 \
+            -R='certificate root = H"01a424e7e18ae00fd41ce48e20a11871ac34c495"' WaveCtrl.app
+          mkdir disk
+          mv WaveCtrl.app disk
+          ln -s /Applications disk/Applications
+          hdiutil create -volname WaveCtrl -srcfolder disk -format UDZO "wavectrl_$(cat ../../VERSION)_aarch64.dmg"
+      - name: Add to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          shopt -s nullglob
+          gh release upload "$GITHUB_REF_NAME" --clobber target/packages/*.{msi,dmg,deb,AppImage}

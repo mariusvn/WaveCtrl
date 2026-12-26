@@ -9,7 +9,7 @@ Alone or with other controllers, in English or in French.
 
 [Try it without DCS](#try-it-without-dcs) · [Guide](docs/GUIDE.md) · [Guide en français](docs/GUIDE.fr.md) · [Write a plugin](docs/WRITING_PLUGINS.md)
 
-Nothing has been released yet: for now you [build it yourself](#building).
+[**Download it**](https://github.com/mariusvn/WaveCtrl/releases) for Windows, macOS (Apple Silicon) or Linux, or [build it yourself](#building).
 
 ## If no radar sees it, neither do you
 Most tools draw every aircraft of the mission, then hide a few. WaveCtrl starts from the antenna. At each turn of each radar, it works out what comes back:
@@ -83,7 +83,7 @@ DCS already takes most of your computer. WaveCtrl is drawn by the graphics card 
 ## Try it without DCS
 Fifteen minutes of invented traffic come with the program.
 
-1. [Build it](#building), start it, and click **Practise Without DCS**. You hold Senaki Approach; Space plays and pauses.
+1. [Install it](https://github.com/mariusvn/WaveCtrl/releases), start it, and click **Practise Without DCS**. You hold Senaki Approach; Space plays and pauses.
 2. Around 09:43, two aircraft are going to pass too close. Do something about it.
 3. Then press **F5**. A helicopter was there all along.
 

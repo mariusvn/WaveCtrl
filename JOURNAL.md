@@ -107,6 +107,14 @@ Each has a choice made meanwhile.
 **Level filter**
 30. The bands proposed are 000 to 100, 000 to 245 and 245 to 600, any other being typed. Does your group cut its airspace elsewhere?
 
+## Releases (0.1.0)
+Works: `.github/workflows/release.yml`. Pushing the tag `v` + `VERSION` runs the tests on Windows, Linux and macOS ARM, then puts the installers in a draft release, published by hand. Nothing else starts it, at the owner's request.
+Chosen:
+- Tests and installers share one release build: after `cargo test --workspace --release`, one unit out of some 550 is left to compile, the program itself (counted with `--unit-graph` for the three systems). GitHub keeps the cache of a tag for that tag, so it only helps a job that is run again.
+- GitHub's macOS runners may be missing for hours. Each system adds its installers on its own, and the variable `MAC_RUNNER` of the repository, set to `self-hosted`, sends macOS to our own Mac, as for landleft.
+- macOS: always signed with the same certificate, made by us, so that the permissions given to one version hold for the next. It is the secret `MACOS_SIGNING_PEM`; the owner keeps the only other copy, in `local/`. Losing it only means giving the permissions once more. Not notarised: that needs a paid Apple account.
+- No hardened runtime on macOS: it would forbid the plugins, compiled as they are loaded, and the microphone.
+
 ## Several controllers on one map (J1 to J8)
 Done: `crates/together` (room, rules, host, guests, code, router), `crates/app/src/shared*`, `--serve`, `--join`, the posts and the 55 areas of the NTTR.
 
@@ -339,6 +347,6 @@ Checked: the sample, deterministic garbage, a zip against its plain file.
 
 ## A0. Workspace
 Works: six crates, window, `--screenshot`, `--script`, French test, `tools/setup-linux.sh`.
-Missing: CI, left out at the owner's request on 25 December.
+Missing: CI, left out at the owner's request on 25 December (it came with 0.1.0).
 Added beside the plan: `crates/app/data/georgia.ron` (the chart) and `samples/senaki.exercise.ron` (plans, commands, weather, radio of the sample).
 Written here because Casing lacks it: tables with rows to choose (`widgets.rs`), system fonts on Linux, icons (`crates/app/assets/icons`), floating windows in the mock-ups' style.

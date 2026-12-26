@@ -39,8 +39,8 @@ windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_
 wave = { path = "../wave" }
 
 # Installers: `cargo packager --release` from this folder (cargo install cargo-packager --locked), on the system they are for.
-# .msi on Windows, .app and .dmg on macOS (ad-hoc signed, not notarised: the first launch needs System Settings → Privacy &
-# Security → Open Anyway), .deb and .AppImage on Linux.
+# .msi on Windows, .deb and .AppImage on Linux, .app on macOS, which .github/workflows/release.yml signs and puts in a .dmg
+# (not notarised: the first launch needs System Settings → Privacy & Security → Open Anyway).
 [package.metadata.packager]
 product-name = "WaveCtrl"
 identifier = "io.github.wavectrl"
@@ -56,9 +56,10 @@ binaries = [{ path = "wavectrl", main = true }]
 resources = ["../../LICENSE", "../../NOTICE", { src = "../scope/assets/fonts/OFL.txt", target = "OFL.txt" }]
 icons = ["../../assets/wavectrl.ico", "../../assets/wavectrl-32.png", "../../assets/wavectrl-128.png", "../../assets/wavectrl-256.png"]
 
-# "-" is an ad-hoc signature. Without one, macOS calls a downloaded program "damaged" and never opens it.
+# No signing-identity: cargo-packager would turn on the hardened runtime, which forbids the plugins (compiled as they are
+# loaded) and the microphone.
 [package.metadata.packager.macos]
-signing-identity = "-"
+info-plist-path = "macos.plist"
 
 # libraries opened at run time, not linked: the window (Wayland or X11), the keyboard, the graphics card (Vulkan, else EGL)
 [package.metadata.packager.deb]

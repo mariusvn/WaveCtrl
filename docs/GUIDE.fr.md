@@ -8,7 +8,9 @@ Un point à savoir tout de suite. Pour l'instant, WaveCtrl montre des **enregist
 
 ## Démarrer en deux minutes
 
-Il n'y a pas encore d'installeur. Installez Rust depuis [rustup.rs](https://rustup.rs), puis, dans le dossier du projet :
+Prenez l'installeur de votre système dans les [versions publiées](https://github.com/mariusvn/WaveCtrl/releases). La première fois sur macOS, ouvrez le programme depuis Réglages Système → Confidentialité et sécurité → Ouvrir quand même.
+
+Pour le compiler vous-même, installez Rust depuis [rustup.rs](https://rustup.rs), puis, dans le dossier du projet :
 
 ```bash
 cargo run --release -p wavectrl

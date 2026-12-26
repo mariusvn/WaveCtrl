@@ -6,7 +6,7 @@ Tick a block here when its "done when" holds. The order is the priority: a finis
 
 | Id | Block | Done when |
 |---|---|---|
-| ✓ **A0** | Workspace with the six crates, `tools/setup-linux.sh` for a bare machine, French test, window with title, menus and `--screenshot` | an empty window is captured without a screen. CI (Windows and Linux, as landleft's) is put off at the owner's request |
+| ✓ **A0** | Workspace with the six crates, `tools/setup-linux.sh` for a bare machine, French test, window with title, menus and `--screenshot` | an empty window is captured without a screen. CI came with 0.1.0, for tags only |
 | ✓ **A1** | `world`, terrain reader, ACMI reader (plain and zip), clock: play, pause, 1 to 32×, jump | `samples/senaki.acmi` is read, damaged lines are reported and skipped, never a panic; jumping gives the same state as playing |
 | ✓ **A2** | Line of sight, then the whole model of PLAN 4 with reasons | every line of `samples/senaki.sight.csv` within 1 m; at 300 s `Red 61` and `Red 62` are hidden from the airfield radars, each for its own reason |
 | ✓ **A3** | Plots and tracks: sweeps, association, merging, coasting, loss, codes | the dependency test of PLAN 3 passes; no name, type or side leaks from the truth, checked by a test |

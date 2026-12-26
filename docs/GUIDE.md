@@ -8,7 +8,9 @@ One thing first. For now WaveCtrl shows **recordings**, and missions that Tacvie
 
 ## Start in two minutes
 
-There is no installer yet. Install Rust from [rustup.rs](https://rustup.rs), then, in the folder of the project:
+Take the installer of your system from the [releases](https://github.com/mariusvn/WaveCtrl/releases). The first time on macOS, open it from System Settings → Privacy & Security → Open Anyway.
+
+To build it instead, install Rust from [rustup.rs](https://rustup.rs), then, in the folder of the project:
 
 ```bash
 cargo run --release -p wavectrl
