@@ -105,4 +105,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Distance", "Distance"),
     ("Bearing", "Relèvement"),
     ("Speed towards it", "Vitesse vers lui"),
+    ("does not move", "ne bouge pas"),
+    ("too slow", "trop lent"),
+    ("taken away with what does not move", "retiré avec ce qui ne bouge pas"),
+    ("where the radar does not look", "là où le radar ne regarde pas"),
+    ("lost among its neighbours or the noise", "perdu parmi ses voisins ou dans le bruit"),
 ];

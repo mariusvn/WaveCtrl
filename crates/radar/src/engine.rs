@@ -168,6 +168,16 @@ impl Met {
         self.away_mps.abs() < radar.rejected_below_kt * MPS_PER_KNOT
     }
 
+    /// Taken away for not moving, however strong its echo is.
+    pub fn is_taken_as_still(&self, machine: &Machine, radar: &wave::Radar) -> bool {
+        self.is_still(machine) || self.is_rejected(radar)
+    }
+
+    /// Where the radar does not look, or listens no more.
+    pub fn is_outside(&self) -> bool {
+        self.volume.is_err()
+    }
+
     /// Of being seen in one turn, whatever it does from turn to turn.
     pub fn chance(&self, machine: &Machine, radar: &wave::Radar) -> f64 {
         if self.volume.is_err() || self.is_still(machine) || self.is_rejected(radar) {

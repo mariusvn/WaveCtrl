@@ -108,7 +108,9 @@ fn the_turns_that_are_studied_are_those_of_the_replay() {
                     let is_same = |plot: &Plot| plot.radar == look.radar && plot.slant_range_m == measured.distance_m && plot.error_along_m == measured.error_distance_m;
                     assert!(told.plots.iter().any(is_same), "{} at {} s: a plot that the tracker never had", flyer.pilot, passage.time_s);
                 }
-                assert_eq!(pass.is_seen, pass.strength_db >= pass.needed_db);
+                assert_eq!(pass.is_seen, pass.miss.is_none());
+                assert!(!pass.is_seen || pass.strength_db >= pass.needed_db);
+                assert!(pass.miss != Some(Miss::Weak) || pass.strength_db < pass.needed_db);
                 count += 1;
                 seen += usize::from(pass.is_seen);
             }
