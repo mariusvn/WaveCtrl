@@ -395,11 +395,11 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
         // the enemy of a mission that goes on is nobody's to see, whoever asks
         let hidden = if explains && mission.is_none() { Arc::new(replay.hidden()) } else { Arc::default() };
         let (speaking, speaking_on_ground) = if mission.is_some() { speaking_places(&replay, given.side, &picture, &aboard) } else { Default::default() };
-        {
+        let before = {
             let mut moment = given.moment.lock().expect("the interface does not panic while reading");
             // the truth of a mission that goes on was never given, and nothing of it is kept
             let is_live = live.is_some();
-            *moment = Moment {
+            let next = Moment {
                 picture: picture.clone(),
                 hidden,
                 is_explained: explains,
@@ -417,7 +417,10 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
                 attempts: if is_live { Arc::default() } else { moment.attempts.clone() },
                 number: moment.number + 1,
             };
-        }
+            std::mem::replace(&mut *moment, next)
+        };
+        // freed once the interface can read again
+        drop(before);
         inspected.follow(&replay, &picture, mission.is_some());
         repaint();
     }

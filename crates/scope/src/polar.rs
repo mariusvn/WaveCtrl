@@ -71,8 +71,9 @@ fn half(width: usize, height: usize, texels: &[u8], peaks: u32) -> (u32, u32, Ve
                     strongest = strongest.max(texel);
                 }
                 let mean = (sum + 2) / 4;
-                let is_found = peaks > 0 && strongest >= FOUND_FROM.into();
-                smaller.push(if is_found { strongest } else { mean + (strongest - mean.min(strongest)) * peaks / 256 } as u8);
+                let is_found = peaks > 0 && strongest >= u32::from(FOUND_FROM);
+                let kept = if is_found { strongest } else { mean + (strongest - mean.min(strongest)) * peaks / 256 };
+                smaller.push(kept as u8);
             }
         }
     }
