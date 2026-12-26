@@ -148,6 +148,24 @@ fn a_transponder_needs_neither_echo_nor_speed_but_a_clear_view() {
 }
 
 #[test]
+fn an_answer_comes_from_as_far_as_the_delay_of_its_transponder_says() {
+    for index in 0..5 {
+        let altitude_m = 3000.0 + f64::from(index);
+        let sky = Sky::new("Approach", &[Flight { altitude_m, squawks: vec![(0.0, Some(4201))], ..Flight::default() }]);
+        let truth_m = (20.0 * METRES_PER_NM).hypot(altitude_m - 25.0 - drop_m(20.0 * METRES_PER_NM));
+        let gaps_m: Vec<f64> = sky.with_looks(0, |looks| {
+            let mut findings = Findings::default();
+            // the same aircraft, with the same transponder, turn after turn
+            (0..400).for_each(|turn| OurModel.observe(&[Look { turn, ..looks[0] }], &mut findings));
+            findings.plots.iter().filter(|plot| plot.code().is_some()).map(|plot| plot.slant_range_m - truth_m).collect()
+        });
+        let expected_m = answer::transponder_delay_us(chance::mix(sky.stage.flyers[0].entropy)) * 1e-6 * wave::LIGHT_MPS / 2.0;
+        let mean_m = gaps_m.iter().sum::<f64>() / gaps_m.len() as f64;
+        assert!(gaps_m.len() > 350 && (mean_m - expected_m).abs() < 6.0, "{mean_m} m for {expected_m}");
+    }
+}
+
+#[test]
 fn without_any_code_only_the_side_of_the_radar_answers_in_mode_4() {
     let answers = |side, squawks: Vec<(f64, Option<u16>)>, altitude_m, speed_kt| {
         let flight = Flight { side, squawks, altitude_m, speed_kt, heading_deg: 0.0, range_nm: 5.0, ..Flight::default() };
