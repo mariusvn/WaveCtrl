@@ -19,6 +19,8 @@ ship. Behind a mountain, below the horizon, too low or too slow, it is not there
 - **An echo is only an echo.** It has no name, no type and no side until something gives them: a transponder, a flight plan, or you.
 - **Mountains count.** The twelve theatres of DCS are in the program, with their relief. **Coverage** shows what each radar sees at any altitude, and
   which ridge hides the rest.
+- **The wave itself is worked out.** At each turn of each antenna, WaveCtrl computes what comes back: relief, reflections, the shape of the aircraft and how it
+  is banked, the echoes of the ground, the filters of that radar. The **inspector** (I) shows it.
 - **You lose them for real.** A track that no radar sees any more goes on by guess for a minute, then leaves the scope.
 
 ## Follow a mission while it is flown
@@ -102,7 +104,8 @@ wavectrl --connect 127.0.0.1
 - The aircraft of the AI do not obey you. You control human pilots, by voice.
 - One controller at a time: several windows can follow the same mission, but they do not share anything yet.
 - Tacview gives a computer the whole mission, both sides. WaveCtrl hides what you should not see, but it cannot stop somebody from looking elsewhere.
-- The radars are ours, not those of DCS: their ranges are plausible, and were not compared with the simulator.
+- The radars are ours, not those of DCS: they follow what is published of the real ones, and were not compared with the simulator. Weather and jamming
+  do not act on them.
 - At low altitude among mountains, the drawing of Coverage stops too early. A click on the map gives the right answer.
 - It is made and used on Windows. It was tried on Linux, and never yet on a Mac.
 - It is made for simulation. The airspace is simplified and may be out of date: never use it for a real flight.
@@ -120,7 +123,8 @@ cargo run --release -p wavectrl
 |---|---|
 | `feed` | reads Tacview, recorded or live |
 | `world` | the truth of the mission: aircraft, sides, terrain |
-| `radar` | what the radars detect of it, and the tracks they make |
+| `wave` | the physics: waves, echoes of aircraft and ground, receivers |
+| `radar` | what the radars detect of the mission, and the tracks they make |
 | `picture` | what a controller may know: tracks, plans, orders, charts |
 | `scope` | the drawing of the scope |
 | `srs` | the radio |
