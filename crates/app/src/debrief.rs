@@ -309,8 +309,8 @@ fn why(app: &mut App, ui: &mut Ui) {
             // its strength is not what fails
             _ if matches!(reason, Reason::TooSlow { is_hovering: true, .. }) => Cell::weak(tr!("does not move")),
             _ if matches!(reason, Reason::TooSlow { .. }) => Cell::weak(tr!("too slow")),
-            // it lacks nothing: something else hides it, and "0 dB" would say the contrary
-            Some(missing_db) if missing_db >= 0.5 => Cell::new(tr!("{strength} dB", strength = missing_db.round())),
+            // at least one, as in the sentence; an echo that lacks nothing is hidden by something else
+            Some(missing_db) if missing_db > 0.0 => Cell::new(tr!("{strength} dB", strength = missing_db.round().max(1.0))),
             // out of its volume, or not worked out yet
             _ => Cell::new(""),
         };
