@@ -151,6 +151,14 @@ pub fn draw_over(app: &App, canvas: &mut Canvas, pointer: Option<Pos2>) {
         canvas.triangle([tip, tip - towards * 14.0 + across, tip - towards * 14.0 - across], ink);
         canvas.centred_text(tip - towards * 28.0, &mark.author, SIZE + 1.0, true, ink);
     }
+    // what was drawn stays there while one writes its name
+    if let Some(writing) = &app.shared.on_map.writing {
+        match writing.kind {
+            MarkKind::Zone => outline(canvas, view, &writing.places, 1.6, ink, None),
+            MarkKind::Line => canvas.clipped_polyline(on_screen(view, &writing.places), Stroke::new(1.6_f32, ink), None, view.rect),
+            MarkKind::Here | MarkKind::Note => {}
+        }
+    }
     let drawn = on_screen(view, &app.shared.on_map.drawn);
     if let Some(&last) = drawn.last() {
         canvas.polyline(&drawn, 1.6, ink);

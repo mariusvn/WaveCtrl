@@ -15,6 +15,8 @@ use ui::icons::{self, icon};
 use ui::theme;
 
 const WIDTH: f32 = 480.0;
+/// A whole code is read there, and compared by voice.
+const CODES_WIDTH: f32 = 540.0;
 
 pub enum Dialog {
     Open(OpenForm),
@@ -283,7 +285,7 @@ fn codes(app: &mut App, ctx: &egui::Context) -> Option<Asked> {
     let (states, help) = router_lines(hosting);
     let is_closed_outside = help.is_some();
     let guests = hosting.host.guest_count().saturating_sub(1);
-    let (asked, x_clicked) = dialog::modal(ctx, "codes", WIDTH, DialogHeader::new(tr!("Work Together")), |ui| {
+    let (asked, x_clicked) = dialog::modal(ctx, "codes", CODES_WIDTH, DialogHeader::new(tr!("Work Together")), |ui| {
         dialog::body(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
             let mut shown = states;
@@ -399,13 +401,11 @@ fn positions(app: &App, ctx: &egui::Context, form: &mut PositionForm) -> Option<
                 });
             });
             let other = form.new_name.is_some();
-            ui.horizontal(|ui| {
-                if dialog::button(ui, tr!("Another One…"), ButtonKind::Plain, !other).clicked() {
-                    (form.new_name, form.frequency) = (Some(String::new()), String::new());
-                    form.chosen.clear();
-                }
-                dialog::hint(ui, tr!("Click several to hold them together; the first one is your main one."));
-            });
+            dialog::hint(ui, tr!("Click several to hold them together; the first one is your main one."));
+            if dialog::button(ui, tr!("Another One…"), ButtonKind::Plain, !other).clicked() {
+                (form.new_name, form.frequency) = (Some(String::new()), String::new());
+                form.chosen.clear();
+            }
             if let Some(name) = &mut form.new_name {
                 text(ui, tr!("Name"), name, "Nellis SOF", false);
             }

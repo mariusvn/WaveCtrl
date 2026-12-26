@@ -19,3 +19,13 @@ pub use wire::{PilotAboard, Snapshot, Speaking, VERSION};
 
 /// The one that is proposed; another is taken when somebody has it.
 pub const DEFAULT_PORT: u16 = 10_320;
+
+#[cfg(test)]
+mod tests {
+    /// Rule 1 (PLAN, 3): what goes over the network cannot hold the truth, for this crate does not know it.
+    #[test]
+    fn this_crate_does_not_know_the_truth() {
+        let manifest = include_str!("../Cargo.toml");
+        assert!(["world", "feed", "radar", "srs"].iter().all(|name| !manifest.contains(&format!("../{name}"))));
+    }
+}

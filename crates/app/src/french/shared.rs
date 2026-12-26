@@ -100,7 +100,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("No news of the host", "Aucune nouvelle de l'hôte"),
     ("The traffic goes on by prediction. What you do now waits.", "Le trafic continue par prédiction. Ce que vous faites attend."),
     ("No radar picture", "Plus d'image radar"),
-    ("Trying to reach the host again. Your position is kept for three minutes.", "Nouvel essai de joindre l'hôte. Votre position est gardée trois minutes."),
+    ("Trying again. Your position is kept for three minutes.", "Nouvel essai. Votre position est gardée trois minutes."),
     // refusals
     ("It is with {position}", "Il est avec {position}"),
     ("{person} holds this position already", "{person} tient déjà cette position"),

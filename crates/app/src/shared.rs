@@ -505,7 +505,7 @@ pub fn notices(app: &mut App, ctx: &egui::Context, scope: egui::Rect) {
     if let Some(trouble) = trouble(shared) {
         let (title, text, silence, fill, line, color) = match trouble {
             LinkTrouble::Late(silence) => (tr!("No news of the host"), tr!("The traffic goes on by prediction. What you do now waits."), silence, Color32::from_rgb(0x3a, 0x30, 0x15), Color32::from_rgb(0x6a, 0x56, 0x20), Color32::from_rgb(0xff, 0xd8, 0x4a)),
-            LinkTrouble::Lost(silence) => (tr!("No radar picture"), tr!("Trying to reach the host again. Your position is kept for three minutes."), silence, Color32::from_rgb(0x4a, 0x15, 0x18), Color32::from_rgb(0x8a, 0x2a, 0x2e), Color32::WHITE),
+            LinkTrouble::Lost(silence) => (tr!("No radar picture"), tr!("Trying again. Your position is kept for three minutes."), silence, Color32::from_rgb(0x4a, 0x15, 0x18), Color32::from_rgb(0x8a, 0x2a, 0x2e), Color32::WHITE),
         };
         let rect = strip(640.0_f32.min(scope.width() - 20.0), row);
         row += 1;
@@ -534,7 +534,7 @@ pub fn notices(app: &mut App, ctx: &egui::Context, scope: egui::Rect) {
             if draw::button(&mut end, "×", ButtonKind::Plain, 26.0).clicked() {
                 answer = Some(HeldAnswer::Close);
             }
-            if can_force && draw::button(&mut end, tr!("Do It Anyway"), ButtonKind::Danger, 130.0).clicked() {
+            if can_force && draw::button(&mut end, tr!("Do It Anyway"), ButtonKind::Danger, 170.0).clicked() {
                 answer = Some(HeldAnswer::Anyway);
             }
             if draw::button(&mut end, tr!("Ask"), ButtonKind::Primary, 90.0).clicked() {

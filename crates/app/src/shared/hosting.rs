@@ -213,3 +213,67 @@ impl Kitchen {
         self.host.show(side, snapshot_of(&made.moment()));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddrV4;
+    use std::time::Instant;
+    use together::{Ask, Guest, Introduction, Link, Problem, Then};
+
+    fn wait_for(what: &str, is_there: impl Fn() -> bool) {
+        let limit = Instant::now() + Duration::from_secs(20);
+        while !is_there() {
+            assert!(Instant::now() < limit, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Rule 1 across the network: what a guest receives is searched for what the radars of their side do not see, whatever the window would
+    /// have done with it.
+    #[test]
+    fn a_guest_never_receives_what_their_radars_do_not_see() {
+        let chart = Arc::new(ron::from_str::<Chart>(include_str!("../../data/georgia.ron")).unwrap().from_nautical());
+        let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/senaki.acmi");
+        let session = Session::new(crate::session::open(&sample, &chart).unwrap(), 290.0, || {});
+        let hovering: Vec<_> = session.player.world.recording.objects.iter().filter(|object| object.kind == "Ka-50").collect();
+        assert_eq!(hovering.len(), 1);
+        session.player.play(true);
+        let wishes = Wishes { name: "Test".into(), port: 10_441, keys: None, folder: None, asks_router: false };
+        let hosting = Hosting::open(session, wishes, chart, None, None, || {}).unwrap_or_else(|(_, error)| panic!("{error}"));
+        let guest = |side: usize| {
+            let addresses = vec![SocketAddrV4::new(Ipv4Addr::LOCALHOST, hosting.host.port())];
+            Guest::join(Introduction { addresses, key: hosting.host.key(side), token: 7 + side as u64, name: format!("guest {side}") }, || {})
+        };
+        let guests = [guest(0), guest(1)];
+        for guest in &guests {
+            wait_for("a picture with traffic", || guest.link() == Link::Joined && guest.snapshot().1.is_some_and(|snapshot| snapshot.picture.tracks.len() > 2));
+        }
+        let received = guests.each_ref().map(|guest| format!("{:?} {:?} {:?}", guest.mission().1.unwrap(), guest.room().1, guest.snapshot().1.unwrap()));
+        // the names of the truth: pilots and types of the other side, and what one side was told of itself. Codes are not among them: a
+        // transponder answers whoever asks
+        for (side, secrets) in [&["Ka-50", "MiG-29", "Su-27", "Su-24", "Red 33", "Red 62"][..], &["Enfield", "ENFLD", "HERKY", "C-130", "F-16C", "EWR Zugdidi"][..]].into_iter().enumerate() {
+            for secret in secrets {
+                let place = received[side].find(secret);
+                assert!(place.is_none(), "side {side} was given {secret}: …{}…", place.map_or("", |at| &received[side][at.saturating_sub(120)..at + 60]));
+            }
+        }
+        assert!(received[0].contains("ENFLD11"));
+        // each picture is made by the radars of its side
+        let radars = guests.each_ref().map(|guest| guest.snapshot().1.unwrap().picture.radars.iter().map(|radar| radar.name.clone()).collect::<Vec<_>>());
+        assert!(radars[0].iter().any(|name| name.contains("Zugdidi")) && !radars[1].iter().any(|name| name.contains("Zugdidi")), "{radars:?}");
+        // the one who hovers behind the ridge is nowhere, not even as a place: the ridge hides it from every blue radar
+        let place = [-21.0 * 1852.0, 21.0 * 1852.0];
+        let near = |guest: &Guest| guest.snapshot().1.unwrap().picture.tracks.iter().any(|track| (track.position[0] - place[0]).hypot(track.position[1] - place[1]) < 1852.0);
+        assert!(!near(&guests[0]));
+
+        // what one does the other side does not learn, and closing ends it for all
+        guests[0].ask(Ask::Work { positions: vec![guests[0].room().1.positions[0].code.clone()], then: Then::KeepThem });
+        wait_for("the position", || guests[0].room().1.members.iter().any(|member| !member.positions.is_empty()));
+        assert!(guests[1].room().1.members.iter().all(|member| member.positions.is_empty() && member.name != "guest 0"));
+        assert!(hosting.close().is_some());
+        for guest in &guests {
+            wait_for("the end", || matches!(guest.link(), Link::Ended(Problem::Closed)));
+        }
+    }
+}
