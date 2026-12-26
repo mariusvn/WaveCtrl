@@ -38,6 +38,12 @@ const FARTHEST_CELLS: f64 = 3.0;
 const FARTHEST_BEAMS: f64 = 1.0;
 /// Noise alone passes the threshold by more than this once in millions of looks.
 const FAR_OVER_DB: f64 = 6.0;
+/// A detection so much stronger than the mean of the ground around it is not made of that ground, be it `LEAST_ADDED_DB` weaker without the
+/// aircraft: noise and ground follow the law of a waiting time, whose chance to pass 12 dB is e^-16. The strong points of the ground are in
+/// that mean already.
+const FAR_OVER_GROUND_DB: f64 = 15.0;
+/// Under this part of the noise, the ground adds nothing: sixteen pulses together still leave it far under.
+const FAINTEST_GROUND: f32 = 0.01;
 /// An aircraft that adds less than this to what is there without it has not made the detection.
 const LEAST_ADDED_DB: f64 = 3.0;
 /// Faster than this along the beam, a speed was read on the wrong turn of the dial.
@@ -591,7 +597,7 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
             land.fill(mean.land as f32);
             sea.fill(mean.sea as f32);
         }
-        if land.iter().chain(sea.iter()).any(|level| *level > 0.0) {
+        if land.iter().chain(sea.iter()).any(|level| *level > FAINTEST_GROUND) {
             is_ground_there.store(true, Ordering::Relaxed);
         }
     };
@@ -604,7 +610,12 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
     let evidence = own.and_then(|own| machine.receiver.evidence(&look, workspace, own.range_m, own.bearing_deg));
     // The false plots are drawn apart, over all the ground alike: those that a look finds would tell where a hidden aircraft flies. The same
     // pulses without any aircraft show them
-    let is_doubtful = |detection: &receiver::Detection| is_ground_there.load(Ordering::Relaxed) || detection.over_threshold_db < FAR_OVER_DB;
+    let may_be_ground = |detection: &receiver::Detection| {
+        is_ground_there.load(Ordering::Relaxed) && detection.strength_db < ground_around_db(first, detection) + FAR_OVER_GROUND_DB
+    };
+    // one that is of no aircraft is left out below in any case
+    let is_of_some = |detection: &receiver::Detection| group.iter().any(|&index| is_near_enough(apart_of(&echoing[index], detection, radar), detection, radar));
+    let is_doubtful = |detection: &receiver::Detection| is_of_some(detection) && (detection.over_threshold_db < FAR_OVER_DB || may_be_ground(detection));
     let without: &[receiver::Detection] = if detections.iter().any(is_doubtful) {
         machine.receiver.look(&receiver::Look { returns: &[], ..look }, workspace);
         workspace.detections()
@@ -621,15 +632,10 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
         probe.heard = Some(Heard { evidence, is_seen });
     }
     for detection in detections() {
-        let apart = |&index: &usize| {
-            let aside_deg = (echoing[index].bearing_deg - detection.bearing_deg + 180.0).rem_euclid(360.0) - 180.0;
-            ((echoing[index].range_m - detection.range_m).abs() / radar.cell_m, aside_deg.abs() / radar.beam_width_deg)
-        };
+        let apart = |&index: &usize| apart_of(&echoing[index], detection, radar);
         let distance = |index: &usize| apart(index).0 / FARTHEST_CELLS + apart(index).1 / FARTHEST_BEAMS;
         let Some(&nearest) = group.iter().min_by(|a, b| distance(a).total_cmp(&distance(b))) else { continue };
-        let (cells, beams) = apart(&nearest);
-        let (range_errors, bearing_errors) = (detection.range_error_m / radar.cell_m, detection.bearing_error_deg / radar.beam_width_deg);
-        if cells > FARTHEST_CELLS + 4.0 * range_errors || beams > FARTHEST_BEAMS + 4.0 * bearing_errors {
+        if !is_near_enough(apart(&nearest), detection, radar) {
             continue;
         }
         let look = &looks[echoing[nearest].look];
@@ -670,6 +676,32 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
             },
         });
     }
+}
+
+/// Between an echo and a detection, in cells and in beams.
+fn apart_of(echoing: &Echoing, detection: &receiver::Detection, radar: &wave::Radar) -> (f64, f64) {
+    let aside_deg = (echoing.bearing_deg - detection.bearing_deg + 180.0).rem_euclid(360.0) - 180.0;
+    ((echoing.range_m - detection.range_m).abs() / radar.cell_m, aside_deg.abs() / radar.beam_width_deg)
+}
+
+/// Whether the detection may be of an echo that far from it.
+fn is_near_enough((cells, beams): (f64, f64), detection: &receiver::Detection, radar: &wave::Radar) -> bool {
+    let (range_errors, bearing_errors) = (detection.range_error_m / radar.cell_m, detection.bearing_error_deg / radar.beam_width_deg);
+    cells <= FARTHEST_CELLS + 4.0 * range_errors && beams <= FARTHEST_BEAMS + 4.0 * bearing_errors
+}
+
+/// The strongest mean that the ground gives as far around a detection as `is_without_aircraft` looks, in decibels over the noise.
+fn ground_around_db(look: &Look, detection: &receiver::Detection) -> f64 {
+    let radar = look.model.radar;
+    let mut strongest = 0f64;
+    for beams in [-0.5, 0.0, 0.5] {
+        for cells in [-2.0, -1.0, 0.0, 1.0, 2.0] {
+            let place = beside(look.antenna, detection.range_m + cells * radar.cell_m, detection.bearing_deg + beams * radar.beam_width_deg);
+            let level = look.stand.level(look.antenna, place);
+            strongest = strongest.max(level.land + level.sea);
+        }
+    }
+    to_db(strongest)
 }
 
 /// Whether the same pulses give that detection, or nearly, when no aircraft is there.
