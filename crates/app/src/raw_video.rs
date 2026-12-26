@@ -3,6 +3,7 @@
 use crate::app::App;
 use crate::charts;
 use crate::control::draw;
+use crate::control::floating::FloatingWindow;
 use crate::control::radars::kind_text;
 use egui::{Align2, Rect, Sense, Ui, Vec2, pos2, vec2};
 use i18n::tr;
@@ -63,8 +64,17 @@ impl RawVideo {
     }
 }
 
-/// The radar whose video this view needs.
+/// Opens its window, or closes it. Whoever opens it wants to see something: it starts on what comes back.
+pub fn toggle(app: &mut App) {
+    app.control.floating.toggle(FloatingWindow::RawVideo);
+    app.preferences.raw_video.stage = if app.control.floating.is_open(FloatingWindow::RawVideo) { Stage::Raw } else { Stage::Off };
+}
+
+/// The radar whose video this view needs: none once the window is closed, which alone can switch it off.
 pub fn watched(app: &App) -> Option<usize> {
+    if !app.control.floating.is_open(FloatingWindow::RawVideo) {
+        return None;
+    }
     let settings = &app.preferences.raw_video;
     (settings.stage != Stage::Off).then(|| settings.radar_in(&app.session.as_ref()?.picture().radars)).flatten()
 }
