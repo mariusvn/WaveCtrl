@@ -1,0 +1,211 @@
+//! What never changes during a replay, but for what a mission adds to it: the world, the radars of the side, the aircraft they look at.
+
+use crate::detection::{Antenna, Look};
+use crate::model::{Echo, RadarModel, Reason, echo_of, radar_model};
+use crate::scan::Beams;
+use crate::sites::{carried_antenna, is_during, station_on, working_periods};
+use picture::{RadarState, RadarStatus};
+use std::sync::Arc;
+use world::{Mount, Object, ObjectId, Recording, Side, State, Station, World};
+
+/// Radars do not turn together: the golden angle spreads their beams, however many they are.
+const PHASE_STEP_DEG: f64 = 137.507_764;
+
+pub(crate) struct Site {
+    pub station: Station,
+    pub model: &'static RadarModel,
+    /// Index of the object that carries it; none for a radar declared by the program.
+    pub carrier: Option<usize>,
+    /// When it works: from a second to another.
+    pub periods: Vec<(f64, f64)>,
+    /// Of a radar that never moves.
+    pub fixed_antenna: Option<Antenna>,
+    pub beams: Beams,
+}
+
+pub(crate) struct Flyer {
+    pub id: ObjectId,
+    /// Index in the recording.
+    pub object: usize,
+    pub echo: Echo,
+}
+
+/// What never changes during a replay, but for what a mission adds to it.
+pub(crate) struct Stage {
+    pub world: Arc<World>,
+    pub side: Side,
+    pub sites: Vec<Site>,
+    pub models: Vec<&'static RadarModel>,
+    pub flyers: Vec<Flyer>,
+}
+
+impl Stage {
+    pub fn new(world: Arc<World>, side: Side) -> Stage {
+        let objects = &world.recording.objects;
+        let mut sites = Vec::new();
+        for station in world.stations.iter().filter(|station| station.side == side) {
+            let Some(model) = radar_model(&station.kind) else { continue };
+            let (carrier, periods, fixed_antenna) = match station.mount {
+                Mount::Fixed { .. } => (None, vec![(f64::NEG_INFINITY, f64::INFINITY)], crate::sites::antenna_at(&world, station, 0.0)),
+                Mount::Object { id, .. } => match objects.iter().position(|object| object.id == id) {
+                    Some(index) => (Some(index), working_periods(model, &objects[index]), None),
+                    None => continue,
+                },
+            };
+            let beams = Beams::new(model.scan, model.turn_s, sites.len() as f64 * PHASE_STEP_DEG);
+            sites.push(Site { station: station.clone(), model, carrier, periods, fixed_antenna, beams });
+        }
+        let flyers = objects.iter().enumerate().filter(|(_, object)| is_flyer(object));
+        let flyers = flyers.map(|(index, object)| Flyer { id: object.id, object: index, echo: echo_of(object) }).collect();
+        let models = sites.iter().map(|site| site.model).collect();
+        Stage { side, sites, models, flyers, world }
+    }
+
+    /// Aircraft and radars keep their places, which the engine and its copies count by; new ones come after them. Returns the first second
+    /// of which something is no longer as it was known.
+    pub fn grow(&mut self, piece: Recording) -> f64 {
+        let changed_s = piece.objects.iter().map(|object| changed_s(&self.world.recording, object)).fold(f64::INFINITY, f64::min);
+        let world = Arc::make_mut(&mut self.world);
+        let former_count = world.recording.objects.len();
+        let described = world.recording.add(piece);
+        let objects = &world.recording.objects;
+        let index_of = |id: ObjectId| objects.binary_search_by_key(&id, |object| object.id).expect("a recording forgets no object");
+        if objects.len() != former_count {
+            for flyer in &mut self.flyers {
+                flyer.object = index_of(flyer.id);
+            }
+            for site in &mut self.sites {
+                if let Mount::Object { id, .. } = site.station.mount {
+                    site.carrier = Some(index_of(id));
+                }
+            }
+        }
+        for id in described {
+            let index = index_of(id);
+            let object = &objects[index];
+            if is_flyer(object) {
+                let echo = echo_of(object);
+                match self.flyers.iter_mut().find(|flyer| flyer.id == id) {
+                    Some(flyer) => flyer.echo = echo,
+                    None => self.flyers.push(Flyer { id, object: index, echo }),
+                }
+            }
+            let is_known_site = || self.sites.iter().any(|site| site.carrier == Some(index));
+            if object.side == Some(self.side) && let Some(model) = radar_model(&object.kind) && !is_known_site() {
+                let beams = Beams::new(model.scan, model.turn_s, self.sites.len() as f64 * PHASE_STEP_DEG);
+                let station = station_on(object, model, self.side);
+                world.stations.push(station.clone());
+                self.models.push(model);
+                self.sites.push(Site { station, model, carrier: Some(index), periods: Vec::new(), fixed_antenna: None, beams });
+            }
+        }
+        // those of a radar aircraft change as it flies, and a destroyed radar stops
+        for site in &mut self.sites {
+            if let Some(carrier) = site.carrier {
+                site.periods = working_periods(site.model, &objects[carrier]);
+            }
+        }
+        changed_s
+    }
+
+    pub fn carrier(&self, site: &Site) -> Option<&Object> {
+        site.carrier.map(|index| &self.world.recording.objects[index])
+    }
+
+    pub fn antenna_at(&self, site: &Site, time_s: f64) -> Option<Antenna> {
+        let Some(carrier) = self.carrier(site) else { return site.fixed_antenna };
+        if !is_during(&site.periods, time_s) {
+            return None;
+        }
+        let Mount::Object { mast_m, .. } = site.station.mount else { return None };
+        Some(carried_antenna(&self.world.terrain, site.model, mast_m, &carrier.state_at(time_s)?))
+    }
+
+    /// A radar that will only appear later is not known yet, nor is a radar aircraft that did not take off.
+    pub fn exists(&self, site: &Site, time_s: f64) -> bool {
+        site.periods.first().is_some_and(|&(from_s, _)| from_s <= time_s)
+    }
+
+    /// When it last stopped working.
+    pub fn stopped_s(&self, site: &Site, time_s: f64) -> Option<f64> {
+        site.periods.iter().rev().map(|&(_, to_s)| to_s).find(|&to_s| to_s <= time_s)
+    }
+
+    pub fn antenna_or_reason(&self, site: &Site, time_s: f64) -> Result<Antenna, Reason> {
+        self.antenna_at(site, time_s).ok_or_else(|| {
+            let destroyed_s = self.carrier(site).and_then(|carrier| carrier.destroyed_s);
+            match destroyed_s.filter(|&destroyed_s| destroyed_s <= time_s) {
+                Some(since_s) => Reason::Destroyed { since_s },
+                None => Reason::Off { since_s: self.stopped_s(site, time_s).unwrap_or(0.0) },
+            }
+        })
+    }
+
+    pub fn status_at(&self, site: &Site, time_s: f64) -> Option<RadarStatus> {
+        if !self.exists(site, time_s) {
+            return None;
+        }
+        let (antenna, state) = match self.antenna_at(site, time_s) {
+            Some(antenna) => (antenna, RadarState::Working),
+            None => {
+                // what became of it since is not known: neither that it was destroyed on the ground, nor where its wreck fell
+                let since_s = self.stopped_s(site, time_s)?;
+                let samples = &self.carrier(site)?.samples;
+                let last = samples.get(samples.partition_point(|sample| sample.time_s <= since_s).checked_sub(1)?)?;
+                (Antenna { position: last.position, altitude_m: last.altitude_m, facing_deg: last.heading_deg.into() }, RadarState::Lost { since_s })
+            }
+        };
+        let model = site.model;
+        Some(RadarStatus {
+            name: site.station.name.clone(),
+            kind: model.shown_as.clone(),
+            position: antenna.position,
+            antenna_altitude_m: antenna.altitude_m,
+            state,
+            contacts: 0,
+            turn_s: model.turn_s,
+            echo_range_m: model.echo_range_m(),
+            ceiling_m: model.ceiling_m(),
+            transponder_range_m: model.transponder_range_m(),
+            measures_altitude: model.measures_altitude,
+            blind_cone_deg: model.highest_elevation_deg,
+            lowest_elevation_deg: model.lowest_elevation_deg,
+        })
+    }
+
+    pub fn look<'a>(&'a self, radar: usize, antenna: Antenna, flyer: &Flyer, state: &'a State, time_s: f64) -> Look<'a> {
+        let site = &self.sites[radar];
+        Look {
+            time_s,
+            radar,
+            station: &site.station,
+            model: site.model,
+            antenna,
+            aircraft: &self.world.recording.objects[flyer.object],
+            state,
+            echo: flyer.echo,
+            terrain: &self.world.terrain,
+        }
+    }
+}
+
+/// From when an object is another than it was known to be, once this piece of it is taken in.
+fn changed_s(recording: &Recording, piece: &Object) -> f64 {
+    let first_s = piece.samples.first().map(|sample| sample.time_s).into_iter().chain(piece.squawks.first().map(|(from_s, _)| *from_s)).fold(f64::INFINITY, f64::min);
+    let Some(known) = recording.object(piece.id) else { return first_s };
+    if !is_flyer(piece) && !is_flyer(known) && radar_model(&piece.kind).is_none() {
+        return f64::INFINITY;
+    }
+    if (&known.kind, known.side, &known.tags) != (&piece.kind, piece.side, &piece.tags) {
+        return f64::NEG_INFINITY;
+    }
+    // where it was after its last sample was not known yet
+    let moved_s = if piece.samples.is_empty() { f64::INFINITY } else { known.samples.last().map_or(first_s, |last| last.time_s) };
+    let ends_s = [(known.removed_s, piece.removed_s), (known.destroyed_s, piece.destroyed_s)];
+    let ended_s = ends_s.into_iter().filter(|(known, now)| known != now).flat_map(|(known, now)| known.into_iter().chain(now));
+    ended_s.fold(first_s.min(moved_s), f64::min)
+}
+
+fn is_flyer(object: &Object) -> bool {
+    object.is_aircraft() && !object.has_tag("Parachutist")
+}

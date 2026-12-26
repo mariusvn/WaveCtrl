@@ -1,6 +1,7 @@
 //! Does this radar see this aircraft now? One question, two answers to come: our model below, and DCS's own detection.
 
 use crate::model::{Echo, RadarModel, Reason};
+use crate::plot::{Heard, Plot, measure, merge_cells};
 use crate::sight::{Ridge, drop_m, lowest_visible};
 use picture::geometry::{MPS_PER_KNOT, distance_m};
 use world::{Flat, Object, State, Station, Terrain};
@@ -25,11 +26,15 @@ pub struct Antenna {
     pub position: Flat,
     /// Above the sea.
     pub altitude_m: f64,
+    /// Heading of what carries it.
+    pub facing_deg: f64,
 }
 
 /// One radar whose beam passes over one aircraft.
 pub struct Look<'a> {
     pub time_s: f64,
+    /// Index of the radar on its side.
+    pub radar: usize,
     pub station: &'a Station,
     pub model: &'a RadarModel,
     pub antenna: Antenna,
@@ -73,13 +78,59 @@ impl Answer {
     }
 }
 
+/// How near to one another two aircraft must be for a radar to mix something of them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Neighbourhood {
+    pub across_deg: f64,
+    pub along_m: f64,
+}
+
+impl Neighbourhood {
+    /// Those whose echoes may fall in one resolution cell.
+    pub fn of_a_cell(model: &RadarModel) -> Neighbourhood {
+        // the largest errors of `plot::measure`, one each way, and a metre for the slant
+        Neighbourhood { across_deg: model.resolution_deg, along_m: model.resolution_m + 5.0 * model.error_range_m + 1.0 }
+    }
+}
+
+/// What a passage of the beam brought back.
+#[derive(Default)]
+pub struct Findings {
+    pub plots: Vec<Plot>,
+    /// Indexes of the looks whose aircraft the radar detected. For Debrief: the tracker never knows it.
+    pub detected: Vec<usize>,
+}
+
 /// The seam where DCS's own detection will come: an implementation will hold what the exporter said, by identifiers of the radar's
 /// unit (`Look::station`) and of the aircraft (`Look::aircraft`), and answer from it; airfield radars, which DCS does not have, will
-/// go on to `OurModel`. What it answers must depend on the look alone, not on the looks before: a jump asks in any order.
+/// go on to `OurModel`. Only `examine` has to be written.
 ///
-/// Identifiers stop here: the plots made from an answer hold only what a radar measures.
-pub trait Detector: Send {
+/// What it answers must depend on what it is given alone, not on what it was asked before: a jump asks in any order, and several threads
+/// ask at once. Identifiers stop here: plots hold only what a radar measures.
+pub trait Detector: Send + Sync {
+    /// Does this radar see this aircraft now, all others left aside?
     fn examine(&self, look: &Look) -> Answer;
+
+    /// Which aircraft are given together to `observe`.
+    fn neighbourhood(&self, model: &RadarModel) -> Neighbourhood {
+        Neighbourhood::of_a_cell(model)
+    }
+
+    /// One beam of one radar passes over aircraft that are neighbours, each of another or of one between them: one look for each, in time
+    /// order, over less than two ticks. Unless it is said otherwise each is examined alone, and echoes of one resolution cell are one.
+    fn observe(&self, looks: &[Look], findings: &mut Findings) {
+        let mut plots = Vec::with_capacity(looks.len());
+        for (index, look) in looks.iter().enumerate() {
+            let answer = self.examine(look);
+            if answer.is_detected() {
+                findings.detected.push(index);
+                plots.push(measure(look, Heard::of(look, &answer)));
+            }
+        }
+        if let Some(look) = looks.first() {
+            merge_cells(plots, look.model, &mut findings.plots);
+        }
+    }
 }
 
 /// PLAN.md, section 4.
@@ -174,9 +225,10 @@ mod tests {
         let state = State { position: [east_nm * METRES_PER_NM, 0.0], altitude_m, heading_deg, velocity_mps, ..State::default() };
         OurModel.examine(&Look {
             time_s: 0.0,
+            radar: 0,
             station: &station,
             model: radar_model("Approach").unwrap(),
-            antenna: Antenna { position: [0.0, 0.0], altitude_m: 25.0 },
+            antenna: Antenna { position: [0.0, 0.0], altitude_m: 25.0, facing_deg: 0.0 },
             aircraft,
             state: &state,
             echo: Echo { nose_m2: 0.125, side_m2: 2.0, tail_m2: 2.0 },

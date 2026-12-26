@@ -6,19 +6,24 @@
 mod assignment;
 mod detection;
 mod filter;
+mod front;
 pub mod inspection;
 mod model;
 mod plot;
 mod replay;
+mod scan;
 mod sight;
 mod sites;
+mod stage;
 mod stand;
 mod surface;
 mod tracker;
 
-pub use detection::{Answer, Antenna, DetectionMode, Detector, Look, OurModel};
+pub use detection::{Answer, Antenna, DetectionMode, Detector, Findings, Look, Neighbourhood, OurModel};
 pub use model::{Echo, RadarModel, Reason, TABLES, echo_of, radar_model};
+pub use plot::{Height, Plot, Spread};
 pub use replay::{Hidden, Replay};
+pub use scan::Scan;
 pub use sight::{Cover, ProfilePoint, Ridge, Sight, coverage, echo_heights_m, lowest_visible, sight_profile};
 pub use sites::{antenna_at, stations};
 pub use stand::{Posting, Stand, postings, prepare};
