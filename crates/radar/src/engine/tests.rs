@@ -370,3 +370,26 @@ fn the_ground_beside_an_aircraft_is_as_far_along_the_ray_as_it_is() {
     }
     assert!(elsewhere <= 2, "{elsewhere} of {}", stage.flyers.len());
 }
+
+/// What Debrief says at each picture is worked out by a sum: it must agree with the chance that takes longer.
+#[test]
+fn what_an_echo_lacks_agrees_with_its_chance() {
+    for radar in ["Approach", "p-19 s-125 sr", "55G6 EWR", "Stennis"] {
+        let stage = over_the_hills(radar);
+        let machine = machine(stage.sites[0].model.radar);
+        let antenna = stage.antenna_at(&stage.sites[0], NOON_S).unwrap();
+        for flyer in &stage.flyers {
+            let state = stage.world.recording.objects[flyer.object].state_at(NOON_S).unwrap();
+            let look = stage.look(0, antenna, flyer, &state, NOON_S);
+            let met = Met::new(&look, machine, walk_in(&mut None, &look));
+            assert_eq!(met.is_seen(machine, look.model.radar), met.chance(machine, look.model.radar) >= EVEN_CHANCE, "{radar}");
+            let lacked_db = match OurModel.examine(&look).echo {
+                Err(Reason::WeakEcho { missing_db } | Reason::BetweenLobes { missing_db } | Reason::InGround { missing_db } | Reason::BlindSpeed { missing_db, .. }) => missing_db,
+                _ => continue,
+            };
+            // with so much more and a little, it is seen
+            let strength = met.mean_strength(machine, look.model.radar) * from_db(lacked_db + ROUGH_DB);
+            assert!(lacked_db > 0.0 && machine.receiver.chance_to_see(strength, met.ground, Some(met.away_mps)) >= EVEN_CHANCE, "{radar}: {lacked_db}");
+        }
+    }
+}

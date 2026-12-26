@@ -28,11 +28,22 @@ const HOVERING_KT: f64 = 20.0;
 const SURELY_NOT: f64 = 1e-3;
 /// Seen from there, an aircraft is seen more often than not.
 pub(crate) const EVEN_CHANCE: f64 = 0.5;
+/// `Met::missing_db` is less than this from the truth, which takes a hundred times longer to work out: 2.7 dB at worst, found over many speeds
+/// and grounds.
+const ROUGH_DB: f64 = 5.0;
+/// What an echo that is not seen lacks at least, when that is too little to be told.
+const LEAST_MISSING_DB: f64 = 0.1;
 /// A detection farther than this from any aircraft, in cells and in beams, is not made by one: see `is_without_aircraft`.
 const FARTHEST_CELLS: f64 = 3.0;
 const FARTHEST_BEAMS: f64 = 1.0;
 /// Noise alone passes the threshold by more than this once in millions of looks.
 const FAR_OVER_DB: f64 = 6.0;
+/// A detection so much stronger than the mean of the ground around it is not made of that ground, be it `LEAST_ADDED_DB` weaker without the
+/// aircraft: noise and ground follow the law of a waiting time, whose chance to pass 12 dB is e^-16. The strong points of the ground are in
+/// that mean already.
+const FAR_OVER_GROUND_DB: f64 = 15.0;
+/// Under this part of the noise, the ground adds nothing: sixteen pulses together still leave it far under.
+const FAINTEST_GROUND: f32 = 0.01;
 /// An aircraft that adds less than this to what is there without it has not made the detection.
 const LEAST_ADDED_DB: f64 = 3.0;
 /// Faster than this along the beam, a speed was read on the wrong turn of the dial.
@@ -63,6 +74,8 @@ pub(crate) struct Machine {
     pub pulse_level_db: f64,
     /// Under this strength of one pulse, nothing is worth playing.
     least_strength: f64,
+    /// Strength of one pulse, in decibels, seen every other turn at a usual speed over quiet ground.
+    even_db: f64,
     /// Speed along the beam under which the filters take an aircraft for the ground.
     pub needed_kt: f64,
 }
@@ -81,18 +94,22 @@ impl Machine {
         const FAR_M: f64 = 100_000.0;
         let receiver = Receiver::new(radar);
         let pulse_level_db = to_db(receiver.strength(1.0, FAR_M)) + 4.0 * to_db(FAR_M);
-        let (mut least_db, mut most_db) = (-40.0, 40.0);
-        for _ in 0..30 {
-            let middle_db = (least_db + most_db) / 2.0;
-            if receiver.chance_to_see(from_db(middle_db), GroundLevel::default(), None) < SURELY_NOT { least_db = middle_db } else { most_db = middle_db }
-        }
+        let strength_db_for = |chance: f64| {
+            let (mut least_db, mut most_db) = (-40.0, 40.0);
+            for _ in 0..30 {
+                let middle_db = (least_db + most_db) / 2.0;
+                if receiver.chance_in_clear(middle_db) < chance { least_db = middle_db } else { most_db = middle_db }
+            }
+            (least_db, most_db)
+        };
+        let ((least_db, _), (_, even_db)) = (strength_db_for(SURELY_NOT), strength_db_for(EVEN_CHANCE));
         const STEP_KT: f64 = 2.0;
         const HALF_LOST_DB: f64 = 6.0;
         let ground = GroundLevel { land: from_db(30.0), sea: 0.0 };
         let is_enough = |speed_kt: &f64| receiver.filter_loss_db(ground, speed_kt * MPS_PER_KNOT) < HALF_LOST_DB;
         let needed_kt = (1..60).map(|step| f64::from(step) * STEP_KT).find(is_enough).unwrap_or(60.0 * STEP_KT);
         let wave = Wave { length_m: radar.wavelength_m(), polarisation: radar.polarisation };
-        Machine { receiver, wave, pulse_level_db, least_strength: from_db(least_db), needed_kt }
+        Machine { receiver, wave, pulse_level_db, least_strength: from_db(least_db), even_db, needed_kt }
     }
 }
 
@@ -205,17 +222,20 @@ impl Met {
         machine.receiver.chance_to_see(self.mean_strength(machine, radar), self.ground, Some(self.away_mps))
     }
 
-    /// How many decibels more its echo would need to be seen every other turn; under zero, it has them.
+    /// More often than not: the same as `chance` says, and nearly always faster.
+    fn is_seen(&self, machine: &Machine, radar: &wave::Radar) -> bool {
+        if self.volume.is_err() || self.is_rolling || self.is_still(machine) || self.is_rejected(radar) {
+            return false;
+        }
+        let missing_db = self.missing_db(machine, radar);
+        if missing_db.abs() > ROUGH_DB { missing_db < 0.0 } else { self.chance(machine, radar) >= EVEN_CHANCE }
+    }
+
+    /// About how many decibels more its echo would need to be seen every other turn; under zero, it has them.
     pub fn missing_db(&self, machine: &Machine, radar: &wave::Radar) -> f64 {
         const FARTHEST_DB: f64 = 120.0;
-        let strength = self.mean_strength(machine, radar);
-        let (mut least_db, mut most_db) = (-FARTHEST_DB, FARTHEST_DB);
-        for _ in 0..14 {
-            let middle_db = (least_db + most_db) / 2.0;
-            let chance = machine.receiver.chance_to_see(strength * from_db(middle_db), self.ground, Some(self.away_mps));
-            if chance < EVEN_CHANCE { least_db = middle_db } else { most_db = middle_db }
-        }
-        most_db
+        let needed_db = machine.even_db + machine.receiver.filter_loss_db(self.ground, self.away_mps);
+        (needed_db - to_db(self.mean_strength(machine, radar))).clamp(-FARTHEST_DB, FARTHEST_DB)
     }
 }
 
@@ -296,7 +316,7 @@ impl Detector for OurModel {
         let (radar, machine) = (look.model.radar, machine(look.model.radar));
         WORK.with_borrow_mut(|work| {
             let met = Met::new(look, machine, walk_in(&mut work.walk, look));
-            let echo = if met.chance(machine, radar) >= EVEN_CHANCE { Ok(()) } else { Err(why(look, machine, &met)) };
+            let echo = if met.is_seen(machine, radar) { Ok(()) } else { Err(why(look, machine, &met)) };
             let asked = asked(look, machine, work.walk.as_mut().expect("just made"), &met);
             let has_answered = asked.is_some_and(|asked| answer::margins(radar, Some(reflection(look)), &asked).chance >= EVEN_CHANCE);
             Answer { echo, has_answered }
@@ -587,7 +607,7 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
             land.fill(mean.land as f32);
             sea.fill(mean.sea as f32);
         }
-        if land.iter().chain(sea.iter()).any(|level| *level > 0.0) {
+        if land.iter().chain(sea.iter()).any(|level| *level > FAINTEST_GROUND) {
             is_ground_there.store(true, Ordering::Relaxed);
         }
     };
@@ -600,7 +620,12 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
     let evidence = own.and_then(|own| machine.receiver.evidence(&look, workspace, own.range_m, own.bearing_deg));
     // The false plots are drawn apart, over all the ground alike: those that a look finds would tell where a hidden aircraft flies. The same
     // pulses without any aircraft show them
-    let is_doubtful = |detection: &receiver::Detection| is_ground_there.load(Ordering::Relaxed) || detection.over_threshold_db < FAR_OVER_DB;
+    let may_be_ground = |detection: &receiver::Detection| {
+        is_ground_there.load(Ordering::Relaxed) && detection.strength_db < ground_around_db(first, detection) + FAR_OVER_GROUND_DB
+    };
+    // one that is of no aircraft is left out below in any case
+    let is_of_some = |detection: &receiver::Detection| group.iter().any(|&index| is_near_enough(apart_of(&echoing[index], detection, radar), detection, radar));
+    let is_doubtful = |detection: &receiver::Detection| is_of_some(detection) && (detection.over_threshold_db < FAR_OVER_DB || may_be_ground(detection));
     let without: &[receiver::Detection] = if detections.iter().any(is_doubtful) {
         machine.receiver.look(&receiver::Look { returns: &[], ..look }, workspace);
         workspace.detections()
@@ -617,15 +642,10 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
         probe.heard = Some(Heard { evidence, is_seen });
     }
     for detection in detections() {
-        let apart = |&index: &usize| {
-            let aside_deg = (echoing[index].bearing_deg - detection.bearing_deg + 180.0).rem_euclid(360.0) - 180.0;
-            ((echoing[index].range_m - detection.range_m).abs() / radar.cell_m, aside_deg.abs() / radar.beam_width_deg)
-        };
+        let apart = |&index: &usize| apart_of(&echoing[index], detection, radar);
         let distance = |index: &usize| apart(index).0 / FARTHEST_CELLS + apart(index).1 / FARTHEST_BEAMS;
         let Some(&nearest) = group.iter().min_by(|a, b| distance(a).total_cmp(&distance(b))) else { continue };
-        let (cells, beams) = apart(&nearest);
-        let (range_errors, bearing_errors) = (detection.range_error_m / radar.cell_m, detection.bearing_error_deg / radar.beam_width_deg);
-        if cells > FARTHEST_CELLS + 4.0 * range_errors || beams > FARTHEST_BEAMS + 4.0 * bearing_errors {
+        if !is_near_enough(apart(&nearest), detection, radar) {
             continue;
         }
         let look = &looks[echoing[nearest].look];
@@ -666,6 +686,32 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
             },
         });
     }
+}
+
+/// Between an echo and a detection, in cells and in beams.
+fn apart_of(echoing: &Echoing, detection: &receiver::Detection, radar: &wave::Radar) -> (f64, f64) {
+    let aside_deg = (echoing.bearing_deg - detection.bearing_deg + 180.0).rem_euclid(360.0) - 180.0;
+    ((echoing.range_m - detection.range_m).abs() / radar.cell_m, aside_deg.abs() / radar.beam_width_deg)
+}
+
+/// Whether the detection may be of an echo that far from it.
+fn is_near_enough((cells, beams): (f64, f64), detection: &receiver::Detection, radar: &wave::Radar) -> bool {
+    let (range_errors, bearing_errors) = (detection.range_error_m / radar.cell_m, detection.bearing_error_deg / radar.beam_width_deg);
+    cells <= FARTHEST_CELLS + 4.0 * range_errors && beams <= FARTHEST_BEAMS + 4.0 * bearing_errors
+}
+
+/// The strongest mean that the ground gives as far around a detection as `is_without_aircraft` looks, in decibels over the noise.
+fn ground_around_db(look: &Look, detection: &receiver::Detection) -> f64 {
+    let radar = look.model.radar;
+    let mut strongest = 0f64;
+    for beams in [-0.5, 0.0, 0.5] {
+        for cells in [-2.0, -1.0, 0.0, 1.0, 2.0] {
+            let place = beside(look.antenna, detection.range_m + cells * radar.cell_m, detection.bearing_deg + beams * radar.beam_width_deg);
+            let level = look.stand.level(look.antenna, place);
+            strongest = strongest.max(level.land + level.sea);
+        }
+    }
+    to_db(strongest)
 }
 
 /// Whether the same pulses give that detection, or nearly, when no aircraft is there.
@@ -796,10 +842,10 @@ pub(crate) fn why(look: &Look, machine: &Machine, met: &Met) -> Reason {
     if met.is_rolling {
         return Reason::InGround { missing_db: missing_db.max(0.0) };
     }
-    let quiet = GroundLevel::default();
-    let strength = met.mean_strength(machine, look.model.radar);
-    let sees = |strength: f64, ground: GroundLevel, away_mps: Option<f64>| machine.receiver.chance_to_see(strength, ground, away_mps) >= EVEN_CHANCE;
-    if sees(strength, quiet, None) {
+    // from here on its strength is what it lacks
+    let missing_db = missing_db.max(LEAST_MISSING_DB);
+    let strength_db = to_db(met.mean_strength(machine, look.model.radar));
+    if strength_db >= machine.even_db {
         // the echo is strong enough: something else hides it
         let radial_kt = met.away_mps.abs() / MPS_PER_KNOT;
         let speed_kt = state.velocity_mps[0].hypot(state.velocity_mps[1]) / MPS_PER_KNOT;
@@ -808,12 +854,12 @@ pub(crate) fn why(look: &Look, machine: &Machine, met: &Met) -> Reason {
             let (is_hovering, is_crossing) = (speed_kt < HOVERING_KT, speed_kt >= needed_kt);
             return Reason::TooSlow { radial_kt, needed_kt, is_hovering, is_crossing };
         }
-        if !sees(strength, quiet, Some(met.away_mps)) {
+        if strength_db < machine.even_db + machine.receiver.filter_loss_db(GroundLevel::default(), met.away_mps) {
             return Reason::BlindSpeed { radial_kt, missing_db };
         }
         return Reason::InGround { missing_db };
     }
-    if met.path.is_in_null() && sees(strength * from_db(-2.0 * met.path.mirror_db), quiet, None) {
+    if met.path.is_in_null() && strength_db - 2.0 * met.path.mirror_db >= machine.even_db {
         return Reason::BetweenLobes { missing_db };
     }
     Reason::WeakEcho { missing_db }
