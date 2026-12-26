@@ -82,6 +82,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "These maps of yours could not be read. Put the file back in its place, or take it out of the Sectors panel:",
         "Ces cartes à vous n'ont pas pu être lues. Remettez le fichier à sa place, ou retirez-le du panneau Secteurs :",
     ),
+    ("The radars are played until there: {percent} %", "Les radars sont joués jusque-là : {percent} %"),
     ("Choose the Folder of DCS…", "Choisir le dossier de DCS…"),
     ("DCS is not in {folder}: its folder has one called Mods.", "DCS n'est pas dans {folder} : son dossier en contient un nommé Mods."),
     ("The map of DCS was found: its layers are there", "La carte de DCS a été trouvée : ses calques sont là"),

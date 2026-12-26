@@ -184,6 +184,20 @@ impl Replay {
         Arc::new(Picture { time_s, tracks, radars, surface })
     }
 
+    /// Whether the picture of that moment is a short way from what was played. If not, `prepare` leads there, a little at a time, and
+    /// `picture_at` in one go.
+    pub fn is_near(&self, time_s: f64) -> bool {
+        let tick = tick_at(time_s.max(0.0).min(self.end_s));
+        let nearest = self.checkpoints[((tick / self.checkpoint_ticks) as usize).min(self.checkpoints.len() - 1)].tick;
+        let start = if self.now.tick <= tick { nearest.max(self.now.tick) } else { nearest };
+        tick - start <= self.checkpoint_ticks
+    }
+
+    /// The last moment that a copy was made of.
+    pub fn prepared_s(&self) -> f64 {
+        ((self.checkpoints.len() as u64 - 1) * self.checkpoint_ticks) as f64 * TICK_S
+    }
+
     /// Plays ahead for about `budget`, to make later jumps short; true once the whole recording was played.
     pub fn prepare(&mut self, budget: Duration) -> bool {
         let deadline = Instant::now() + budget;

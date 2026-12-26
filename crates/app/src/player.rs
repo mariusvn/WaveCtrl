@@ -23,6 +23,8 @@ const PICTURE_STEP_S: f64 = 1.0;
 const FASTEST_REFRESH: Duration = Duration::from_millis(33);
 /// Longest calculation ahead before orders are read again.
 const SLICE: Duration = Duration::from_millis(15);
+/// How often one is told how far a long calculation is.
+const PROGRESS_STEP: Duration = Duration::from_millis(200);
 /// How often one looks at what came of a mission.
 const LIVE_POLL: Duration = Duration::from_millis(100);
 /// A host that says nothing for longer than this is worth a word: its simulator may be paused.
@@ -110,6 +112,8 @@ pub struct Moment {
     pub study: Option<Arc<EchoStudy>>,
     /// What each radar lacked to see the aircraft of `Wishes::explained`. The truth: always empty while a mission goes on.
     pub attempts: Arc<Vec<Attempts>>,
+    /// The picture asked for is still a long way to compute, and this part of it is done: until then, that of before stays.
+    pub computed_part: Option<f64>,
     /// Changes with each new moment.
     pub number: u64,
 }
@@ -168,6 +172,7 @@ impl Player {
             beam: None,
             study: None,
             attempts: Arc::default(),
+            computed_part: None,
             number: 1,
         };
         let moment = Arc::new(Mutex::new(first));
@@ -299,10 +304,14 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
     // the clock when the last picture was made, and the time of that picture
     let (mut last_clock_s, mut last_shown_s) = (clock.time_s(), clock.time_s());
     let mut was_playing = clock.is_playing();
+    // a moment far from all that was computed is reached little by little, and other orders are heard meanwhile
+    let mut awaited_s: Option<f64> = None;
     // what was last said of the link, to say it again only when it changes
     let mut last_link = mission.as_ref().map(|mission| link_of(&mission.live(&clock, last_shown_s), &clock));
     loop {
-        let wait = if clock.is_playing() {
+        let wait = if awaited_s.is_some() {
+            PROGRESS_STEP
+        } else if clock.is_playing() {
             let to_next_s = (last_clock_s.floor() + PICTURE_STEP_S - clock.time_s()).max(0.0) / clock.speed() as f64;
             Duration::from_secs_f64(to_next_s).max(FASTEST_REFRESH)
         } else {
@@ -320,6 +329,9 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
                     Err(TryRecvError::Disconnected) => break Err(RecvTimeoutError::Disconnected),
                     Err(TryRecvError::Empty) => {}
                 }
+                if awaited_s.is_some_and(|time_s| replay.is_near(time_s)) {
+                    break Err(RecvTimeoutError::Timeout);
+                }
                 if is_prepared || Instant::now() >= deadline {
                     break requests.recv_timeout(deadline.saturating_duration_since(Instant::now()));
                 }
@@ -327,7 +339,10 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
             }
         };
         let now = Instant::now();
-        clock.advance(now - before);
+        // time does not go by before the picture it waits for
+        if awaited_s.is_none() {
+            clock.advance(now - before);
+        }
         before = now;
         let mut wants_to_leave = false;
         let mut is_asked = false;
@@ -386,9 +401,20 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
             repaint();
             inspected.follow(&replay, &picture, mission.is_some());
         }
-        if !is_asked && time_s == last_shown_s && clock.is_playing() == was_playing && link == last_link {
+        if awaited_s.is_none() && !is_asked && time_s == last_shown_s && clock.is_playing() == was_playing && link == last_link {
             continue;
         }
+        if !replay.is_near(time_s) {
+            awaited_s = Some(time_s);
+            let mut moment = given.moment.lock().expect("the interface does not panic while reading");
+            moment.computed_part = Some((replay.prepared_s() / time_s).clamp(0.0, 1.0));
+            (moment.is_playing, moment.speed) = (clock.is_playing(), clock.speed());
+            moment.number += 1;
+            drop(moment);
+            repaint();
+            continue;
+        }
+        awaited_s = None;
         (last_link, was_playing) = (link, clock.is_playing());
         (last_clock_s, last_shown_s) = (clock.time_s(), time_s);
         let picture = replay.picture_at(time_s);
@@ -415,6 +441,7 @@ fn run(requests: &Receiver<Request>, mut replay: Replay, mut clock: Clock, mut m
                 beam: moment.beam.take(),
                 study: moment.study.take().filter(|_| !is_live),
                 attempts: if is_live { Arc::default() } else { moment.attempts.clone() },
+                computed_part: None,
                 number: moment.number + 1,
             };
         }

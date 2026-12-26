@@ -55,6 +55,19 @@ fn one_thread_and_eight_give_the_same_pictures() {
     }
 }
 
+#[test]
+fn a_far_moment_is_reached_little_by_little() {
+    let world = Arc::new(world(20, 200.0, 0.5));
+    let mut replay = Replay::new(world.clone(), Side::Blue).on_threads(2);
+    replay.picture_at(5.0);
+    assert!(replay.is_near(30.0) && !replay.is_near(190.0) && replay.prepared_s() == 0.0);
+    while !replay.is_near(190.0) {
+        replay.prepare(Duration::from_millis(3));
+    }
+    assert!(replay.prepared_s() >= 150.0 && replay.is_near(12.0));
+    assert_eq!(replay.picture_at(190.0), Replay::new(world, Side::Blue).picture_at(190.0));
+}
+
 /// What came of the recording between two moments, as a mission gives it.
 fn piece(whole: &Recording, from_s: f64, to_s: f64) -> Recording {
     let of = |object: &Object| {

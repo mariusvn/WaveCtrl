@@ -912,7 +912,8 @@ impl eframe::App for App {
         self.takes_tab = self.had_focus && !is_in_command_line || has_modal || self.welcome.is_open() || self.work.identify.is_some();
         // what no radar sees comes after Debrief asked for it
         let is_explained = !matches!(self.mode, Mode::Debrief | Mode::Inspector) || self.session.as_ref().is_none_or(|session| session.moment.is_explained);
-        let script_done = self.script.as_ref().is_none_or(Script::done) && self.opening.is_none() && !connect::is_joining(self) && is_explained && self.are_pictures_ready();
+        let is_computed = self.session.as_ref().is_none_or(|session| session.moment.computed_part.is_none());
+        let script_done = is_computed && self.script.as_ref().is_none_or(Script::done) && self.opening.is_none() && !connect::is_joining(self) && is_explained && self.are_pictures_ready();
         if let Some(screenshot) = &mut self.screenshot {
             // a few frames first: icons load, panels and labels settle
             screenshot.end_frame(&ctx, script_done && ctx.cumulative_frame_nr() > 12);
