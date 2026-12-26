@@ -85,6 +85,8 @@ struct PointKey {
 pub struct Seen {
     pub radar: usize,
     pub above: Option<Above>,
+    /// Between two lobes of the wave only, where it sees the echo lower and not at the chosen altitude.
+    pub again_from_m: Option<f64>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -227,7 +229,11 @@ pub fn seen_at_point(app: &mut App, ctx: &egui::Context) -> Arc<Vec<Seen>> {
     let made = state.chance.seen.follow(ctx, key, || {
         let (world, all) = (session.player.world.clone(), all.clone());
         move || {
-            let of_radar = |(radar, status): (usize, &RadarStatus)| Seen { radar, above: inspection::above(&world.terrain, status, point, altitude_m, echo_m2) };
+            let of_radar = |(radar, status): (usize, &RadarStatus)| {
+                let above_at = |altitude_m: f64| inspection::above(&world.terrain, status, point, altitude_m, echo_m2);
+                let above = above_at(altitude_m);
+                Seen { radar, above, again_from_m: above.and_then(|here| again_from_m(here, altitude_m, above_at)) }
+            };
             let mut seen: Vec<Seen> = all.iter().enumerate().filter(|(_, radar)| is_working(radar)).map(of_radar).collect();
             let lowest_m = |seen: &Seen| seen.above.map_or(f64::INFINITY, |above| above.half_from_m.unwrap_or(f64::MAX));
             seen.sort_by(|a, b| lowest_m(a).total_cmp(&lowest_m(b)));
