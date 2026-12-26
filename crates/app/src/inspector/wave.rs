@@ -120,13 +120,18 @@ pub fn show(app: &mut App, ui: &mut Ui, body: Rect) {
     axes.draw_ground(ui, &picture.cut.ground_m);
     axes.draw_scales(ui, Color32::from_white_alpha(18));
     draw_legend(ui, plot.min + vec2(14.0, 12.0));
+    let mark = draw_target(app, ui, &axes, &radar);
     if let Some((distance_m, altitude_m)) = picture.shadow {
         let words = ui.painter().layout_no_wrap(tr!("In the shadow of the ridges").to_string(), egui::FontId::proportional(11.5), theme::MENU_TEXT);
         let half = words.size() / 2.0;
         let x = axes.x(distance_m).clamp(plot.left() + half.x + 6.0, (plot.right() - half.x - 6.0).max(plot.left() + half.x + 6.0));
-        ui.painter().galley(pos2(x, axes.y(altitude_m)) - half, words, theme::MENU_TEXT);
+        let centre = pos2(x, axes.y(altitude_m));
+        // the aircraft in that shadow, and what is said of it, tell more
+        let is_free = mark.is_none_or(|mark| (mark.x - centre.x).abs() > half.x + 200.0 || (mark.y - centre.y).abs() > 80.0);
+        if is_free {
+            ui.painter().galley(centre - half, words, theme::MENU_TEXT);
+        }
     }
-    let mark = draw_target(app, ui, &axes, &radar);
     let response = ui.interact(plot, ui.id().with("wave"), Sense::hover());
     let is_read = response.hover_pos().is_some_and(|pointer| read_under_mouse(ui, pointer, &axes, &picture.cut));
     if !is_read && let Some(place) = mark {
