@@ -102,6 +102,8 @@ fn it_sees_the_contacts_of_the_picture_and_no_other() {
 #[test]
 fn a_plugin_that_fails_is_stopped_and_the_others_go_on() {
     let good = started(closest_pairs(), None);
+    // built before the clock starts: compiling it can take longer than what is measured
+    unruly();
     let start = Instant::now();
     for (what, is_it) in [
         ("panic", (|fault| matches!(fault, Fault::Failed(words) if words.contains("asked to"))) as fn(&Fault) -> bool),

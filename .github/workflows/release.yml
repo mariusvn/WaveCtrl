@@ -64,8 +64,9 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           cache-on-failure: true
-      # on what is released: the installers then only have the program itself left to compile
-      - run: cargo test --workspace --release
+      # on what is released: the installers then only have the program itself left to compile. Every failure at once: a
+      # macOS runner is too rare to learn them one by one
+      - run: cargo test --workspace --release --no-fail-fast
       - uses: cargo-bins/cargo-binstall@v1.31.0
       - name: Packaging tools, already compiled
         run: cargo binstall --no-confirm cargo-packager@0.11.8 ${{ runner.os == 'macOS' && 'apple-codesign@0.29.0' || '' }}
