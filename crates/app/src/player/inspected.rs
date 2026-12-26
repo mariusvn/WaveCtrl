@@ -8,14 +8,11 @@ use crate::latest::Latest;
 use picture::geometry::{bearing_deg, distance_m};
 use picture::{Flat, Picture, RadarState, RadarStatus, Track};
 use radar::Replay;
-use radar::inspection::draft::{self, Passage, Site, Surroundings, Truth, TurnOfVideo};
-use radar::inspection::{Aim, Attempts, Beam, EchoStudy, Video};
+use radar::inspection::{self, Aim, Attempts, Beam, EchoStudy, Passage, Post, Site, Truth, TurnOfVideo, Video};
 use scope::PolarImage;
 use std::sync::{Arc, Mutex};
 use world::{ObjectId, Side, World};
 
-/// Of a radar that moves, what surrounds it is worked out again only this far from where it was.
-const MOVED_M: f64 = 2000.0;
 const TURNS_STUDIED: usize = 25;
 const TURNS_ATTEMPTED: usize = 15;
 /// Turns of video kept: those of a question, and one more for a step back.
@@ -58,17 +55,24 @@ pub struct Wishes {
 #[derive(Clone, PartialEq)]
 struct VideoQuestion {
     radar: usize,
-    status: RadarStatus,
-    number: usize,
+    name: String,
     /// Three turns, with when each began: the first two are drawn, then the last two.
-    turns: Vec<(i64, f64, Vec<Passage>)>,
+    turns: Vec<TurnQuestion>,
+}
+
+#[derive(Clone, PartialEq)]
+struct TurnQuestion {
+    turn: i64,
+    north_s: f64,
+    /// The radar when that turn began.
+    post: Arc<Post>,
+    passages: Vec<Passage>,
 }
 
 #[derive(Clone, PartialEq)]
 struct EchoQuestion {
     radar: usize,
-    status: RadarStatus,
-    number: usize,
+    post: Arc<Post>,
     aim: Aim,
     bearing_deg: f64,
     turn: i64,
@@ -82,24 +86,7 @@ struct EchoQuestion {
 #[derive(Clone, PartialEq)]
 struct AttemptsQuestion {
     explained: (String, Flat),
-    by_radar: Vec<(RadarStatus, usize, Vec<Passage>)>,
-}
-
-/// What surrounds the last radar that was looked at.
-#[derive(Default)]
-struct Ground(Option<(String, Arc<Surroundings>)>);
-
-impl Ground {
-    fn around(&mut self, world: &World, radar: &RadarStatus) -> Arc<Surroundings> {
-        match &self.0 {
-            Some((name, around)) if *name == radar.name && distance_m(around.from, radar.position) < MOVED_M => around.clone(),
-            _ => {
-                let around = Arc::new(Surroundings::new(&world.terrain, radar));
-                self.0 = Some((radar.name.clone(), around.clone()));
-                around
-            }
-        }
-    }
+    by_radar: Vec<(String, Vec<Passage>)>,
 }
 
 /// Puts an answer in the moment, unless something else is wanted by now.
@@ -187,13 +174,18 @@ impl Inspected {
         let radar = self.wishes.watched?;
         let (site, status) = working_radar(replay.world(), self.side, picture, radar)?;
         // of a recording, a turn is known whole: it is asked once
-        let last = self.last_video.as_ref().filter(|last| !is_live && last.radar == radar && last.number == site.number() && last.turns[1].0 == site.turn_at(picture.time_s));
+        let last = self.last_video.as_ref().filter(|last| !is_live && last.radar == radar && last.name == status.name && last.turns[1].turn == site.turn_at(picture.time_s));
         if let Some(last) = last {
             return Some(last.clone());
         }
         let (first, until_s) = if is_live { (site.turn_at(picture.time_s - LIVE_DELAY_S), picture.time_s) } else { (site.turn_at(picture.time_s), f64::INFINITY) };
-        let turns = (first - 1..=first + 1).map(|turn| (turn, site.north_s(turn), site.passages(turn, until_s))).collect();
-        Some(VideoQuestion { radar, status, number: site.number(), turns })
+        let of_turn = |turn: i64| {
+            let north_s = site.north_s(turn);
+            // a radar that comes or goes in between is taken where it is now
+            let post = site.post(north_s.min(picture.time_s)).or_else(|| site.post(picture.time_s))?;
+            Some(TurnQuestion { turn, north_s, post, passages: site.passages(turn, until_s) })
+        };
+        Some(VideoQuestion { radar, name: status.name, turns: (first - 1..=first + 1).map(of_turn).collect::<Option<_>>()? })
     }
 
     fn echo_question(&mut self, replay: &Replay, picture: &Picture, is_live: bool) -> Option<EchoQuestion> {
@@ -205,7 +197,7 @@ impl Inspected {
         let aircraft = if is_live { None } else { self.aircraft_of(replay, picture, &aim) };
         let study = aircraft.map(|(id, number)| {
             let object = world.recording.object(id).expect("it was just found there");
-            let truth = Truth { kind: object.kind.clone(), track: number, code: object.squawk_at(time_s) };
+            let truth = Truth { kind: object.kind.clone(), track: number };
             (site.passages_over(id, TURNS_STUDIED, time_s), truth)
         });
         let study = study.filter(|(passages, _)| !passages.is_empty());
@@ -223,7 +215,8 @@ impl Inspected {
             turn -= 1;
         }
         let around = site.passages(turn, time_s);
-        Some(EchoQuestion { radar, status, number: site.number(), aim, bearing_deg: bearing, turn, time_s: passed_s(turn), around, study })
+        let post = site.post(passed_s(turn).max(0.0)).or_else(|| site.post(time_s))?;
+        Some(EchoQuestion { radar, post, aim, bearing_deg: bearing, turn, time_s: passed_s(turn), around, study })
     }
 
     /// The truth behind what one looks at, and its track. Not to be called while a mission goes on.
@@ -253,20 +246,15 @@ impl Inspected {
         let of_radar = |(radar, status): (usize, &RadarStatus)| {
             let site = Site::of_picture(world, self.side, radar, picture.time_s)?;
             let passages = if status.state == RadarState::Working { site.passages_over(id, TURNS_ATTEMPTED, picture.time_s) } else { Vec::new() };
-            Some((as_known(status), site.number(), passages))
+            Some((status.name.clone(), passages))
         };
         Some(AttemptsQuestion { explained, by_radar: picture.radars.iter().enumerate().filter_map(of_radar).collect() })
     }
 }
 
-/// Without what changes at each picture and matters to no drawing.
-fn as_known(status: &RadarStatus) -> RadarStatus {
-    RadarStatus { contacts: 0, ..status.clone() }
-}
-
 fn working_radar<'a>(world: &'a World, side: Side, picture: &Picture, radar: usize) -> Option<(Site<'a>, RadarStatus)> {
     let status = picture.radars.get(radar).filter(|status| status.state == RadarState::Working)?;
-    Some((Site::of_picture(world, side, radar, picture.time_s)?, as_known(status)))
+    Some((Site::of_picture(world, side, radar, picture.time_s)?, status.clone()))
 }
 
 /// The aircraft that a track follows: the nearest of those that answer its code, else the nearest one.
@@ -288,42 +276,33 @@ fn find_unseen(world: &World, kind: &str, position: Flat, time_s: f64) -> Option
 
 /// A turn that was worked out, and what for.
 struct KeptTurn {
-    number: usize,
-    turn: i64,
-    passages: Vec<Passage>,
+    question: TurnQuestion,
     received: Arc<TurnOfVideo>,
 }
 
 fn answer_video(world: Arc<World>, giver: Giver) -> impl FnMut(VideoQuestion) {
-    let mut ground = Ground::default();
-    let mut around: Option<Arc<Surroundings>> = None;
     let mut kept: Vec<KeptTurn> = Vec::new();
-    move |VideoQuestion { radar, status, number, turns }| {
-        let now_around = ground.around(&world, &status);
-        if around.as_ref().is_none_or(|before| !Arc::ptr_eq(before, &now_around)) {
-            kept.clear();
-        }
-        let is_known = |(turn, _, passages): &(i64, f64, Vec<Passage>)| kept.iter().any(|known| known.number == number && known.turn == *turn && known.passages == *passages);
+    move |VideoQuestion { radar, turns, .. }| {
+        let is_known = |question: &TurnQuestion| kept.iter().any(|known| known.question == *question);
         // a radar that flies is asked for again at each picture, and nothing of its turns changed
-        if turns.iter().all(is_known) && giver.holds(|moment| moment.video.first().is_some_and(|picture| picture.video.radar == radar && picture.video.north_s == turns[1].1)) {
+        let is_shown = |moment: &Moment| moment.video.first().is_some_and(|picture| picture.video.radar == radar && picture.video.north_s == turns[1].north_s);
+        if turns.iter().all(is_known) && giver.holds(is_shown) {
             return;
         }
-        let received: Vec<(f64, Arc<TurnOfVideo>)> = turns
-            .into_iter()
-            .map(|(turn, north_s, passages)| {
-                if let Some(known) = kept.iter().find(|known| known.number == number && known.turn == turn && known.passages == passages) {
-                    return (north_s, known.received.clone());
-                }
-                let received = Arc::new(draft::turn_of_video(&world.terrain, &now_around, number, turn, &passages));
-                kept.retain(|known| known.turn != turn);
-                kept.push(KeptTurn { number, turn, passages, received: received.clone() });
-                (north_s, received)
-            })
-            .collect();
+        let mut received = Vec::with_capacity(turns.len());
+        for question in &turns {
+            if let Some(known) = kept.iter().find(|known| known.question == *question) {
+                received.push(known.received.clone());
+                continue;
+            }
+            let turn = Arc::new(inspection::turn_of_video(&world.terrain, &question.post, question.turn, &question.passages));
+            kept.retain(|known| known.question.turn != question.turn);
+            kept.push(KeptTurn { question: question.clone(), received: turn.clone() });
+            received.push(turn);
+        }
         kept.drain(..kept.len().saturating_sub(TURNS_KEPT));
-        let pair = |pair: &[(f64, Arc<TurnOfVideo>)]| Arc::new(VideoPicture::new(draft::video(&now_around, radar, status.turn_s, pair[1].0, &pair[1].1, &pair[0].1)));
-        let pictures: Vec<Arc<VideoPicture>> = received.windows(2).map(pair).collect();
-        around = Some(now_around);
+        let picture_of = |now: usize| Arc::new(VideoPicture::new(inspection::video(&turns[now].post, radar, turns[now].north_s, &received[now], &received[now - 1])));
+        let pictures = vec![picture_of(1), picture_of(2)];
         giver.give(|moment| {
             let is_wanted = moment.wishes.watched == Some(radar);
             if is_wanted {
@@ -335,11 +314,9 @@ fn answer_video(world: Arc<World>, giver: Giver) -> impl FnMut(VideoQuestion) {
 }
 
 fn answer_echo(world: Arc<World>, giver: Giver) -> impl FnMut(EchoQuestion) {
-    let mut ground = Ground::default();
-    move |EchoQuestion { radar, status, number, aim, bearing_deg, turn, time_s, around, study }| {
-        let surroundings = ground.around(&world, &status);
-        let beam: Beam = draft::beam(&world.terrain, &surroundings, number, radar, turn, time_s, bearing_deg, &around);
-        let study: Option<EchoStudy> = study.and_then(|(passages, truth)| draft::study(&world.terrain, &status, radar, number, &passages, truth));
+    move |EchoQuestion { radar, post, aim, bearing_deg, turn, time_s, around, study }| {
+        let beam: Beam = inspection::beam(&world.terrain, &post, radar, turn, time_s, bearing_deg, &around);
+        let study: Option<EchoStudy> = study.and_then(|(passages, truth)| inspection::study(&world.terrain, radar, &passages, truth));
         giver.give(|moment| {
             // a bearing that is dragged goes on while this one was worked out: it is still nearer than the one on show
             let is_wanted = match (&moment.wishes.inspected, &aim) {
@@ -358,7 +335,7 @@ fn answer_echo(world: Arc<World>, giver: Giver) -> impl FnMut(EchoQuestion) {
 
 fn answer_attempts(world: Arc<World>, giver: Giver) -> impl FnMut(AttemptsQuestion) {
     move |AttemptsQuestion { explained, by_radar }| {
-        let of_radar = |(status, number, passages): (RadarStatus, usize, Vec<Passage>)| Attempts { passes: draft::passes(&world.terrain, &status, number, &passages), radar: status.name };
+        let of_radar = |(radar, passages): (String, Vec<Passage>)| Attempts { passes: inspection::passes(&world.terrain, &passages), radar };
         let attempts = Arc::new(by_radar.into_iter().map(of_radar).collect::<Vec<Attempts>>());
         giver.give(|moment| {
             let is_wanted = moment.wishes.explained == Some(explained) && moment.live.is_none();

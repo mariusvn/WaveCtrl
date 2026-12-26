@@ -28,6 +28,9 @@ const REACH_BEAMS: f64 = 1.25;
 /// The best of several overlapping sums sees a little more than the best placed one alone. Measured.
 const LIFT_OF_SUMS_DB: f64 = 0.4;
 
+/// Part of a turn of the wave from one pulse to the next, at a speed that suits the filters: far from the ground, whichever way it goes.
+const USUAL_PHASE: f64 = 0.37;
+
 const TABLE_FROM_DB: f64 = -40.0;
 const TABLE_STEPS: usize = 201;
 const TABLE_STEP_DB: f64 = 0.5;
@@ -204,6 +207,11 @@ impl Receiver {
         read(&self.oracle.clear, strength_db)
     }
 
+    /// One of the speeds that suit the filters.
+    pub fn usual_speed_mps(&self) -> f64 {
+        0.5 * USUAL_PHASE * self.dwell.pattern[0].true_rate_hz * self.wavelength_m
+    }
+
     /// What a ground costs to an echo at a speed that suits the filters.
     pub fn ground_loss_db(&self, ground: GroundLevel) -> f64 {
         if ground.land + ground.sea <= 0.0 {
@@ -233,7 +241,7 @@ impl Receiver {
             Some(speed_mps) => gains_at(&self.dwell, &self.processing, -2.0 * speed_mps / self.wavelength_m, ground),
             None => {
                 let in_ground =
-                    |rate: usize| gains_at(&self.dwell, &self.processing, 0.37 * self.dwell.pattern[rate].true_rate_hz, ground)[rate];
+                    |rate: usize| gains_at(&self.dwell, &self.processing, USUAL_PHASE * self.dwell.pattern[rate].true_rate_hz, ground)[rate];
                 (0..self.dwell.pattern.len()).map(in_ground).collect()
             }
         }

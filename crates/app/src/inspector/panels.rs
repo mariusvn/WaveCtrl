@@ -12,7 +12,7 @@ use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec
 use i18n::tr;
 use picture::geometry::{METRES_PER_NM, MPS_PER_KNOT, bearing_deg, distance_m};
 use picture::{RadarState, RadarStatus};
-use radar::inspection::{EchoStudy, Pass, Term, draft};
+use radar::inspection::{self, EchoStudy, Pass, Term};
 use ui::icons::{self, icon};
 use ui::theme;
 
@@ -65,7 +65,7 @@ fn radar(app: &mut App, ui: &mut Ui) {
     choose_aircraft(app, ui, line.with_min_x(line.right() - target_width));
     ui.add_space(6.0);
     let Some(radar) = super::radars(app).get(app.inspector.radar) else { return };
-    let sheet = draft::sheet(radar);
+    let sheet = inspection::sheet(radar);
     let top = ui.cursor().top();
     let watts = sheet.average_power_w;
     let power = if watts >= 1000.0 { tr!("{power} kW on average", power = i18n::format_decimal(watts / 1000.0, 1)) } else { tr!("{power} W on average", power = watts.round()) };
@@ -377,9 +377,9 @@ fn measures(app: &App, ui: &mut Ui) {
         let error_nm = i18n::format_decimal(measured.error_distance_m / METRES_PER_NM, 2);
         let speed = measured.closing_mps.map_or_else(
             || unknown(""),
-            |(closing_mps, unseen_mps)| {
-                let again = tr!("or {speed} kt more, 1, 2… times", speed = (unseen_mps / MPS_PER_KNOT).round());
-                [Cell::new(tr!("{speed} kt", speed = charts::signed(closing_mps / MPS_PER_KNOT, 0).trim_start_matches('+'))), Cell::weak(again)]
+            |(closing_mps, error_mps)| {
+                let error = tr!("± {error} kt", error = (error_mps / MPS_PER_KNOT).round());
+                [Cell::new(tr!("{speed} kt", speed = charts::signed(closing_mps / MPS_PER_KNOT, 0).trim_start_matches('+'))), Cell::weak(error)]
             },
         );
         let altitude = measured.altitude_ft.map_or_else(|| unknown(&why_no_altitude), |(altitude_ft, error_ft)| [Cell::new(widgets::feet(altitude_ft)), Cell::weak(tr!("± {error} ft", error = i18n::group_digits(error_ft.round() as i64)))]);

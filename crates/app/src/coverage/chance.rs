@@ -9,8 +9,7 @@ use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, TextureHandle, Tex
 use i18n::tr;
 use picture::geometry::{self, METRES_PER_FOOT, distance_m};
 use picture::{Flat, RadarStatus};
-use radar::inspection::draft::{self, Frame, Surroundings};
-use radar::inspection::{Above, Cut, UsualEcho};
+use radar::inspection::{self, Above, Cut, Frame, Surroundings, UsualEcho};
 use scope::{PolarImage, PolarLayer, PolarLook};
 use std::sync::{Arc, Mutex};
 use ui::theme;
@@ -118,7 +117,7 @@ pub fn echo_text(echo: UsualEcho) -> &'static str {
 
 /// "3 m²".
 pub fn size_text(echo: UsualEcho) -> String {
-    let square_metres = draft::echo_m2(echo);
+    let square_metres = inspection::echo_m2(echo);
     tr!("{size} m²", size = i18n::format_decimal(square_metres, if square_metres < 1.0 { 1 } else { 0 }))
 }
 
@@ -133,7 +132,7 @@ pub fn layer(app: &mut App, ctx: &egui::Context) -> Option<PolarLayer> {
     let world = app.session.as_ref()?.player.world.clone();
     let state = &mut app.coverage;
     let key = MapKey { place: Place::of(&radar), altitude_ft: state.altitude_ft, echo: state.chance.echo };
-    let (altitude_m, echo_m2) = (state.altitude_ft * METRES_PER_FOOT, draft::echo_m2(state.chance.echo));
+    let (altitude_m, echo_m2) = (state.altitude_ft * METRES_PER_FOOT, inspection::echo_m2(state.chance.echo));
     let (last, wanted) = (state.chance.around.clone(), key.place.clone());
     let chosen = state.chosen_radar;
     let (made_for, map) = state.chance.map.follow(ctx, key, || {
@@ -144,7 +143,7 @@ pub fn layer(app: &mut App, ctx: &egui::Context) -> Option<PolarLayer> {
                 _ => Arc::new(Surroundings::new(&world.terrain, &radar)),
             };
             *last = Some((wanted, around.clone()));
-            let chance = draft::chance_map(&around, altitude_m, echo_m2);
+            let chance = inspection::chance_map(&world.terrain, &around, altitude_m, echo_m2);
             Map { image: PolarImage::new(chance.cells, chance.bearings, &chance.chance, &chance.chance), centre: around.from, range_m: chance.range_m }
         }
     })?;
@@ -167,11 +166,11 @@ pub fn seen_at_point(app: &mut App, ctx: &egui::Context) -> Arc<Vec<Seen>> {
     let all = &session.picture().radars;
     let state = &mut app.coverage;
     let key = PointKey { point, altitude_ft: state.altitude_ft, echo: state.chance.echo, places: all.iter().filter(|radar| is_working(radar)).map(Place::of).collect() };
-    let (altitude_m, echo_m2) = (state.altitude_ft * METRES_PER_FOOT, draft::echo_m2(state.chance.echo));
+    let (altitude_m, echo_m2) = (state.altitude_ft * METRES_PER_FOOT, inspection::echo_m2(state.chance.echo));
     let made = state.chance.seen.follow(ctx, key, || {
         let (world, all) = (session.player.world.clone(), all.clone());
         move || {
-            let of_radar = |(radar, status): (usize, &RadarStatus)| Seen { radar, above: draft::above(&world.terrain, status, point, altitude_m, echo_m2) };
+            let of_radar = |(radar, status): (usize, &RadarStatus)| Seen { radar, above: inspection::above(&world.terrain, status, point, altitude_m, echo_m2) };
             let mut seen: Vec<Seen> = all.iter().enumerate().filter(|(_, radar)| is_working(radar)).map(of_radar).collect();
             let lowest_m = |seen: &Seen| seen.above.map_or(f64::INFINITY, |above| above.half_from_m.unwrap_or(f64::MAX));
             seen.sort_by(|a, b| lowest_m(a).total_cmp(&lowest_m(b)));
@@ -213,7 +212,7 @@ pub fn show_cut(app: &mut App, ui: &mut Ui) {
         let radar = radar.clone();
         move || {
             let frame = Frame { range_m: to_point_m * BEYOND, ceiling_m: ceiling_ft * METRES_PER_FOOT, columns: CUT_COLUMNS, rows: CUT_ROWS };
-            let cut = draft::chance_cut(&world.terrain, &radar, geometry::bearing_deg(radar.position, point), frame, draft::echo_m2(echo));
+            let cut = inspection::chance_cut(&world.terrain, &radar, geometry::bearing_deg(radar.position, point), frame, inspection::echo_m2(echo));
             let ramp = [(0.0, charts::PLOT_GROUND), (1.0, charts::PLOT_GROUND.lerp_to_gamma(color, CUT_STRENGTH))];
             let texture = ctx.load_texture("chance", charts::picture_of(&cut, &ramp, |chance| chance), TextureOptions::LINEAR);
             CutPicture { half_from_m: half_line(&cut), cut, texture }

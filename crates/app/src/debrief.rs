@@ -147,7 +147,7 @@ fn unseen_on_scope(app: &App) -> Vec<Unseen> {
             continue;
         }
         let explanation = (on_scope.len() < MOST_EXPLAINED || chosen == Some(index)).then(|| {
-            let text = words::sentence(&aircraft.reason, &words::radar_of(aircraft));
+            let text = words::sentence(&aircraft.reason, &aircraft.reason_radar);
             let box_size = vec2(text_width(&text, size - 0.5).max(text_width(&aircraft.kind, size)) + 14.0, 40.0);
             // to the right, else to the left
             let left = if symbol.x + 16.0 + box_size.x > bounds.right() { symbol.x - 16.0 - box_size.x } else { symbol.x + 16.0 };
@@ -304,7 +304,7 @@ fn why(app: &mut App, ui: &mut Ui) {
     let row = |(radar, reason): &(String, Reason)| {
         let is_dead = matches!(reason, Reason::Destroyed { .. } | Reason::Off { .. });
         let cause = words::cause(reason, |time_s| session.short_clock(time_s));
-        let missing = match attempts_of(radar).and_then(Attempts::missing_db) {
+        let missing = match reason.missing_db().or_else(|| attempts_of(radar)?.missing_db()) {
             _ if is_dead => Cell::weak(tr!("nothing")),
             Some(missing_db) => Cell::new(tr!("{strength} dB", strength = missing_db.round())),
             // out of its volume, or not worked out yet

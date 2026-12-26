@@ -1,7 +1,21 @@
 //! What the views ask about one radar: its coverage, its raw video, the wave along a bearing, the echo of one aircraft. Rule 1 holds here
 //! too: `Sheet`, `Video` and `Beam` hold only what the radar itself knows; `EchoStudy` and `Attempts` are the truth, for recordings alone.
 
-pub mod draft;
+mod coverage;
+mod sheet;
+mod site;
+mod study;
+#[cfg(test)]
+mod tests;
+mod video;
+mod wave_cut;
+
+pub use coverage::{Surroundings, above, chance_cut, chance_map};
+pub use sheet::{echo_m2, sheet};
+pub use site::{Passage, Post, Site};
+pub use study::{Truth, passes, study};
+pub use video::{TurnOfVideo, beam, turn_of_video, video};
+pub use wave_cut::wave_cut;
 
 use picture::Flat;
 
@@ -71,6 +85,15 @@ pub struct Cut {
     pub values: Vec<f32>,
     /// One for each column.
     pub ground_m: Vec<f32>,
+}
+
+/// Part of the window that a cut fills.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub range_m: f64,
+    pub ceiling_m: f64,
+    pub columns: usize,
+    pub rows: usize,
 }
 
 /// What a radar receives, over its last two turns. Its noise is in it: nothing under the noise can be read from it.
@@ -219,7 +242,7 @@ pub struct Measured {
     pub error_distance_m: f64,
     pub bearing_deg: f64,
     pub error_bearing_deg: f64,
-    /// Towards the radar, and the speed that it cannot tell from none.
+    /// Towards the radar.
     pub closing_mps: Option<(f64, f64)>,
     pub altitude_ft: Option<(f64, f64)>,
     pub code: Option<u16>,

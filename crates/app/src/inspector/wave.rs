@@ -8,8 +8,7 @@ use egui::{Align2, Color32, CursorIcon, Rect, Sense, Shape, Stroke, StrokeKind, 
 use i18n::tr;
 use picture::geometry::{METRES_PER_FOOT, METRES_PER_NM, distance_m};
 use picture::{Flat, RadarStatus};
-use radar::inspection::Cut;
-use radar::inspection::draft::{self, Frame};
+use radar::inspection::{self, Cut, Frame};
 use ui::theme;
 
 /// Decibels of the darkest, of the middle and of the brightest colour: what matters is near empty space.
@@ -59,7 +58,9 @@ fn ceiling_ft(radar: &RadarStatus) -> f64 {
 
 fn make(ctx: &egui::Context, terrain: &world::Terrain, radar: &RadarStatus, bearing_deg: f64) -> Picture {
     let frame = Frame { range_m: radar.echo_range_m, ceiling_m: ceiling_ft(radar) * METRES_PER_FOOT, columns: COLUMNS, rows: ROWS };
-    let cut = draft::wave_cut(terrain, radar, bearing_deg, frame);
+    // a bearing that is dragged is followed: each picture is worked out to its end
+    let nothing = || Cut { columns: COLUMNS, rows: ROWS, range_m: frame.range_m, ceiling_m: frame.ceiling_m, values: vec![SCALE_DB[0]; COLUMNS * ROWS], ground_m: vec![0.0; COLUMNS] };
+    let cut = inspection::wave_cut(terrain, radar, bearing_deg, frame, || true).unwrap_or_else(nothing);
     let texture = ctx.load_texture("wave", charts::picture_of(&cut, &charts::WAVE_RAMP, part_of), TextureOptions::LINEAR);
     Picture { shadow: widest_shadow(&cut), cut, texture }
 }

@@ -49,8 +49,28 @@ pub(crate) struct Stage {
 }
 
 impl Site {
+    /// `number`: that of the radar on its side.
+    pub fn new(world: &World, station: Station, model: &'static RadarModel, carrier: Option<usize>, number: usize) -> Site {
+        let beams = Beams::new(model.scan, model.turn_s, number as f64 * PHASE_STEP_DEG);
+        let (periods, fixed_antenna) = match carrier {
+            Some(index) => (working_periods(model, &world.recording.objects[index]), None),
+            None => (vec![(f64::NEG_INFINITY, f64::INFINITY)], crate::sites::antenna_at(world, &station, 0.0)),
+        };
+        let postings = postings_of(world, &station, model);
+        Site { station, model, carrier, periods, fixed_antenna, beams, postings }
+    }
+
+    pub fn antenna_at(&self, world: &World, time_s: f64) -> Option<Antenna> {
+        let Some(carrier) = self.carrier.map(|index| &world.recording.objects[index]) else { return self.fixed_antenna };
+        if !is_during(&self.periods, time_s) {
+            return None;
+        }
+        let Mount::Object { mast_m, .. } = self.station.mount else { return None };
+        Some(carried_antenna(&world.terrain, self.model, mast_m, &carrier.state_at(time_s)?))
+    }
+
     /// The last one goes on: a radar is still somewhere once it is lost.
-    pub fn stand_at(&self, time_s: f64) -> &Stand {
+    pub fn stand_at(&self, time_s: f64) -> &Arc<Stand> {
         let index = self.postings.partition_point(|posting| posting.from_s <= time_s).saturating_sub(1);
         &self.postings[index].stand
     }
@@ -81,13 +101,7 @@ impl Stage {
                 },
             };
             for (model, station) in radars_of(station) {
-                let beams = Beams::new(model.scan, model.turn_s, sites.len() as f64 * PHASE_STEP_DEG);
-                let (periods, fixed_antenna) = match carrier {
-                    Some(index) => (working_periods(model, &objects[index]), None),
-                    None => (vec![(f64::NEG_INFINITY, f64::INFINITY)], crate::sites::antenna_at(&world, &station, 0.0)),
-                };
-                let postings = postings_of(&world, &station, model);
-                sites.push(Site { station, model, carrier, periods, fixed_antenna, beams, postings });
+                sites.push(Site::new(&world, station, model, carrier, sites.len()));
             }
         }
         let flyers = objects.iter().enumerate().filter(|(_, object)| is_flyer(object));
@@ -151,12 +165,7 @@ impl Stage {
     }
 
     pub fn antenna_at(&self, site: &Site, time_s: f64) -> Option<Antenna> {
-        let Some(carrier) = self.carrier(site) else { return site.fixed_antenna };
-        if !is_during(&site.periods, time_s) {
-            return None;
-        }
-        let Mount::Object { mast_m, .. } = site.station.mount else { return None };
-        Some(carried_antenna(&self.world.terrain, site.model, mast_m, &carrier.state_at(time_s)?))
+        site.antenna_at(&self.world, time_s)
     }
 
     /// A radar that will only appear later is not known yet, nor is a radar aircraft that did not take off.
@@ -231,13 +240,13 @@ impl Stage {
 }
 
 /// Each radar of a station, with its name: that of the station, and its kind too when there are several.
-fn radars_of(station: &Station) -> Vec<(&'static RadarModel, Station)> {
+pub(crate) fn radars_of(station: &Station) -> Vec<(&'static RadarModel, Station)> {
     let models: Vec<&RadarModel> = radar_models(&station.kind).collect();
     let named = |model: &RadarModel| if models.len() > 1 { format!("{} {}", station.name, model.shown_as()) } else { station.name.clone() };
     models.iter().map(|&model| (model, Station { name: named(model), ..station.clone() })).collect()
 }
 
-fn entropy_of(object: &Object) -> u64 {
+pub(crate) fn entropy_of(object: &Object) -> u64 {
     let Some(first) = object.samples.first() else { return 0 };
     [first.time_s, first.position[0], first.position[1], first.altitude_m].into_iter().fold(0, |entropy, value| mix(entropy ^ value.to_bits()))
 }
@@ -259,6 +268,6 @@ fn changed_s(recording: &Recording, piece: &Object) -> f64 {
     ended_s.fold(first_s.min(moved_s), f64::min)
 }
 
-fn is_flyer(object: &Object) -> bool {
+pub(crate) fn is_flyer(object: &Object) -> bool {
     object.is_aircraft() && !object.has_tag("Parachutist")
 }

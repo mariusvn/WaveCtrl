@@ -142,6 +142,18 @@ pub enum Reason {
 }
 
 impl Reason {
+    /// What the echo lacks to be seen every other turn, when it is a matter of strength.
+    pub fn missing_db(&self) -> Option<f64> {
+        match *self {
+            Reason::Hidden { missing_db, .. }
+            | Reason::WeakEcho { missing_db }
+            | Reason::BetweenLobes { missing_db }
+            | Reason::InGround { missing_db }
+            | Reason::BlindSpeed { missing_db, .. } => Some(missing_db),
+            _ => None,
+        }
+    }
+
     /// How far the aircraft went in the checks: the reason of the radar that came nearest to seeing it tells the most.
     pub(crate) fn rank(&self) -> u8 {
         match self {

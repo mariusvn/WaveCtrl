@@ -46,6 +46,28 @@ impl Beams {
         (time_s / self.turn_s) as u64
     }
 
+    /// Turns counted from the moment when the beam passes north, as a picture of the whole circle wants them; for beams that go together, from
+    /// second 0.
+    pub fn turn_from_north(&self, time_s: f64) -> i64 {
+        (time_s / self.turn_s + self.before_north()).floor() as i64
+    }
+
+    /// When such a turn begins.
+    pub fn north_s(&self, turn_from_north: i64) -> f64 {
+        (turn_from_north as f64 - self.before_north()) * self.turn_s
+    }
+
+    /// The turn since second 0 in which a bearing is passed during such a turn. Negative before the start.
+    pub fn turn_at_bearing(&self, turn_from_north: i64, bearing_deg: f64) -> i64 {
+        // the beam starts a turn at its phase, and passes north later
+        turn_from_north - i64::from(bearing_deg.rem_euclid(360.0) < 360.0 * self.before_north())
+    }
+
+    /// Part of a turn already done at second 0.
+    fn before_north(&self) -> f64 {
+        if self.is_single() { (self.phase_deg / 360.0).rem_euclid(1.0) } else { 0.0 }
+    }
+
     /// How many beams go round at once.
     pub fn count(&self) -> u32 {
         if self.half_sector_deg.is_some() { 1 } else { (360.0 / self.spacing_deg) as u32 }
@@ -93,6 +115,18 @@ mod tests {
                 let expected = 60.0 / turn_s;
                 assert!((meetings_s.len() as f64 - expected).abs() <= 1.0, "{scan:?} in {turn_s} s, at {bearing_deg}: {} times", meetings_s.len());
                 assert!(meetings_s.windows(2).all(|pair| (pair[1] - pair[0] - turn_s).abs() < TICK_S), "{scan:?}: {meetings_s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn turns_from_north_and_turns_from_the_start_tell_the_same_moments() {
+        for (scan, phase_deg) in [(Scan::Turning, 137.5), (Scan::Turning, 0.0), (Scan::Turning, 825.0), (Scan::AllAround, 137.5)] {
+            let beams = Beams::new(scan, 4.8, phase_deg);
+            for time_s in [0.0, 1.7, 3.3, 40.1, 1234.5] {
+                let turn = beams.turn_from_north(time_s);
+                assert!(beams.north_s(turn) <= time_s + 1e-9 && beams.north_s(turn + 1) > time_s, "{scan:?} {phase_deg}: {time_s}");
+                assert_eq!(beams.turn_at_bearing(turn, beams.beam_deg(time_s)), beams.turn(time_s) as i64, "{scan:?} {phase_deg}: {time_s}");
             }
         }
     }

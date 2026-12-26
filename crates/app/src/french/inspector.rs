@@ -99,7 +99,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("no answer", "sans réponse"),
     ("2D radar", "radar 2D"),
     ("Not seen in the last turn: nothing is measured", "Pas vu au dernier tour : rien n'est mesuré"),
-    ("or {speed} kt more, 1, 2… times", "ou {speed} kt de plus, 1, 2… fois"),
+    ("± {error} kt", "± {error} kt"),
     ("± {error} NM", "± {error} NM"),
     ("± {error} ft", "± {error} ft"),
     ("Distance", "Distance"),
