@@ -28,6 +28,8 @@ const EVEN_CHANCE: f64 = 0.5;
 /// ground alike, or they would tell where a hidden aircraft flies.
 const FARTHEST_CELLS: f64 = 3.0;
 const FARTHEST_BEAMS: f64 = 1.0;
+/// Faster than this along the beam, a speed was read on the wrong turn of the dial.
+const FASTEST_MPS: f64 = 550.0;
 /// An answer and an echo closer than this are one aircraft for the station.
 const SAME_PLACE_M: f64 = 200.0;
 /// Answers mix while the slant ranges differ by less than a train of pulses, and the beam that asks is this wide.
@@ -521,7 +523,8 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
             Height { altitude_ft: sum / weight / METRES_PER_FOOT + bell(draw) * error_ft, error_ft, is_mode_c: false }
         });
         let (sine, cosine) = detection.bearing_deg.to_radians().sin_cos();
-        let away = detection.radial_speed_mps.map(|away_mps| RadialSpeed { away_mps, error_mps: speed_error_mps(radar), fold_mps: None });
+        // the rates of the pulses sometimes agree on a speed that nobody flies at
+        let away = detection.radial_speed_mps.filter(|away_mps| away_mps.abs() < FASTEST_MPS).map(|away_mps| RadialSpeed { away_mps, error_mps: speed_error_mps(radar), fold_mps: None });
         seen.push(Seen {
             look: echoing[nearest].look,
             plot: Plot {
