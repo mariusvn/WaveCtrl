@@ -3666,6 +3666,7 @@ dependencies = [
  "picture",
  "ron",
  "serde",
+ "wave",
  "world",
 ]
 
@@ -5166,6 +5167,7 @@ dependencies = [
  "serde",
  "srs",
  "ui",
+ "wave",
  "windows-sys 0.52.0",
  "winresource",
  "world",
