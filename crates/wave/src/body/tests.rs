@@ -88,6 +88,21 @@ fn each_type_is_near_its_published_size() {
 }
 
 #[test]
+fn every_type_of_the_table_has_a_size_that_makes_sense() {
+    assert_eq!(known_kinds().count(), 141);
+    for kind in known_kinds() {
+        let body = named(kind);
+        let is_hidden = kind == "F-117A";
+        for wavelength_m in [VHF_M, L_BAND_M, S_BAND_M] {
+            let median_m2 = median_m2(&body, wavelength_m);
+            assert!(if is_hidden { (0.003..0.025).contains(&median_m2) } else { (0.5..130.0).contains(&median_m2) }, "{kind}: {median_m2}");
+        }
+    }
+    let sizes_m2 = ["Yak-52", "MiG-21Bis", "Su-27", "C-130", "B-52H"].map(|kind| median_m2(&named(kind), S_BAND_M));
+    assert!(sizes_m2.is_sorted(), "{sizes_m2:?}");
+}
+
+#[test]
 fn between_two_bands_the_echo_is_between() {
     let (body, view) = (named("C-130"), View::from_aircraft(40.0, 5.0));
     let [vhf, uhf, l, s, x] = [VHF_M, LIGHT_MPS / 425e6, L_BAND_M, S_BAND_M, LIGHT_MPS / 10e9].map(|wavelength_m| body.mean_m2(&view, wavelength_m));

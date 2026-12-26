@@ -51,7 +51,8 @@ impl Surface {
         for facet in &mut surface.facets {
             facet.is_open = surface.cavities.iter().any(|(_, cavity)| {
                 let away = sub(facet.centre, cavity.centre);
-                dot(cavity.axis, facet.normal) > 0.95 && dot(away, cavity.axis).abs() < 0.15 && norm(away) < 0.8 * cavity.diameter_m
+                let along_m = dot(away, cavity.axis);
+                dot(cavity.axis, facet.normal) > 0.95 && along_m.abs() < 0.8 && norm(sub(away, times(cavity.axis, along_m))) < 0.8 * cavity.diameter_m
             });
         }
         surface

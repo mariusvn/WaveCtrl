@@ -38,3 +38,6 @@ quarters where only small details answer.
 In VHF a grid of wires rings at some frequencies, and an echo moves by 5 dB from one grid to another. So: what lies under a skin is left out, the skin loses a little, and the
 middle one of three frequencies is kept. Large aircraft are solved lower than 200 MHz, down to 60 for the largest, where they are as many waves long as a fighter at 200: the frequency
 is in `results/<shape>.full.csv`. Their VHF tables are then an order of magnitude more than a value.
+
+Not converged from the nose: with wires a tenth of a wave long instead of an eighth, the F-16 falls from 15 to 10 dBsm there at 200 MHz, while its side stays within 0.2 dB and its median
+within 2. So in VHF, do not compare two fighters seen from the front: their differences are mostly those of their grids.
