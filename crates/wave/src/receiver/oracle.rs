@@ -147,6 +147,10 @@ fn steady(dwell: &Dwell, processing: &Processing, gains: &Gains, strength_db: f6
     sum / (PLACES_IN_PATTERN * OFFSETS_CELLS.len()) as f64
 }
 
+fn best_db(gains: &Gains) -> f64 {
+    gains.iter().fold(NOTHING_DB, |best, gains| best.max(gains[0]))
+}
+
 /// Decibels lost in the beam, both ways, at that many beams from its middle.
 fn beam_db(away_beams: f64) -> f64 {
     -2.0 * BEAM_FALL * away_beams * away_beams * (10.0 / std::f64::consts::LN_10)
@@ -186,13 +190,31 @@ fn in_sums(dwell: &Dwell, canceller: &Canceller, gains: &Gains, at_beams: f64, s
 
 impl Receiver {
     /// Chance to be seen in one turn for an echo that fluctuates from turn to turn: `strength` is the mean one, of one pulse over the noise
-    /// with the beam right on it. Without a speed, one that suits the filters.
+    /// with the beam right on it. Without a speed, one that suits the filters: this is fast.
     pub fn chance_to_see(&self, strength: f64, ground: GroundLevel, radial_speed_mps: Option<f64>) -> f64 {
-        if radial_speed_mps.is_none() && ground.land + ground.sea <= 0.0 {
-            return read(&self.oracle.clear, to_db(strength));
+        if radial_speed_mps.is_none() {
+            return self.chance_in_clear(to_db(strength) - self.ground_loss_db(ground));
         }
         let gains = self.gains(ground, radial_speed_mps);
         self.oracle.fluctuating(&self.dwell, &self.processing, &gains, to_db(strength))
+    }
+
+    /// The same over quiet ground, by the strength in decibels: a table is read, which is what a map of the coverage needs.
+    pub fn chance_in_clear(&self, strength_db: f64) -> f64 {
+        read(&self.oracle.clear, strength_db)
+    }
+
+    /// What a ground costs to an echo at a speed that suits the filters.
+    pub fn ground_loss_db(&self, ground: GroundLevel) -> f64 {
+        if ground.land + ground.sea <= 0.0 {
+            return 0.0;
+        }
+        best_db(&self.gains(GroundLevel::default(), None)) - best_db(&self.gains(ground, None))
+    }
+
+    /// Strength of a pulse once filtered, times what is left of the noise and of the ground, in decibels.
+    pub fn filtered_db(&self, strength: f64, ground: GroundLevel, radial_speed_mps: Option<f64>) -> f64 {
+        to_db(strength) + best_db(&self.gains(ground, radial_speed_mps))
     }
 
     /// The same for the strength of this very turn.
@@ -202,8 +224,7 @@ impl Receiver {
 
     /// What the filters lose at a speed and over a ground, against a usual speed over quiet ground: to say "in the blind speed".
     pub fn filter_loss_db(&self, ground: GroundLevel, radial_speed_mps: f64) -> f64 {
-        let best = |gains: &Gains| gains.iter().fold(NOTHING_DB, |best, gains| best.max(gains[0]));
-        best(&self.oracle.usual) - best(&self.gains(ground, Some(radial_speed_mps)))
+        best_db(&self.oracle.usual) - best_db(&self.gains(ground, Some(radial_speed_mps)))
     }
 
     fn gains(&self, ground: GroundLevel, radial_speed_mps: Option<f64>) -> Gains {

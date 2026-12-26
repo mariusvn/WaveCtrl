@@ -3,39 +3,25 @@
 use super::kernel::{self, Job};
 use super::plots::speed_mps;
 use super::{Ground, Patch, Processing, Receiver, Return, Workspace};
-use crate::chance::ln_f32;
 use crate::to_db;
 use std::ops::Range;
 
-/// A quarter of a decibel for each step of a byte, zero being 10 dB under the noise.
-const STEP_DB: f32 = 0.25;
-const FROM_DB: f32 = -10.0;
-
-/// Decibels over the noise of a byte of the video.
-pub fn video_db(byte: u8) -> f32 {
-    FROM_DB + byte as f32 * STEP_DB
-}
-
-fn to_byte(power: f32) -> u8 {
-    let db = ln_f32(if power > 1e-6 { power } else { 1e-6 }) * (10.0 / std::f32::consts::LN_10);
-    // a cast stops at both ends
-    ((db - FROM_DB) / STEP_DB + 0.5) as u8
-}
-
-/// Lines of bytes, from the first bearing on; each line has `cells` bytes, from the antenna outwards.
+/// Lines of strengths, one after the other in the order of their bearings; each has `cells` of them, from the antenna outwards.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Video {
     pub lines: usize,
     pub cells: usize,
-    /// As the pulses come, over the noise.
-    pub raw: Vec<u8>,
-    /// After the filters, over what surrounds each cell.
-    pub filtered: Vec<u8>,
+    /// As the pulses come, times the noise.
+    pub raw: Vec<f32>,
+    /// After the filters, times what surrounds each cell.
+    pub filtered: Vec<f32>,
 }
 
-/// Signal and threshold in one cell, over the noise and after the filters.
+/// Signal and threshold in one cell, over the noise; after the filters unless it is said otherwise.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinePoint {
+    /// Before the filters.
+    pub raw_db: f32,
     pub signal_db: f32,
     pub threshold_db: f32,
 }
@@ -89,10 +75,10 @@ impl Receiver {
         (video.lines, video.cells) = (lines.len(), cells);
         let kept = around * cells..(around + lines.len()) * cells;
         video.raw.clear();
-        video.raw.extend(map.raw[kept.clone()].iter().map(|power| to_byte(*power)));
+        video.raw.extend_from_slice(&map.raw[kept.clone()]);
         let level = self.threshold_over_surroundings();
         video.filtered.clear();
-        video.filtered.extend(map.score[kept].iter().map(|score| to_byte(score * level)));
+        video.filtered.extend(map.score[kept].iter().map(|score| score * level));
     }
 
     /// How far the filtered video must rise for a first crossing.
@@ -127,12 +113,13 @@ impl Receiver {
         };
         let nearest = self.dwell.first_row_from(beams - 0.5 / self.dwell.rows_per_beam());
         let patch = Patch { first_row: nearest - around as i64, rows: 2 * around + 1, first_cell: 0, cells, middle_beams: beams };
-        self.play(radar, &patch, returns, ground, 0, false, workspace);
+        self.play(radar, &patch, returns, ground, 0, true, workspace);
         let map = &workspace.map;
         (around * cells..(around + 1) * cells)
             .map(|place| {
-                let (power, score) = (map.power[place].max(1e-6) as f64, map.score[place].max(1e-9) as f64);
-                LinePoint { signal_db: to_db(power) as f32, threshold_db: to_db(power / score) as f32 }
+                let (power, score) = ((map.power[place] * map.level[place]).max(1e-6) as f64, map.score[place].max(1e-9) as f64);
+                let raw_db = to_db(map.raw[place] as f64) as f32;
+                LinePoint { raw_db, signal_db: to_db(power) as f32, threshold_db: to_db(power / score) as f32 }
             })
             .collect()
     }
@@ -163,14 +150,15 @@ impl Receiver {
         let met_beams: Vec<f64> = returns.iter().map(|one| self.beams_near(beams, one.bearing_deg)).collect();
         let job = Job { radar, first_row, rows, returns, met_beams: &met_beams, ground, wants_raw: false };
         // one whole fold of the speeds
-        let played: Vec<f64> = (0..speeds).map(|index| ((index as f64 + 0.5) / speeds as f64 - 0.5) * -shape.rate_hz).collect();
+        let true_hz: Vec<f64> = (0..speeds).map(|index| ((index as f64 + 0.5) / speeds as f64 - 0.5) * -shape.true_rate_hz).collect();
+        let played: Vec<f64> = true_hz.iter().map(|hz| self.dwell.played_hz(shape, *hz)).collect();
         let mut strengths = Vec::new();
         kernel::spectrum(self, &job, first_cell, &played, &mut strengths);
         RangeSpeed {
             first_range_m: first_cell as f64 * self.cell_m,
             cell_m: self.cell_m,
             cells: strengths.len() / speeds.max(1),
-            speeds_mps: played.iter().map(|hz| speed_mps(self.dwell.true_hz(shape, *hz), self.frequency_hz)).collect(),
+            speeds_mps: true_hz.iter().map(|hz| speed_mps(*hz, self.frequency_hz)).collect(),
             strengths_db: strengths.iter().map(|power| to_db(*power as f64) as f32).collect(),
         }
     }

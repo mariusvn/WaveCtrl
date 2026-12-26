@@ -13,7 +13,7 @@ mod threshold;
 mod video;
 
 pub use oracle::GroundLevel;
-pub use video::{LinePoint, RangeSpeed, Video, video_db};
+pub use video::{LinePoint, RangeSpeed, Video};
 
 use crate::chance::exp;
 use crate::radar::Radar;
@@ -156,6 +156,8 @@ pub struct Receiver {
     /// Strength of one pulse at a range of one metre for one square metre.
     strength_at_one: f64,
     loss_db: f64,
+    pulse_dbm: f64,
+    noise_dbm: f64,
 }
 
 impl Receiver {
@@ -188,8 +190,11 @@ impl Receiver {
         let gain = crate::from_db(radar.gain_db);
         let spread = square(4.0 * std::f64::consts::PI) * 4.0 * std::f64::consts::PI * fourth(reference_range_m);
         let noise_w_per_hz = 1.380_649e-23 * 290.0 * crate::from_db(radar.noise_db);
-        let ideal =
-            radar.average_power_w * dwell.beam_s * square(gain * wavelength_m) * radar.reference.echo_m2 / (spread * noise_w_per_hz);
+        let energy_j = radar.average_power_w * radar.dwell_s();
+        let ideal = energy_j * square(gain * wavelength_m) * radar.reference.echo_m2 / (spread * noise_w_per_hz);
+        // a pulse as long as its cell, once compressed, and the noise that comes in with it
+        let pulse_s = 2.0 * radar.cell_m / crate::LIGHT_MPS;
+        let to_dbm = |watts: f64| crate::to_db(watts) + 30.0;
         Receiver {
             instructions: Instructions::best(),
             is_airborne: radar.is_airborne,
@@ -209,6 +214,8 @@ impl Receiver {
             fall_of_row: 1.0 / (1.0 / BEAM_FALL + square(row_beams) / 6.0),
             strength_at_one,
             loss_db: crate::to_db(ideal / (needed * dwell.pulses_per_beam())),
+            pulse_dbm: to_dbm(energy_j / dwell.pulses_per_beam() / pulse_s),
+            noise_dbm: to_dbm(noise_w_per_hz / pulse_s),
             dwell,
             processing,
             oracle,
@@ -225,6 +232,16 @@ impl Receiver {
     /// What must be lost, beyond the noise, for the reference to hold with the power and the antenna given.
     pub fn loss_db(&self) -> f64 {
         self.loss_db
+    }
+
+    /// Power of a pulse, compressed to the length of its cell. When only part of the pulses is played, each holds the energy of several.
+    pub fn pulse_dbm(&self) -> f64 {
+        self.pulse_dbm
+    }
+
+    /// Noise of the receiver in the band of such a pulse.
+    pub fn noise_dbm(&self) -> f64 {
+        self.noise_dbm
     }
 
     pub fn cell_m(&self) -> f64 {
