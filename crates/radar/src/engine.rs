@@ -8,6 +8,7 @@ use crate::sight::{Ridge, drop_m, lowest_visible};
 use picture::geometry::{METRES_PER_FOOT, MPS_PER_KNOT, bearing_deg, distance_m};
 use std::cell::RefCell;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use wave::answer::{self, Asked, Reading, Reflection};
 use wave::body::{self, Body, View};
 use wave::chance;
@@ -24,10 +25,13 @@ const HOVERING_KT: f64 = 20.0;
 const SURELY_NOT: f64 = 1e-3;
 /// Seen from there, an aircraft is seen more often than not.
 const EVEN_CHANCE: f64 = 0.5;
-/// A detection farther than this from any aircraft, in cells and in beams, is made of ground: the false plots are drawn apart, over all the
-/// ground alike, or they would tell where a hidden aircraft flies.
+/// A detection farther than this from any aircraft, in cells and in beams, is not made by one: see `is_without_aircraft`.
 const FARTHEST_CELLS: f64 = 3.0;
 const FARTHEST_BEAMS: f64 = 1.0;
+/// Noise alone passes the threshold by more than this once in millions of looks.
+const FAR_OVER_DB: f64 = 6.0;
+/// An aircraft that adds less than this to what is there without it has not made the detection.
+const LEAST_ADDED_DB: f64 = 3.0;
 /// Faster than this along the beam, a speed was read on the wrong turn of the dial.
 const FASTEST_MPS: f64 = 550.0;
 /// An answer and an echo closer than this are one aircraft for the station.
@@ -487,17 +491,31 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
     let middle = looks[echoing[group[0]].look].state.position;
     let has_map = first.stand.has_map();
     let mean = if has_map { Default::default() } else { first.stand.level(first.antenna, middle) };
+    let is_ground_there = AtomicBool::new(false);
     let ground = |bearing_deg: f64, first_cell: i64, land: &mut [f32], sea: &mut [f32]| {
         if !(has_map && first.stand.fill(bearing_deg, first_cell, land, sea)) {
             land.fill(mean.land as f32);
             sea.fill(mean.sea as f32);
+        }
+        if land.iter().chain(sea.iter()).any(|level| *level > 0.0) {
+            is_ground_there.store(true, Ordering::Relaxed);
         }
     };
     let has_ground = has_map || mean.land + mean.sea > 0.0;
     let patch = machine.receiver.patch(first.turn as i64, &places);
     let look = receiver::Look { radar: first.stand.key, patch, returns: &returns, ground: has_ground.then_some(&ground) };
     machine.receiver.look(&look, workspace);
-    for detection in workspace.detections() {
+    let detections = workspace.detections().to_vec();
+    // The false plots are drawn apart, over all the ground alike: those that a look finds would tell where a hidden aircraft flies. The same
+    // pulses without any aircraft show them
+    let is_doubtful = |detection: &receiver::Detection| is_ground_there.load(Ordering::Relaxed) || detection.over_threshold_db < FAR_OVER_DB;
+    let without: &[receiver::Detection] = if detections.iter().any(is_doubtful) {
+        machine.receiver.look(&receiver::Look { returns: &[], ..look }, workspace);
+        workspace.detections()
+    } else {
+        &[]
+    };
+    for detection in detections.iter().filter(|detection| !is_without_aircraft(detection, without, radar)) {
         let apart = |&index: &usize| {
             let aside_deg = (echoing[index].bearing_deg - detection.bearing_deg + 180.0).rem_euclid(360.0) - 180.0;
             ((echoing[index].range_m - detection.range_m).abs() / radar.cell_m, aside_deg.abs() / radar.beam_width_deg)
@@ -544,6 +562,15 @@ fn play_group(looks: &[Look], machine: &Machine, echoing: &[Echoing], group: &[u
             },
         });
     }
+}
+
+/// Whether the same pulses give that detection, or nearly, when no aircraft is there.
+fn is_without_aircraft(detection: &receiver::Detection, without: &[receiver::Detection], radar: &wave::Radar) -> bool {
+    without.iter().any(|other| {
+        let aside_deg = (detection.bearing_deg - other.bearing_deg + 180.0).rem_euclid(360.0) - 180.0;
+        let is_there = (detection.range_m - other.range_m).abs() < radar.cell_m && aside_deg.abs() < radar.beam_width_deg / 2.0;
+        is_there && detection.strength_db < other.strength_db + LEAST_ADDED_DB
+    })
 }
 
 /// What rotors add to the echo of the aircraft itself, pulse by pulse.
