@@ -114,13 +114,15 @@ pub struct Video {
     pub filtered: TwoTurns,
 }
 
+/// In a picture of the video, bytes from there on are cells where the radar itself found something: over the threshold once filtered. Under
+/// it, all the rest.
+pub const FOUND_FROM: u8 = 208;
+
 /// Bearing after bearing, clockwise from north.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct TwoTurns {
     pub now: Vec<u8>,
     pub before: Vec<u8>,
-    /// Decibels over the noise of a byte of 0 and of 255.
-    pub scale_db: [f32; 2],
 }
 
 /// The signal along one bearing, in decibels over the noise, one value for each cell of `Sheet::cell_m`.

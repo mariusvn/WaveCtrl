@@ -14,11 +14,13 @@ use ui::theme;
 
 const RING: Color32 = Color32::from_rgb(0x3b, 0x49, 0x51);
 const PLOT: Color32 = Color32::from_rgb(0xf4, 0xf7, 0xf8);
+/// Around an aircraft: its echo is seen inside.
+const RING_RADIUS: f32 = 9.0;
 /// A click this near is for the aircraft.
 const NEAR: f32 = 12.0;
 
 pub fn note(app: &App) -> String {
-    working_radar(app).map(|radar| tr!("{distance} NM", distance = (radar.echo_range_m / METRES_PER_NM).round())).unwrap_or_default()
+    working_radar(app).map(|radar| tr!("{distance} NM, click an aircraft or drag to aim", distance = (radar.echo_range_m / METRES_PER_NM).round())).unwrap_or_default()
 }
 
 /// Before or after the filters; returns where it begins.
@@ -120,14 +122,14 @@ pub fn show(app: &mut App, ui: &mut Ui, body: Rect) {
         let is_hovered = hovered.is_some_and(|hovered| hovered.aim == mark.aim);
         match mark.has_it {
             _ if is_chosen(app, mark, target) => {}
-            Some(true) => canvas.ring(mark.place, 5.5, if is_hovered { 2.0 } else { 1.2 }, PLOT),
-            Some(false) => canvas.ring(mark.place, 5.5, if is_hovered { 2.0 } else { 1.2 }, app.theme.not_concerned.gamma_multiply(0.75)),
-            None => crate::debrief::dashed_circle(&mut canvas, mark.place, 5.5, app.theme.unseen),
+            Some(true) => canvas.ring(mark.place, RING_RADIUS, if is_hovered { 1.8 } else { 0.9 }, PLOT),
+            Some(false) => canvas.ring(mark.place, RING_RADIUS, if is_hovered { 1.8 } else { 0.9 }, app.theme.not_concerned.gamma_multiply(0.75)),
+            None => crate::debrief::dashed_circle(&mut canvas, mark.place, RING_RADIUS, app.theme.unseen),
         }
     }
     let chosen_place = marks.iter().find(|mark| is_chosen(app, mark, target)).map(|mark| mark.place).or(target);
     if let (Some(place), Some(name)) = (chosen_place, target_name(app)) {
-        canvas.ring(place, 7.5, 1.8, caution);
+        canvas.ring(place, RING_RADIUS + 2.0, 1.4, caution);
         name_beside(&mut canvas, body, place, &name, caution);
     }
     for ring in 1..(range_nm / step_nm).ceil() as u32 {
@@ -161,7 +163,7 @@ fn haloed(canvas: &mut Canvas, baseline: Pos2, text: &str, size: f32, color: Col
 fn name_beside(canvas: &mut Canvas, body: Rect, place: Pos2, name: &str, color: Color32) {
     const SIZE: f32 = 12.0;
     let width = text_width(name, SIZE);
-    let left = place.x - 13.0 - width;
-    let baseline = pos2(if left < body.left() + 4.0 { place.x + 13.0 } else { left }, place.y + 4.0);
+    let left = place.x - 16.0 - width;
+    let baseline = pos2(if left < body.left() + 4.0 { place.x + 16.0 } else { left }, place.y + 4.0);
     haloed(canvas, baseline, name, SIZE, color);
 }

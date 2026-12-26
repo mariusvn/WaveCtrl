@@ -42,17 +42,22 @@ fn contour(value: f32, level: f32, steepness: f32, width: f32) -> f32 {
     return clamp(0.5 * width + 0.5 - abs(value - level) / max(steepness, 1e-4), 0.0, 1.0);
 }
 
-/// What the spot of a tube shows there: a cell is less than a pixel deep on a whole scope, and would hardly be seen.
+/// 1 for what a radar found (`FOUND_FROM` in polar.rs), 0 for all the rest.
+fn found(echo: vec2<f32>) -> vec2<f32> {
+    return smoothstep(vec2<f32>(0.79), vec2<f32>(0.815), echo);
+}
+
+/// What is found leaves a spot, as on a tube: its cells are less than a pixel deep on a whole scope, and would hardly be seen.
 fn spot(distance: f32, bearing: f32) -> vec2<f32> {
     // steps no longer than what each look holds, or the spot would have holes
     let step_m = max(polar.spot_m / 3.0, polar.metres_per_pixel);
     let aside = 2.0 * step_m / (TURN * max(distance, 2.0 * step_m));
-    var brightest = polar_cell(distance, bearing, step_m);
+    var brightest = polar_cell(distance, bearing, polar.metres_per_pixel);
     for (var side = -1.0; side < 2.0; side += 2.0) {
         let near = polar_cell(abs(distance + side * step_m), bearing, step_m);
         let far = polar_cell(abs(distance + 2.0 * side * step_m), bearing, step_m);
         let beside = polar_cell(distance, fract(bearing + side * aside), step_m);
-        brightest = max(brightest, max(near, 0.7 * max(far, beside)));
+        brightest = max(brightest, max(near * found(near), 0.75 * max(far * found(far), beside * found(beside))));
     }
     return brightest;
 }
@@ -81,8 +86,11 @@ fn polar_color(position: vec2<f32>) -> vec4<f32> {
     let is_this_turn = bearing <= polar.beam;
     let echo = select(both.g, both.r, is_this_turn);
     let left = mix(1.0, polar.afterglow, age);
-    let shown = clamp(echo * left * polar.strength, 0.0, 1.0) * edge;
-    return mix(polar.color, polar.second_color, smoothstep(0.55, 1.0, echo) * left) * shown;
+    // what is found stands out of the ground, however strong that is
+    let is_found = found(vec2<f32>(echo)).x;
+    let strength = mix(polar.strength, clamp(2.0 * polar.strength, 0.0, 1.0), is_found);
+    let shown = clamp(echo * left * strength, 0.0, 1.0) * edge;
+    return mix(polar.color, polar.second_color, is_found * left) * shown;
 }
 
 @fragment

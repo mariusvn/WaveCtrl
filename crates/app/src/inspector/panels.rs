@@ -82,15 +82,27 @@ fn radar(app: &mut App, ui: &mut Ui) {
     ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(ui.cursor().min, vec2(width, 0.0))), |ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        for (label, value) in [
+        let rows = [
             (tr!("Wave"), format!("{wave}, {}", tr!("{frequency} MHz", frequency = i18n::group_digits(sheet.frequency_mhz.round() as i64)))),
             (tr!("Power"), power),
             (tr!("Pulses"), tr!("{rate} /s", rate = rates.join(", "))),
             (tr!("Beam"), tr!("{width}° wide, {height}° high", width = i18n::format_decimal(sheet.beam_width_deg, 1), height = i18n::format_decimal(sheet.beam_height_deg, 1))),
             (tr!("Turns in"), tr!("{seconds} s", seconds = i18n::format_decimal(sheet.turn_s, 1))),
             (tr!("Known to see"), reference),
-        ] {
+        ];
+        let tooltips = [
+            tr!("The shorter the wave, the thinner the beam; a long one bends more around the relief"),
+            tr!("On average: a pulse is far stronger, and lasts a few millionths of a second"),
+            tr!("The more pulses on an aircraft, the easier it is told from the ground; the rate changes so that no speed stays hidden"),
+            tr!("Two aircraft closer than its width, at the same distance, are one echo"),
+            tr!("An aircraft is seen once a turn at most"),
+            tr!("The echo that this radar is known to see: the model is set on it"),
+        ];
+        for ((label, value), tooltip) in rows.into_iter().zip(tooltips) {
+            let top = ui.cursor().min;
             widgets::pair(ui, 86.0, label, &value, theme::TEXT);
+            let row = Rect::from_min_max(top, pos2(top.x + width, ui.cursor().min.y));
+            ui.interact(row, ui.id().with(("sheet", label)), Sense::hover()).on_hover_text(tooltip);
         }
     });
     draw_pattern(ui, Rect::from_min_size(pos2(ui.max_rect().right() - PATTERN.x - 8.0, top - 4.0), PATTERN), &sheet.pattern);
@@ -283,6 +295,20 @@ fn term_text(term: Term) -> &'static str {
     }
 }
 
+/// In plain words, for who does not count in decibels.
+fn term_tooltip(term: Term) -> &'static str {
+    match term {
+        Term::Sent => tr!("Power of one pulse. Every 3 dB doubles the power, every 10 dB makes it ten times as strong"),
+        Term::Antenna => tr!("The antenna gathers the wave in one direction, once when it sends and once when it listens"),
+        Term::Distance => tr!("The wave spreads out on its way: twice as far, the echo is sixteen times as weak"),
+        Term::Path => tr!("What the ridges hide, and what the ground sends back with the wave or against it"),
+        Term::Elevation => tr!("Above or below the middle of the beam, less of it falls on the aircraft"),
+        Term::Aircraft => tr!("What this aircraft sends back, seen from this side"),
+        Term::Losses => tr!("What is lost in the radar itself, and its gain turned down close to it"),
+        Term::Filters => tr!("The radar takes away what does not move: an aircraft that is slow, or flies across the beam, goes with it"),
+    }
+}
+
 /// In one line, why it is seen or not.
 fn verdict(app: &App, study: &EchoStudy) -> String {
     let radar = super::radars(app).get(study.radar).map(|radar| radar.name.as_str()).unwrap_or_default();
@@ -311,7 +337,8 @@ fn strength(app: &App, ui: &mut Ui) {
     }
     let (least, most) = (ends.iter().copied().fold(0.0, f64::min), ends.iter().copied().fold(0.0, f64::max));
     for (i, &(term, decibels)) in terms.iter().enumerate() {
-        let (row, _) = draw::row(ui, ROW, Sense::hover());
+        let (row, response) = draw::row(ui, ROW, Sense::hover());
+        response.on_hover_text(term_tooltip(term));
         let middle = row.center().y;
         let value = if i == 0 { i18n::format_decimal(decibels, 0) } else { charts::signed(decibels, if decibels.abs() < 9.95 { 1 } else { 0 }) };
         let bars = egui::Rangef::new(row.left() + row.width() * 0.47, row.right() - 48.0);

@@ -22,7 +22,8 @@ use i18n::tr;
 use picture::geometry::{self, distance_m};
 use picture::{Contact, Flat, RadarState, RadarStatus, Subject};
 use radar::inspection::Aim;
-use scope::View;
+use scope::canvas::Instance;
+use scope::{Canvas, View};
 use std::sync::{Arc, Weak};
 use ui::icons::{self, icon};
 use ui::theme;
@@ -39,6 +40,29 @@ enum Chart {
     Signal,
 }
 
+/// Lines that change only with what they show: thousands of them, kept from one frame to the next.
+struct Drawn<K> {
+    key: Option<K>,
+    lines: Vec<Instance>,
+}
+
+impl<K> Default for Drawn<K> {
+    fn default() -> Drawn<K> {
+        Drawn { key: None, lines: Vec::new() }
+    }
+}
+
+impl<K: PartialEq> Drawn<K> {
+    fn draw(&mut self, canvas: &mut Canvas, key: K, draw: impl FnOnce(&mut Canvas)) {
+        if self.key.as_ref() != Some(&key) {
+            let mut lines = Canvas::default();
+            draw(&mut lines);
+            *self = Drawn { key: Some(key), lines: lines.instances };
+        }
+        canvas.instances.extend_from_slice(&self.lines);
+    }
+}
+
 pub struct State {
     /// Index in `Picture::radars`.
     radar: usize,
@@ -53,6 +77,8 @@ pub struct State {
     /// Where one goes back to.
     came_from: Mode,
     wave: Sketch<wave::Key, wave::Picture>,
+    speeds: Drawn<speeds::Key>,
+    signal: Drawn<signal::Key>,
     /// The round picture, for the status bar.
     around: View,
     /// Of the recording that all this was chosen for.
@@ -61,7 +87,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> State {
-        State { radar: 0, aim: None, is_filtered: false, enlarged: None, wave_share: 0.434, speeds_share: 0.6, came_from: Mode::Control, wave: Sketch::default(), around: View::default(), world: Weak::new() }
+        State { radar: 0, aim: None, is_filtered: false, enlarged: None, wave_share: 0.434, speeds_share: 0.6, came_from: Mode::Control, wave: Sketch::default(), speeds: Drawn::default(), signal: Drawn::default(), around: View::default(), world: Weak::new() }
     }
 }
 
@@ -253,9 +279,10 @@ fn nearest_working(radars: &[RadarStatus], from: Flat) -> Option<usize> {
     (0..radars.len()).filter(|&index| radars[index].state == RadarState::Working).min_by(|a, b| from_there_m(a).total_cmp(&from_there_m(b)))
 }
 
-/// Speeds are read around one aircraft: without its echo there is nothing to draw, and the signal takes the room.
+/// Speeds are read around one aircraft, whose truth a mission that goes on does not tell. Along a bearing the chart keeps its place: the
+/// others would jump under the mouse that drags it.
 fn has_speeds(app: &App) -> bool {
-    app.inspector.has_aircraft() && app.session.as_ref().is_some_and(|session| !session.is_live())
+    app.session.as_ref().is_some_and(|session| !session.is_live())
 }
 
 fn lay_out(app: &mut App, ui: &mut Ui, rect: Rect) {

@@ -27,6 +27,9 @@ const SAME_AIRCRAFT_M: f64 = 1500.0;
 /// A track is not always where its aircraft is: in a turn, or behind a ridge.
 const TRACKED_WITHIN_M: f64 = 4000.0;
 
+/// What draws knows nothing of radars: the two crates say the same number each on its side.
+const _: () = assert!(scope::FOUND_FROM == inspection::FOUND_FROM);
+
 /// The raw video of one turn and of the one before, ready to be drawn.
 pub struct VideoPicture {
     pub video: Video,
@@ -101,6 +104,7 @@ impl Giver {
         what(&self.moment.lock().expect("the interface does not panic while reading"))
     }
 
+    /// `put` swaps what it replaces with what it brings: pictures of some megabytes are then freed by who made them, once the lock is let go.
     fn give(&self, put: impl FnOnce(&mut Moment) -> bool) {
         let is_wanted = {
             let mut moment = self.moment.lock().expect("the interface does not panic while reading");
@@ -302,11 +306,11 @@ fn answer_video(world: Arc<World>, giver: Giver) -> impl FnMut(VideoQuestion) {
         }
         kept.drain(..kept.len().saturating_sub(TURNS_KEPT));
         let picture_of = |now: usize| Arc::new(VideoPicture::new(inspection::video(&turns[now].post, radar, turns[now].north_s, &received[now], &received[now - 1])));
-        let pictures = vec![picture_of(1), picture_of(2)];
+        let mut pictures = vec![picture_of(1), picture_of(2)];
         giver.give(|moment| {
             let is_wanted = moment.wishes.watched == Some(radar);
             if is_wanted {
-                moment.video = pictures;
+                std::mem::swap(&mut moment.video, &mut pictures);
             }
             is_wanted
         });
@@ -317,6 +321,7 @@ fn answer_echo(world: Arc<World>, giver: Giver) -> impl FnMut(EchoQuestion) {
     move |EchoQuestion { radar, post, aim, bearing_deg, turn, time_s, around, study }| {
         let beam: Beam = inspection::beam(&world.terrain, &post, radar, turn, time_s, bearing_deg, &around);
         let study: Option<EchoStudy> = study.and_then(|(passages, truth)| inspection::study(&world.terrain, radar, &passages, truth));
+        let mut answer = (Some(Arc::new(beam)), study.map(Arc::new));
         giver.give(|moment| {
             // a bearing that is dragged goes on while this one was worked out: it is still nearer than the one on show
             let is_wanted = match (&moment.wishes.inspected, &aim) {
@@ -325,8 +330,11 @@ fn answer_echo(world: Arc<World>, giver: Giver) -> impl FnMut(EchoQuestion) {
                 (None, _) => false,
             };
             if is_wanted {
-                moment.beam = Some(Arc::new(beam));
-                moment.study = study.filter(|_| moment.live.is_none()).map(Arc::new);
+                std::mem::swap(&mut moment.beam, &mut answer.0);
+                if moment.live.is_some() {
+                    answer.1 = None;
+                }
+                std::mem::swap(&mut moment.study, &mut answer.1);
             }
             is_wanted
         });
@@ -336,11 +344,11 @@ fn answer_echo(world: Arc<World>, giver: Giver) -> impl FnMut(EchoQuestion) {
 fn answer_attempts(world: Arc<World>, giver: Giver) -> impl FnMut(AttemptsQuestion) {
     move |AttemptsQuestion { explained, by_radar }| {
         let of_radar = |(radar, passages): (String, Vec<Passage>)| Attempts { passes: inspection::passes(&world.terrain, &passages), radar };
-        let attempts = Arc::new(by_radar.into_iter().map(of_radar).collect::<Vec<Attempts>>());
+        let mut attempts = Arc::new(by_radar.into_iter().map(of_radar).collect::<Vec<Attempts>>());
         giver.give(|moment| {
             let is_wanted = moment.wishes.explained == Some(explained) && moment.live.is_none();
             if is_wanted {
-                moment.attempts = attempts;
+                std::mem::swap(&mut moment.attempts, &mut attempts);
             }
             is_wanted
         });

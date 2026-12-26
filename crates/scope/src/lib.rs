@@ -17,7 +17,7 @@ pub mod traffic;
 pub mod view;
 
 pub use canvas::Canvas;
-pub use polar::{PolarImage, PolarLayer, PolarLook};
+pub use polar::{FOUND_FROM, PolarImage, PolarLayer, PolarLook};
 pub use relief::Relief;
 pub use theme::Theme;
 pub use view::View;

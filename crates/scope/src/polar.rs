@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const LARGEST_SIDE: usize = 8192;
 /// Half of the depth of the smallest echo on the screen.
 const SPOT_POINTS: f64 = 3.0;
+/// Bytes of echoes from there on are what a radar found: they keep their strength in smaller copies, and their spot on the screen. `found` in
+/// polar.wgsl begins just under it.
+pub const FOUND_FROM: u8 = 208;
 /// The turn under way and the one before.
 pub(crate) const BYTES_PER_TEXEL: usize = 2;
 
@@ -68,7 +71,9 @@ fn half(width: usize, height: usize, texels: &[u8], peaks: u32) -> (u32, u32, Ve
                     strongest = strongest.max(texel);
                 }
                 let mean = (sum + 2) / 4;
-                smaller.push((mean + (strongest - mean.min(strongest)) * peaks / 256) as u8);
+                let is_found = peaks > 0 && strongest >= u32::from(FOUND_FROM);
+                let kept = if is_found { strongest } else { mean + (strongest - mean.min(strongest)) * peaks / 256 };
+                smaller.push(kept as u8);
             }
         }
     }
@@ -168,6 +173,8 @@ mod tests {
         // an echo alone among nothing stays
         let echo = PolarImage::with_peaks(4, 2, &[0, 0, 200, 0, 0, 0, 0, 0], &[0; 8], 0.5);
         assert_eq!(echo.data().levels[1].2, [0, 0, 125, 0]);
+        let found = PolarImage::with_peaks(4, 2, &[0, 0, 230, 0, 0, 0, 0, 0], &[0; 8], 0.5);
+        assert_eq!(found.data().levels[1].2, [0, 0, 230, 0]);
     }
 
     #[test]

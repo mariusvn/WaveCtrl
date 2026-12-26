@@ -4,11 +4,12 @@
 use super::target_name;
 use crate::app::App;
 use crate::charts;
-use egui::{Align2, Pos2, Rect, Ui, pos2, vec2};
+use egui::{Align2, Color32, Pos2, Rect, Sense, Ui, pos2, vec2};
 use i18n::tr;
 use picture::geometry::{METRES_PER_NM, MPS_PER_KNOT};
 use radar::inspection::{EchoStudy, RangeDoppler};
 use scope::{Canvas, Theme, View};
+use std::sync::Arc;
 use ui::theme;
 
 /// Under this, in decibels over the noise, everything is flat.
@@ -20,13 +21,25 @@ const GROUND_DB: f32 = 15.0;
 const TEXT_LEFT: f32 = 74.0;
 const TEXT_RIGHT: f32 = 84.0;
 
-fn study(app: &App) -> Option<&EchoStudy> {
-    app.session.as_ref()?.moment.study.as_deref().filter(|study| study.radar == app.inspector.radar)
+fn study(app: &App) -> Option<&Arc<EchoStudy>> {
+    app.session.as_ref()?.moment.study.as_ref().filter(|study| study.radar == app.inspector.radar)
 }
 
 pub fn note(app: &App) -> String {
     let Some((name, speeds)) = target_name(app).zip(study(app).and_then(|study| study.speeds.as_ref())) else { return String::new() };
     tr!("{pulses} pulses around {name}, one line for each {cell} m", pulses = speeds.pulses, name = name, cell = speeds.cell_m.round())
+}
+
+/// Slower than this towards the radar or away from it, it stands still for whoever reads.
+const STILL_KT: f64 = 5.0;
+
+/// What the lines depend on.
+#[derive(PartialEq)]
+pub struct Key {
+    /// Held, so that no other study takes its place in memory.
+    study: Arc<EchoStudy>,
+    plot: Rect,
+    caution: Color32,
 }
 
 /// Where each line stands, and how high a decibel is.
@@ -71,9 +84,46 @@ fn draw_line(canvas: &mut Canvas, line: &[Pos2], horizon: &mut [f32], width: f32
     }
 }
 
+fn draw_lines(canvas: &mut Canvas, relief: &Relief, speeds: &RangeDoppler, chosen_cell: usize, caution: Color32) {
+    let line = |cell: usize| -> Vec<Pos2> { (0..speeds.speeds).map(|speed| relief.point(speeds, cell, speed)).collect() };
+    let mut horizon = vec![f32::INFINITY; speeds.speeds];
+    for cell in (0..speeds.cells).filter(|cell| *cell != chosen_cell) {
+        // the farther, the fainter
+        let strength = 0.95 - 0.6 * cell as f32 / speeds.cells as f32;
+        draw_line(canvas, &line(cell), &mut horizon, 1.0, charts::BLUE.gamma_multiply(strength));
+    }
+    // that of the aircraft, whole, over all the others
+    canvas.polyline(&line(chosen_cell), 1.7, caution);
+}
+
+/// "P4019, 290 kt towards the radar, folded to −44 kt".
+fn speed_text(name: &str, closing_mps: f64, fastest_mps: f64) -> String {
+    let speed_kt = closing_mps / MPS_PER_KNOT;
+    if speed_kt.abs() < STILL_KT {
+        return tr!("{name}, still", name = name);
+    }
+    let speed = i18n::group_digits(speed_kt.abs().round() as i64);
+    let folded = charts::signed(folded_mps(closing_mps, fastest_mps) / MPS_PER_KNOT, 0);
+    match (speed_kt > 0.0, closing_mps.abs() > fastest_mps) {
+        (true, false) => tr!("{name}, {speed} kt towards the radar", name = name, speed = speed),
+        (false, false) => tr!("{name}, {speed} kt away from the radar", name = name, speed = speed),
+        (true, true) => tr!("{name}, {speed} kt towards the radar, folded to {folded} kt", name = name, speed = speed, folded = folded),
+        (false, true) => tr!("{name}, {speed} kt away from the radar, folded to {folded} kt", name = name, speed = speed, folded = folded),
+    }
+}
+
+/// The speed that is read for a true one: the same, more or less a whole number of folds.
+fn folded_mps(closing_mps: f64, fastest_mps: f64) -> f64 {
+    (closing_mps + fastest_mps).rem_euclid(2.0 * fastest_mps) - fastest_mps
+}
+
 pub fn show(app: &mut App, ui: &mut Ui, body: Rect) {
     ui.painter().rect_filled(body, 0.0, charts::PLOT_GROUND);
-    let Some((study, speeds)) = study(app).and_then(|study| Some((study, study.speeds.as_ref()?))) else {
+    if !app.inspector.has_aircraft() {
+        return charts::message(ui, body, tr!("Choose an aircraft to see its speed"));
+    }
+    let study = study(app).cloned();
+    let Some((study, speeds)) = study.as_ref().and_then(|study| Some((study, study.speeds.as_ref()?))) else {
         return charts::message(ui, body, tr!("The beam has not passed over this aircraft"));
     };
     let plot = Rect::from_min_max(body.min + vec2(TEXT_LEFT, 26.0), body.max - vec2(TEXT_RIGHT, 29.0));
@@ -84,17 +134,10 @@ pub fn show(app: &mut App, ui: &mut Ui, body: Rect) {
     let chosen_cell = (((study.distance_m - speeds.first_m) / speeds.cell_m) as usize).min(speeds.cells - 1);
     let caution = app.theme.caution;
     let mut canvas = Canvas::new();
-    let mut horizon = vec![f32::INFINITY; speeds.speeds];
-    for cell in 0..speeds.cells {
-        let line: Vec<Pos2> = (0..speeds.speeds).map(|speed| relief.point(speeds, cell, speed)).collect();
-        // the farther, the fainter
-        let strength = 0.95 - 0.6 * cell as f32 / speeds.cells as f32;
-        let (width, color) = if cell == chosen_cell { (1.7, caution) } else { (1.0, charts::BLUE.gamma_multiply(strength)) };
-        draw_line(&mut canvas, &line, &mut horizon, width, color);
-    }
+    let key = Key { study: study.clone(), plot, caution };
+    app.inspector.speeds.draw(&mut canvas, key, |canvas| draw_lines(canvas, &relief, speeds, chosen_cell, caution));
     // the aircraft: the highest place of its line that is not the ground
-    let part_of = |closing_mps: f64| ((closing_mps + speeds.fastest_mps).rem_euclid(2.0 * speeds.fastest_mps) / (2.0 * speeds.fastest_mps)) as f32;
-    let shown = part_of(study.closing_mps);
+    let shown = ((folded_mps(study.closing_mps, speeds.fastest_mps) / speeds.fastest_mps + 1.0) / 2.0) as f32;
     let peak = relief.point(speeds, chosen_cell, (shown * (speeds.speeds - 1) as f32).round() as usize);
     canvas.disc(peak, 5.0, charts::PLOT_GROUND);
     canvas.disc(peak, 4.0, caution);
@@ -122,17 +165,31 @@ pub fn show(app: &mut App, ui: &mut Ui, body: Rect) {
         charts::text(ui, pos2(plot.center().x - 0.13 * plot.width(), body.top() + 18.0), Align2::RIGHT_CENTER, tr!("The ground, still"), 12.0, theme::MENU_TEXT);
     }
     let name = target_name(app).unwrap_or_default();
-    let says = if study.pulse_db < 0.0 { tr!("{name}, lost in the noise", name = name) } else if study.closing_mps >= 0.0 { tr!("{name}, coming closer", name = name) } else { tr!("{name}, going away", name = name) };
+    let says = if study.pulse_db < 0.0 { tr!("{name}, lost in the noise", name = name) } else { speed_text(&name, study.closing_mps, speeds.fastest_mps) };
     // on the side of the ground where there is nothing
     let (align, shift) = if shown >= 0.5 { (Align2::LEFT_BOTTOM, 10.0) } else { (Align2::RIGHT_BOTTOM, -10.0) };
     let width = ui.painter().layout_no_wrap(says.clone(), egui::FontId::proportional(12.0), caution).size().x;
-    let x = (peak.x + shift).clamp(body.left() + 6.0 + if shown >= 0.5 { 0.0 } else { width }, body.right() - 6.0 - if shown >= 0.5 { width } else { 0.0 });
+    let (on_left, on_right) = if shown >= 0.5 { (0.0, width) } else { (width, 0.0) };
+    // in a narrow chart the words may not fit: their beginning is what stays
+    let x = (peak.x + shift).min(body.right() - 6.0 - on_right).max(body.left() + 6.0 + on_left);
     charts::text(ui, pos2(x, peak.y - 5.0), align, &says, 12.0, caution);
+    let apart = tr!("For this radar, speeds {step} kt apart are the same: a fast aircraft is read among the slow ones", step = (2.0 * fastest_kt).round());
+    ui.interact(plot, ui.id().with("speeds"), Sense::hover()).on_hover_text(apart);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folded_speed_is_said_with_the_true_one() {
+        let kt = |speed: f64| speed * MPS_PER_KNOT;
+        assert_eq!(speed_text("P1", kt(2.0), kt(50.0)), "P1, still");
+        assert_eq!(speed_text("P1", kt(30.0), kt(50.0)), "P1, 30 kt towards the radar");
+        assert!((folded_mps(kt(256.0), kt(50.0)) - kt(-44.0)).abs() < 1e-9 && (folded_mps(kt(-30.0), kt(50.0)) - kt(-30.0)).abs() < 1e-9);
+        let said = speed_text("P1", kt(256.0), kt(50.0));
+        assert!(said.starts_with("P1, 256 kt towards the radar, folded to") && said.ends_with("44 kt"), "{said}");
+    }
 
     #[test]
     fn a_line_goes_behind_those_in_front() {
