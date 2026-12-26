@@ -1,0 +1,351 @@
+//! From the crossings to what the radar reports: peaks, their middle, their strength, their speed, and how sure each is.
+
+use super::map::Map;
+use super::{Detection, Evidence, PULSE_CELLS, Processing, Receiver, cell_response};
+use crate::chance::{bell, exp, key};
+use crate::{LIGHT_MPS, to_db};
+
+/// Two peaks are two echoes if the strength between them falls under this part of the weaker one.
+const VALLEY: f32 = 0.5;
+/// Farther apart than this, nothing links two peaks.
+const LINKED_CELLS: f64 = 5.0;
+const LINKED_BEAMS: f64 = 2.5;
+/// Aircraft are looked for up to this speed towards or away from the radar.
+const FASTEST_MPS: f64 = 900.0;
+/// Seed of the errors of the antenna and of the clock, apart from those of the noise.
+const DRAW_OF_ERROR: u64 = 101;
+
+/// A summit of the smoothed strength.
+#[derive(Clone, Copy, Debug)]
+struct Peak {
+    row: usize,
+    cell: usize,
+    amplitude: f32,
+}
+
+#[derive(Default)]
+pub(super) struct Scratch {
+    smooth: Vec<f32>,
+    peaks: Vec<Peak>,
+}
+
+impl Receiver {
+    fn row_beams(&self, map: &Map, row: usize) -> f64 {
+        self.dwell.centre_beams(map.first_row + row as i64)
+    }
+
+    pub(super) fn extract(&self, radar: u64, map: &Map, scratch: &mut Scratch, detections: &mut Vec<Detection>) {
+        detections.clear();
+        if !map.score.iter().any(|score| *score > 1.0) {
+            return;
+        }
+        self.smooth(map, &mut scratch.smooth);
+        self.find_peaks(map, scratch);
+        for index in 0..scratch.peaks.len() {
+            detections.push(self.detection(radar, map, &scratch.peaks, index));
+        }
+        detections.sort_by(|a, b| a.range_m.total_cmp(&b.range_m).then(a.bearing_deg.total_cmp(&b.bearing_deg)));
+    }
+
+    /// Amplitudes over the noise, averaged over half a beam and over the repetition rates, whose filters do not lose the same.
+    fn smooth(&self, map: &Map, smooth: &mut Vec<f32>) {
+        smooth.clear();
+        smooth.resize(map.power.len(), 0.0);
+        let spacing = 1.0 / self.dwell.rows_per_beam();
+        let reach = (spacing * self.dwell.pattern.len() as f64).max(0.5);
+        for row in 0..map.rows {
+            let beams = self.row_beams(map, row);
+            let mut whole = 0.0;
+            for other in 0..map.rows {
+                let weight = (1.0 - (self.row_beams(map, other) - beams).abs() / reach) as f32;
+                if weight <= 0.0 {
+                    continue;
+                }
+                whole += weight;
+                for cell in 0..map.cells {
+                    smooth[row * map.cells + cell] += weight * amplitude(map.power[other * map.cells + cell]);
+                }
+            }
+            smooth[row * map.cells..(row + 1) * map.cells].iter_mut().for_each(|value| *value /= whole);
+        }
+    }
+
+    fn find_peaks(&self, map: &Map, scratch: &mut Scratch) {
+        let smooth = &scratch.smooth;
+        let mut summits: Vec<Peak> = Vec::new();
+        for row in 0..map.rows {
+            for cell in 0..map.cells {
+                let own = smooth[map.at(row, cell)];
+                if own <= 0.0 || !self.is_seen_near(map, row, cell) {
+                    continue;
+                }
+                let is_summit = (row.saturating_sub(1)..(row + 2).min(map.rows)).all(|other_row| {
+                    (cell.saturating_sub(1)..(cell + 2).min(map.cells)).all(|other_cell| {
+                        let other = smooth[map.at(other_row, other_cell)];
+                        // of two equal neighbours, the first
+                        other < own || (other == own && (other_row, other_cell) >= (row, cell))
+                    })
+                });
+                if is_summit {
+                    summits.push(Peak { row, cell, amplitude: own });
+                }
+            }
+        }
+        summits.sort_by(|a, b| b.amplitude.total_cmp(&a.amplitude).then((a.row, a.cell).cmp(&(b.row, b.cell))));
+        scratch.peaks.clear();
+        for summit in summits {
+            if scratch.peaks.iter().all(|peak| self.are_two(map, smooth, *peak, summit)) {
+                scratch.peaks.push(summit);
+            }
+        }
+    }
+
+    /// Whether the decision was taken at that cell, within half a beam.
+    fn is_seen_near(&self, map: &Map, row: usize, cell: usize) -> bool {
+        let beams = self.row_beams(map, row);
+        (0..map.rows).any(|other| map.score[map.at(other, cell)] > 1.0 && (self.row_beams(map, other) - beams).abs() <= 0.5)
+    }
+
+    fn are_two(&self, map: &Map, smooth: &[f32], strong: Peak, weak: Peak) -> bool {
+        let cells = strong.cell.abs_diff(weak.cell) as f64;
+        let beams = (self.row_beams(map, strong.row) - self.row_beams(map, weak.row)).abs();
+        if cells > LINKED_CELLS || beams > LINKED_BEAMS {
+            return true;
+        }
+        let steps = strong.cell.abs_diff(weak.cell).max(strong.row.abs_diff(weak.row));
+        let between = |from: usize, to: usize, step: usize| {
+            // rounded to the nearest, in whole numbers
+            ((2 * (from * (steps - step) + to * step) + steps) / (2 * steps)).min(from.max(to))
+        };
+        (1..steps).any(|step| {
+            let value = smooth[map.at(between(strong.row, weak.row, step), between(strong.cell, weak.cell, step))];
+            value * value < VALLEY * weak.amplitude * weak.amplitude
+        })
+    }
+
+    fn detection(&self, radar: u64, map: &Map, peaks: &[Peak], index: usize) -> Detection {
+        let peak = peaks[index];
+        // each peak keeps the rows on its side of the middle between it and its neighbours
+        let own = |row: usize| {
+            let away = |other: &Peak| other.row.abs_diff(row);
+            peaks.iter().enumerate().all(|(other, that)| other == index || that.cell.abs_diff(peak.cell) > 2 || away(&peak) <= away(that))
+        };
+        let peak_beams = self.row_beams(map, peak.row);
+        let mut rows: Vec<(f64, usize, f64)> = Vec::with_capacity(map.rows);
+        for row in 0..map.rows {
+            let beams = self.row_beams(map, row);
+            if (beams - peak_beams).abs() <= 1.05 && own(row) {
+                let rate = if self.fits_each_rate { self.dwell.rate_of(map.first_row + row as i64) } else { 0 };
+                rows.push((beams - peak_beams, rate, self.whole_amplitude(map, row, peak.cell)));
+            }
+        }
+        let (away_beams, by_rate) = self.fit_beam(&rows);
+        let energy: f64 = rows.iter().map(|(_, _, amplitude)| amplitude * amplitude).sum::<f64>().max(1.0);
+        let offset_cells = self.offset_cells(map, peak, &own);
+
+        let place = [radar, DRAW_OF_ERROR, (map.first_row + peak.row as i64) as u64, (map.first_cell + peak.cell as i64) as u64];
+        let [along, across] = bell(key(&place));
+        let bearing_deg = (peak_beams + away_beams) * self.beam_width_deg + across * self.error_bearing_deg;
+        let range_m = (map.first_cell as f64 + peak.cell as f64 + offset_cells) * self.cell_m + along * self.error_range_m;
+
+        let response = cell_response(offset_cells.abs().min(0.5));
+        let strongest = by_rate.iter().copied().fold(0.0, f64::max);
+        let level = map.level[map.at(peak.row, peak.cell)] as f64;
+        let strength = strongest * strongest * level / (response * response) / self.gain_of_processing;
+        let radial_speed_mps = if self.measures_speed { self.speed(map, peak, &own) } else { None };
+        let best = (0..map.rows)
+            .filter(|row| own(*row))
+            .max_by(|a, b| map.score[map.at(*a, peak.cell)].total_cmp(&map.score[map.at(*b, peak.cell)]))
+            .unwrap_or(peak.row);
+        let (range_error_cells, bearing_error_beams) = match self.processing {
+            Processing::Filters(_) => (RANGE_ERROR_CELLS[0], BEARING_ERROR_BEAMS),
+            // with few rows in the beam, one rate near a blind speed draws the middle towards the other
+            Processing::Canceller(_) => (RANGE_ERROR_CELLS[1], BEARING_ERROR_BEAMS * (1.0 + 2.0 / self.dwell.rows_per_beam())),
+        };
+        let both = |fixed: f64, noise: f64| (fixed * fixed + noise * noise).sqrt();
+        Detection {
+            range_m,
+            range_error_m: both(self.error_range_m, (LEAST_ERROR + range_error_cells / energy.sqrt()) * self.cell_m),
+            bearing_deg: bearing_deg.rem_euclid(360.0),
+            bearing_error_deg: both(self.error_bearing_deg, (LEAST_ERROR + bearing_error_beams / energy.sqrt()) * self.beam_width_deg),
+            strength_db: to_db(strength),
+            radial_speed_mps,
+            over_threshold_db: to_db(map.score[map.at(best, peak.cell)] as f64),
+        }
+    }
+
+    /// Amplitude of a row, with what the next filter holds of the echo when it lies between two.
+    fn whole_amplitude(&self, map: &Map, row: usize, cell: usize) -> f64 {
+        let place = map.at(row, cell);
+        let own = map.power[place];
+        let Processing::Filters(_) = self.processing else { return amplitude(own) as f64 };
+        let count = self.dwell.row(map.first_row + row as i64).pulses;
+        let filter = map.filter[place] as usize;
+        if filter == 0 || !map.has_filters() || count < 4 {
+            return amplitude(own) as f64;
+        }
+        let next = |step: usize| {
+            if (filter + step).is_multiple_of(count) {
+                0.0
+            } else {
+                map.power_of_filter(row, cell, (filter + step) % count) / map.level[place]
+            }
+        };
+        let (after, before) = (next(1), next(count - 1));
+        let next = if after > before { after } else { before };
+        amplitude(own + if next > 1.0 { next - 1.0 } else { 0.0 }) as f64
+    }
+
+    /// Place of the beam's middle among the rows, and the amplitude of each repetition rate there. Each rate has its own gain, since the
+    /// filters do not lose the same: a single one would draw the bearing towards the better rate.
+    fn fit_beam(&self, rows: &[(f64, usize, f64)]) -> (f64, [f64; MOST_RATES]) {
+        let fit = |beams: f64| {
+            let (mut both, mut own) = ([0f64; MOST_RATES], [0f64; MOST_RATES]);
+            for &(at, rate, amplitude) in rows {
+                let away = at - beams;
+                let expected = exp(-self.fall_of_row * away * away);
+                let rate = rate % MOST_RATES;
+                both[rate] += amplitude * expected;
+                own[rate] += expected * expected;
+            }
+            let by_rate: [f64; MOST_RATES] = std::array::from_fn(|rate| both[rate] / own[rate].max(1e-3));
+            (both.iter().zip(&by_rate).map(|(both, amplitude)| both * amplitude).sum::<f64>(), by_rate)
+        };
+        let mut middle = 0.0;
+        for step in [0.2, 0.04] {
+            let values: [f64; 9] = std::array::from_fn(|index| fit(middle + (index as f64 - 4.0) * step).0);
+            let best = (1..8).max_by(|a, b| values[*a].total_cmp(&values[*b])).unwrap_or(4);
+            let (before, at, after) = (values[best - 1], values[best], values[best + 1]);
+            let bend = before - 2.0 * at + after;
+            let part = if bend < 0.0 { (0.5 * (before - after) / bend).clamp(-1.0, 1.0) } else { 0.0 };
+            middle += (best as f64 - 4.0 + part) * step;
+        }
+        (middle, fit(middle).1)
+    }
+
+    /// Where the echo lies between the cells, from the strengths on both sides of the peak: the way back from `cell_response`.
+    fn offset_cells(&self, map: &Map, peak: Peak, own: &dyn Fn(usize) -> bool) -> f64 {
+        let peak_beams = self.row_beams(map, peak.row);
+        let sum = |cell: Option<usize>| -> f64 {
+            let Some(cell) = cell.filter(|cell| *cell < map.cells) else { return 0.0 };
+            let near = (0..map.rows).filter(|row| own(*row) && (self.row_beams(map, *row) - peak_beams).abs() <= 0.6);
+            near.map(|row| amplitude(map.power[map.at(row, cell)]) as f64 * amplitude(map.power[map.at(row, peak.cell)]) as f64).sum()
+        };
+        let (before, at, after) = (sum(peak.cell.checked_sub(1)), sum(Some(peak.cell)), sum(Some(peak.cell + 1)));
+        let whole = before + at + after;
+        if whole <= 0.0 {
+            return 0.0;
+        }
+        let lean = (after - before) / whole;
+        let size = lean.abs();
+        let near = size * (3.0 * PULSE_CELLS - 2.0) / (2.0 + size);
+        let offset = if near <= PULSE_CELLS - 1.0 { near } else { size * (2.0 * PULSE_CELLS - 1.0) - (PULSE_CELLS - 1.0) };
+        offset.min(0.6) * lean.signum()
+    }
+
+    /// Speed away from the radar, when the filters tell it without doubt.
+    fn speed(&self, map: &Map, peak: Peak, own: &dyn Fn(usize) -> bool) -> Option<f64> {
+        let Processing::Filters(_) = &self.processing else { return None };
+        // for each repetition rate, its best row and the frequency there
+        let mut measured: Vec<(f64, f64, f64)> = Vec::with_capacity(MOST_RATES);
+        for rate in 0..self.dwell.pattern.len() {
+            let rows = (0..map.rows).filter(|row| own(*row) && self.dwell.rate_of(map.first_row + *row as i64) == rate);
+            let Some(row) = rows.max_by(|a, b| map.power[map.at(*a, peak.cell)].total_cmp(&map.power[map.at(*b, peak.cell)])) else {
+                continue;
+            };
+            let shape = &self.dwell.pattern[rate];
+            let count = shape.pulses;
+            let filter = map.filter[map.at(row, peak.cell)] as usize;
+            if count < 4 || amplitude(map.power[map.at(row, peak.cell)]) < 3.0 {
+                continue;
+            }
+            let side = |step: usize| amplitude(map.power_of_filter(row, peak.cell, (filter + step) % count)) as f64;
+            let (at, after, before) = (side(0), side(1), side(count - 1));
+            // the two strongest share the echo as their distances to it
+            let lean = if filter == 0 {
+                0.0
+            } else if after > before {
+                after / (at + after)
+            } else {
+                -before / (at + before)
+            };
+            let mut place = (filter as f64 + lean) / count as f64;
+            place -= (place + 0.5).floor();
+            let hz = self.dwell.true_hz(shape, place * shape.rate_hz);
+            let true_rate = if shape.rate_hz >= 0.9 * shape.true_rate_hz { shape.rate_hz } else { shape.true_rate_hz };
+            let width_hz = shape.rate_hz / count as f64 * true_rate / shape.rate_hz;
+            measured.push((hz, true_rate, width_hz));
+        }
+        let first = measured.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let to_mps = -0.5 * self.wavelength_m;
+        let folds = (FASTEST_MPS / (0.5 * self.wavelength_m) / first.1).ceil() as i64;
+        let (mut best, mut second) = ((f64::MAX, 0.0), f64::MAX);
+        for fold in -folds..=folds {
+            let hz = first.0 + fold as f64 * first.1;
+            if (hz * to_mps).abs() > FASTEST_MPS {
+                continue;
+            }
+            // mismatch with the other rates, in filters
+            let (mut mismatch, mut mean, mut weight) = (0f64, hz / first.2, 1.0 / first.2);
+            for other in measured.iter().filter(|other| **other != first) {
+                let apart = other.0 - hz;
+                let apart = apart - (apart / other.1).round() * other.1;
+                mismatch = mismatch.max(apart.abs() / other.2);
+                mean += (hz + apart) / other.2;
+                weight += 1.0 / other.2;
+            }
+            if mismatch < best.0 {
+                (best, second) = ((mismatch, mean / weight), best.0);
+            } else {
+                second = second.min(mismatch);
+            }
+        }
+        (best.0 < 0.8 && second > best.0 + 0.6).then_some(best.1 * to_mps)
+    }
+
+    /// The strongest crossing near a place, seen or not.
+    pub(super) fn evidence_in(&self, map: &Map, beams: f64, range_m: f64) -> Option<Evidence> {
+        let cell = range_m / self.cell_m - map.first_cell as f64;
+        let mut best: Option<(f32, usize, usize)> = None;
+        for row in 0..map.rows {
+            if (self.row_beams(map, row) - beams).abs() > 0.75 {
+                continue;
+            }
+            for near in 0..map.cells {
+                if (near as f64 - cell).abs() <= 1.0 && best.is_none_or(|best| map.score[map.at(row, near)] > best.0) {
+                    best = Some((map.score[map.at(row, near)], row, near));
+                }
+            }
+        }
+        let (score, row, cell) = best?;
+        let place = map.at(row, cell);
+        let rate = self.dwell.rate_of(map.first_row + row as i64);
+        let filter = map.filter[place] as usize;
+        let shape = &self.dwell.pattern[rate];
+        Some(Evidence {
+            over_threshold_db: to_db(score as f64),
+            signal_db: to_db((map.power[place] * map.level[place]) as f64),
+            threshold_db: to_db((map.power[place] * map.level[place] / score.max(1e-9)) as f64),
+            rate_hz: shape.true_rate_hz,
+            filter: matches!(self.processing, Processing::Filters(_)).then_some((filter, shape.pulses)),
+        })
+    }
+}
+
+/// Repetition rates that the fit of the beam tells apart.
+const MOST_RATES: usize = 4;
+/// Errors for an echo whose filtered strengths add up to 1, measured over many looks; in range, for filters and for a canceller.
+const BEARING_ERROR_BEAMS: f64 = 0.55;
+const RANGE_ERROR_CELLS: [f64; 2] = [1.3, 0.8];
+/// What the rounding of the beam and of the pulse leaves to the strongest echoes.
+const LEAST_ERROR: f64 = 0.01;
+
+/// Amplitude over the noise.
+fn amplitude(power: f32) -> f32 {
+    if power > 1.0 { (power - 1.0).sqrt() } else { 0.0 }
+}
+
+/// Speed of an echo whose Doppler frequency is that; kept here for the pictures.
+pub(super) fn speed_mps(hz: f64, frequency_hz: f64) -> f64 {
+    -0.5 * hz * LIGHT_MPS / frequency_hz
+}
