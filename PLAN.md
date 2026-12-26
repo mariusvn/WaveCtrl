@@ -83,6 +83,9 @@ One wgpu pass in egui's paint callback: relief shading from the terrain, then ma
   in order of priority (conflict, assumed, announced, others). This is the hardest part and the one users judge first. Moved by hand, it stays.
 - Colours of alerts follow FAA-HF-STD-010A: red for what needs action now, yellow for caution, never colour alone, contrast of 3:1 at least.
 
+The scope is an instrument: no halo, no shadow, no moving decoration, a relief that stays close to the plains, and colour only where it says something.
+Bearings are read on its edges. A filter never hides what a radar sees, it only takes its label away.
+
 Track states and colours (Night): not concerned `#8a979d`, announced `#f2aea6`, assumed `#f4f7f8`, concerned `#d8b14e`, in negotiation `#ff6999`,
 declared hostile `#ff9a55`, conflict white on `#c1121c`. Sea `#0b1115`. The other values are in the mock-ups' sources.
 

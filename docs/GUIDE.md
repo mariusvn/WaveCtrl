@@ -89,6 +89,12 @@ When no radar sees it any more, its symbol becomes a dashed cross and moves on b
 
 **Symbols.** A disc answers with a transponder. A cross is an echo only. An orange arrowhead was declared hostile. The dots are its former positions. The line ahead shows where it will be in one minute.
 
+**The edges.** The numbers around the scope are magnetic bearings from the centre of the rings. A flight in line with 060 bears 060 from there.
+
+**The status bar.** Under the mouse: latitude and longitude, bearing and distance from your airfield and from the bullseye. Then what you change most: range, speed vectors, history, levels. Click one to choose, or turn the wheel over the first three.
+
+**The level filter** (L) thins out a busy scope. Aircraft outside the levels you chose keep their symbol, fainter, without label, vector or trail: a radar sees them, so they never disappear. Your flights, those that are announced or that you keep in view, conflicts, hostiles, suspects, emergencies and echoes without an altitude stay whole; so does the one under the mouse. The status bar is yellow as long as the filter is on, and it is off again at each start.
+
 ## Reading a label
 
 ```
@@ -276,6 +282,7 @@ On a Mac, Ctrl is the Command key. Ctrl+F finds a flight, a point, a radar or an
 | Ctrl+F or Ctrl+Shift+P | search |
 | F6, F7, F8 | assume, transfer, acknowledge |
 | Ctrl+Z, Ctrl+Y | take the last order back, give it again |
+| V, L | speed vectors, level filter |
 | S, M, P, H | select, range and bearing, minimum separation, separation circle |
 | `+` and `-`, Home | zoom, centre on your position |
 | End | the airport from close |

@@ -78,6 +78,9 @@ Each has a choice made meanwhile.
 28. Normandy shows today's airfields. Do you want those of 1944?
 29. Is a program 21 MB larger acceptable? The theatres could be downloaded instead.
 
+**Level filter**
+30. The bands proposed are 000 to 100, 000 to 245 and 245 to 600, any other being typed. Does your group cut its airspace elsewhere?
+
 ## Platforms
 | System | What was checked |
 |---|---|
@@ -97,6 +100,15 @@ The two cross-builds were made again with the live missions and the twelve theat
 | A jump to any moment of that hour | under 100 ms | 22 ms |
 
 The graphics card's own time was not measured: this machine has none.
+
+## A more sober scope
+Asked by the owner, with the photograph of a real terminal radar: serious and professional, neither cartoon nor game, advanced without being heavy.
+Taken away: relief that looked like plastic (about half as strong, in the three themes; the Radar menu gives it back, up to 150 %), the second ring around who speaks, the bars that danced beside a voice, shadows under windows and menus, thick violet boxes in Debrief, the time of a frame (now in Help > About), what the status bar repeated from elsewhere (name of the recording, number of controllers), and five panels that said "No recording is open": the scope says it once.
+Added, from what the photograph shows: the scale of the bearings on the edges, magnetic, from the centre of the rings, finer when that centre is off the scope; its numbers give way to the names of the map and to labels. The level filter (L). Range, vectors, history and levels in the status bar, by a click or the wheel, so without one more bar.
+Choices: outside the levels an aircraft keeps a faint symbol and is never hidden, or the filter would break rule 1 from the other side; what is worked, announced, hostile, in conflict, in distress or without an altitude stays whole. The filter is off at each start, yellow while it is on. A saved view keeps it, as every layer. On a small window the lists over the scope are folded until one opens them.
+Checked: the pictures of every view before and after, the four profiles, 1100 × 700, French, a map turned and far from its centre, the wheel and the menus by script; tests of the scale against the bearings that are written, of who stays whole, of the wheel. 500 aircraft: 0.58 ms a frame in the benchmark, which draws neither the map nor the scale.
+Not checked: a real mission, a real graphics card, a trackpad.
+Left as it was: the filled label under the mouse and the white on red of conflicts (`PLAN.md`, 5).
 
 ## Plugins, steps 2 to 4 (P3, P4)
 Works: drawings and tools on the scope; orders, alerts, fields of labels, words of the command line and minima of the conflict alert; messages between plugins, asked by the owner on the way; a guide for authors, a template, and a contract frozen as 1.0.0. Two more examples: `intercept-line` and `altitude-watch`.
