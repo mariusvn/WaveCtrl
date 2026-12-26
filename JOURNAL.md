@@ -116,6 +116,7 @@ Done: `crates/together` (room, rules, host, guests, code, router), `crates/app/s
   The host goes from 173 to 191 MB and from 2 to 3 % of a core, with 12 600 orders given: orders are never forgotten, which probably explains it (not measured).
   Whoever joins at the end is in within two seconds. An earlier hour had shown that a cut link kept its position from everybody for three minutes:
   anybody may take it over now.
+- The three themes of the scope: the states of the areas faded on Eurocontrol's grey; they are now written on a dark plate, and a test holds their contrast.
 - Against an invented router (UPnP): port opened, refused, address shared by several homes, router that only opens for ever.
 - With virtual sound devices, two windows and a key that is really held: the voice of one comes out of the other, 205 ms later, and nothing of its beginning is lost.
 - Against an invented SRS server: Blackjack and Creech Tower held together tune their four frequencies by themselves, and one word goes out on all four.

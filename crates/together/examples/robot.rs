@@ -3,7 +3,7 @@
 //!     cargo run -p together --example robot -- WC-… iris KE "offer VIPER21 BJ; say BJ VIPER21 wants Coyote A; wait 60"
 //!
 //! Orders, separated by `;`: `assume F`, `offer F TO`, `level F 220`, `ask F TO 220`, `point F TO`, `refuse F why`, `release F`, `say TO|all words`,
-//! `want-area NAME`, `hot NAME`, `lend NAME TO`, `here`, `speak TO|all seconds`, `wait seconds`, and `again`, alone at the end, to begin anew for ever. A flight is its callsign, or the number of a track.
+//! `want-area NAME`, `hot NAME`, `close NAME`, `lend NAME TO`, `here`, `speak TO|all seconds`, `wait seconds`, and `again`, alone at the end, to begin anew for ever. A flight is its callsign, or the number of a track.
 
 use picture::{Area, AreaState, Order, Subject};
 use std::time::Duration;
@@ -50,6 +50,7 @@ fn main() {
             "say" => guest.ask(Ask::Say { to: to(word(1)), about: None, text: rest(2) }),
             "want-area" => guest.ask(Ask::Area(Area { asked_by: Some(position.split(',').next().unwrap_or_default().into()), ..area(word(1)) })),
             "hot" => guest.ask(Ask::Area(Area { state: AreaState::Hot, ..area(word(1)) })),
+            "close" => guest.ask(Ask::Area(Area { state: AreaState::Closed, ..area(word(1)) })),
             "lend" => guest.ask(Ask::Area(Area { holder: word(2).into(), ..area(word(1)) })),
             "here" => {
                 let place = guest.snapshot().1.and_then(|snapshot| snapshot.picture.tracks.first().map(|track| track.position)).unwrap_or_default();

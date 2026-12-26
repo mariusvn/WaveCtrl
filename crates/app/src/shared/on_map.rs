@@ -8,7 +8,7 @@ use crate::work::Tool;
 use egui::{Color32, Key, Pos2, Rect, Stroke, Vec2, vec2};
 use i18n::tr;
 use picture::{Area, AreaState, Contact, Flat, Subject};
-use scope::{Canvas, View, canvas::text_width};
+use scope::{Canvas, Theme, View, canvas::text_width};
 use together::{Ask, MarkKind};
 use ui::theme;
 
@@ -57,6 +57,11 @@ fn color_of(area: &Area) -> Option<Color32> {
     }
 }
 
+/// Behind the state of an area: dark on every theme, as its colours are the same on all of them and fade on Eurocontrol's grey.
+fn plate(theme: &Theme) -> Color32 {
+    theme.filled_label_text
+}
+
 /// The name of an area and its state, in a frame: a rectangle that the labels avoid.
 fn tag(app: &App, area: &Area) -> Option<(Rect, String, String)> {
     let session = app.session.as_ref()?;
@@ -98,9 +103,9 @@ pub fn draw(app: &App, canvas: &mut Canvas) {
         let dashes = if area.state == AreaState::Hot { None } else { Some([6.0, 4.0]) };
         outline(canvas, view, &area.limits, 1.5, color.gamma_multiply(0.75), dashes);
         if let Some((rect, name, detail)) = tag(app, area) {
-            canvas.rect(rect, app.theme.land.gamma_multiply(0.92), Stroke::new(1.0_f32, color.gamma_multiply(0.6)));
+            canvas.rect(rect, plate(&app.theme), Stroke::new(1.0_f32, color.gamma_multiply(0.6)));
             canvas.centred_text(rect.center() + vec2(0.0, -3.0), &name, SIZE, true, color);
-            canvas.centred_text(rect.center() + vec2(0.0, 10.5), &detail, SIZE, false, color.gamma_multiply(0.85));
+            canvas.centred_text(rect.center() + vec2(0.0, 10.5), &detail, SIZE, false, color);
         }
     }
     let ink = app.theme.speaking;
@@ -380,5 +385,13 @@ mod tests {
         assert_eq!(distance_to(&square, pos2(50.0, 3.0), false), 3.0);
         assert!(distance_to(&square, pos2(0.0, 50.0), false) > 40.0 && distance_to(&square, pos2(0.0, 50.0), true) == 0.0);
         assert_eq!(distance_to(&square[..1], pos2(3.0, 4.0), false), 5.0);
+    }
+    #[test]
+    fn the_state_of_an_area_can_be_read_on_every_theme() {
+        for theme in [Theme::night(), Theme::eurocontrol(), Theme::american()] {
+            for state in [HOT, CLOSED, ASKED] {
+                assert!(scope::theme::contrast(state, plate(&theme)) >= 4.5, "{:?}: {state:?}", theme.name);
+            }
+        }
     }
 }
