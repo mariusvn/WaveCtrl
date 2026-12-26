@@ -256,11 +256,12 @@ impl Tracker {
         // the last ones first: whoever is near one that waits waits too
         for index in (0..plots.len()).rev() {
             let near_s = neighbours_s(&plots[index], models);
-            waits[index] = time_s - plots[index].time_s < near_s || (index + 1..plots.len()).any(|later| waits[later] && are_neighbours(&plots[index], &plots[later], near_s));
+            let is_near_one_that_waits = |later: usize| waits[later] && are_neighbours(&plots[index], &plots[later], near_s);
+            waits[index] = time_s - plots[index].time_s < near_s || (index + 1..plots.len()).any(is_near_one_that_waits);
         }
-        let is_waiting = |index: usize| waits[index];
-        self.held = plots.iter().enumerate().filter(|(index, _)| is_waiting(*index)).map(|(_, plot)| plot.clone()).collect();
-        let now: Vec<Plot> = former.into_iter().chain(plots.iter().enumerate().filter(|(index, _)| !is_waiting(*index)).map(|(_, plot)| plot.clone())).collect();
+        let which = |has_to_wait: bool| plots.iter().zip(&waits).filter(move |(_, waits)| **waits == has_to_wait).map(|(plot, _)| plot.clone());
+        self.held = which(true).collect();
+        let now: Vec<Plot> = former.into_iter().chain(which(false)).collect();
         self.receive(&now, models);
     }
 
@@ -316,8 +317,8 @@ impl Tracker {
         self.promote_seeds(plots[plots.len() - 1].time_s, models);
     }
 
-    /// Which plot refreshes which track, and what the track is then worth: at most one of each radar for a track. Then the silent echoes that may be of a
-    /// flight or of who flies beside it, and go to neither for that.
+    /// Which plot refreshes which track, and what the track is then worth: at most one of each radar for a track. Then the silent echoes that
+    /// may be of a flight or of who flies beside it, and go to neither for that.
     fn pairs(&self, plots: &[Plot], reaches: &[Reach], models: &[&RadarModel]) -> (Vec<(usize, usize, Belief)>, Vec<(usize, usize)>) {
         let (mut candidates, mut ambiguous) = (Vec::new(), Vec::new());
         for (plot_index, plot) in plots.iter().enumerate() {
@@ -371,7 +372,8 @@ impl Tracker {
                 pairs.extend(cheapest(&edges));
             }
         }
-        let belief_of = |pair: &(usize, usize)| candidates.iter().find(|candidate| (candidate.edge.plot, candidate.edge.track) == *pair).map(|candidate| candidate.belief);
+        let is_of = |candidate: &&Candidate, pair: &(usize, usize)| (candidate.edge.plot, candidate.edge.track) == *pair;
+        let belief_of = |pair: &(usize, usize)| candidates.iter().find(|candidate| is_of(candidate, pair)).map(|candidate| candidate.belief);
         (pairs.into_iter().filter_map(|pair| Some((pair.0, pair.1, belief_of(&pair)?))).collect(), ambiguous)
     }
 
@@ -456,7 +458,10 @@ impl Tracker {
                 let fit = fits.iter().find(|(edge, _)| (edge.plot, edge.track) == (plot, seed)).map(|(_, fit)| *fit);
                 // another radar may have given it one meanwhile: it is then a little better known, and no worse a fit
                 if let Some(fit) = fit {
-                    let is_rival = |(edge, other): &(Edge, Fit)| (edge.plot == plot) != (edge.track == seed) && plots[edge.plot].radar == radar && other.cost < fit.cost + DISPUTE_COST;
+                    let is_rival = |(edge, other): &(Edge, Fit)| {
+                        let shares_one = (edge.plot == plot) != (edge.track == seed);
+                        shares_one && plots[edge.plot].radar == radar && other.cost < fit.cost + DISPUTE_COST
+                    };
                     self.seeds[seed].is_disputed = fits.iter().any(is_rival);
                     is_placed[plot] = self.seeds[seed].grow(&plots[plot], &fit, models[radar]);
                 }
@@ -752,7 +757,9 @@ impl Live {
             (Some(_), None) => plot.has_kept_its_code() && self.has_been_silent(plot.time_s, self.silences, self.code_heard_s) || is_vague || is_coasting(),
             (None, Some(_)) => self.silences > 0.0 && is_coasting(),
             (None, None) if plot.is_friend() => self.mode_4_silences > 0.0 && (self.friend_heard_s.is_none() || self.mode_4_silences > SILENCES_ALLOWED),
-            (None, None) => self.friend_heard_s.is_some_and(|heard_s| plot.has_failed_mode_4(model) && self.has_been_silent(plot.time_s, self.mode_4_silences, heard_s) || is_vague || is_coasting()),
+            (None, None) => self.friend_heard_s.is_some_and(|heard_s| {
+                plot.has_failed_mode_4(model) && self.has_been_silent(plot.time_s, self.mode_4_silences, heard_s) || is_vague || is_coasting()
+            }),
             _ => false,
         }
     }
@@ -785,7 +792,8 @@ impl Live {
     }
 
     fn may_be_discovery_of(&self, plot: &Plot, model: &RadarModel) -> Option<Fit> {
-        let is_other_in_mode_4 = self.code.is_none() && if plot.is_friend() { self.mode_4_silences > 0.0 } else { self.friend_heard_s.is_some() && plot.has_failed_mode_4(model) };
+        let is_contradicted = if plot.is_friend() { self.mode_4_silences > 0.0 } else { self.friend_heard_s.is_some() && plot.has_failed_mode_4(model) };
+        let is_other_in_mode_4 = self.code.is_none() && is_contradicted;
         let is_possible = self.refresh_by(plot.radar).is_none()
             && (plot.code().is_some() || !is_other_in_mode_4)
             && (plot.code().is_none() || self.code.is_none() || plot.code() == self.code);

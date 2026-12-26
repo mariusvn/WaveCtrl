@@ -499,7 +499,8 @@ impl Movement {
             }
             let place = Place::of(plot, start.altitude_m, start.altitude_variance);
             let expected = start.arrived(elapsed_s);
-            let speed = plot.away.and_then(|away| expected.speed_surprise(away, plot.outwards)).map_or(0.0, |(offset_mps, variance)| offset_mps * offset_mps / variance);
+            let speed = plot.away.and_then(|away| expected.speed_surprise(away, plot.outwards));
+            let speed = speed.map_or(0.0, |(offset_mps, variance)| offset_mps * offset_mps / variance);
             let squared = expected.surprise(place.position, &place, 0.0).squared + if speed < WRONG_SPEED { speed } else { 0.0 };
             (squared, start, place)
         };
