@@ -12,7 +12,7 @@ mod plots;
 mod threshold;
 mod video;
 
-pub use oracle::Ground as GroundLevel;
+pub use oracle::GroundLevel;
 pub use video::{LinePoint, RangeSpeed, Video, video_db};
 
 use crate::chance::exp;
@@ -172,7 +172,7 @@ impl Receiver {
         let added = if dwell.delays > 0 { 1.0 } else { mean_pulses };
         let jitter = added * crate::from_db(-radar.best_improvement_db);
         let processing = Processing::new(&dwell, wavelength_m, jitter, times);
-        let oracle = Oracle::new(&dwell, &processing, wavelength_m);
+        let oracle = Oracle::new(&dwell, &processing);
 
         let places_per_turn = (PLACES_PER_BEAM * dwell.beams_per_turn).round().max(1.0);
         let place_beams = dwell.beams_per_turn / places_per_turn;
@@ -180,7 +180,7 @@ impl Receiver {
         let row_beams = dwell.pattern.iter().map(|row| row.pulses as f64 / row.rate_hz / dwell.beam_s).fold(0.0, f64::max);
 
         let reference_range_m = radar.reference.range_nm * 1852.0;
-        let needed = oracle.strength_for(&dwell, radar.reference.chance.clamp(0.01, 0.99));
+        let needed = oracle.strength_for(radar.reference.chance.clamp(0.01, 0.99));
         let square = |value: f64| value * value;
         let fourth = |value: f64| square(square(value));
         let strength_at_one = needed / radar.reference.echo_m2 * fourth(reference_range_m);

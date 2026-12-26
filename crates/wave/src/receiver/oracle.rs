@@ -8,7 +8,7 @@ use crate::{from_db, to_db};
 
 /// Mean strength of the ground in one pulse over the noise, where the aircraft is.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Ground {
+pub struct GroundLevel {
     pub land: f64,
     pub sea: f64,
 }
@@ -41,9 +41,9 @@ pub(super) struct Oracle {
 }
 
 impl Oracle {
-    pub fn new(dwell: &Dwell, processing: &Processing, wavelength_m: f64) -> Oracle {
+    pub fn new(dwell: &Dwell, processing: &Processing) -> Oracle {
         let fluctuations_db = std::array::from_fn(|index| to_db(-ln((index as f64 + 0.5) / FLUCTUATIONS as f64)));
-        let mut oracle = Oracle { usual: usual_gains(dwell, processing, wavelength_m), clear: Vec::new(), fluctuations_db };
+        let mut oracle = Oracle { usual: usual_gains(dwell, processing), clear: Vec::new(), fluctuations_db };
         let table_db = |step: usize| TABLE_FROM_DB + step as f64 * TABLE_STEP_DB;
         let without_fluctuation: Vec<f32> =
             (0..TABLE_STEPS).map(|step| steady(dwell, processing, &oracle.usual, table_db(step)) as f32).collect();
@@ -59,8 +59,7 @@ impl Oracle {
     }
 
     /// Strength of one pulse with which an echo that fluctuates is seen that often.
-    pub fn strength_for(&self, dwell: &Dwell, chance: f64) -> f64 {
-        let _ = dwell;
+    pub fn strength_for(&self, chance: f64) -> f64 {
         let above = self.clear.iter().position(|value| *value as f64 >= chance).unwrap_or(TABLE_STEPS - 1).max(1);
         let (before, after) = (self.clear[above - 1] as f64, self.clear[above] as f64);
         let part = if after > before { (chance - before) / (after - before) } else { 0.0 };
@@ -80,23 +79,23 @@ fn read(table: &[f32], strength_db: f64) -> f64 {
     table[step] as f64 * (1.0 - part) + table[step + 1] as f64 * part
 }
 
-/// At a speed that suits the filters: the middle of what they give over all speeds.
-fn usual_gains(dwell: &Dwell, processing: &Processing, wavelength_m: f64) -> Gains {
+/// At a speed that suits the filters: the mean of what they give away from the blind speeds.
+fn usual_gains(dwell: &Dwell, processing: &Processing) -> Gains {
     (0..dwell.pattern.len())
         .map(|rate| {
             let rate_hz = dwell.pattern[rate].true_rate_hz;
             let mut by_phase: Vec<[f64; 2]> = (0..PHASES)
-                .map(|phase| gains_at(dwell, processing, wavelength_m, phase as f64 / PHASES as f64 * rate_hz, Ground::default())[rate])
+                .map(|phase| gains_at(dwell, processing, phase as f64 / PHASES as f64 * rate_hz, GroundLevel::default())[rate])
                 .collect();
             by_phase.sort_by(|a, b| a[0].total_cmp(&b[0]));
-            // the upper half: speeds near the blind ones are not usual
+            // without the lowest third: speeds near the blind ones are not usual
             let upper = &by_phase[PHASES / 3..];
             std::array::from_fn(|which| to_db(upper.iter().map(|gains| from_db(gains[which])).sum::<f64>() / upper.len() as f64))
         })
         .collect()
 }
 
-fn gains_at(dwell: &Dwell, processing: &Processing, _wavelength_m: f64, doppler_hz: f64, ground: Ground) -> Gains {
+fn gains_at(dwell: &Dwell, processing: &Processing, doppler_hz: f64, ground: GroundLevel) -> Gains {
     let (land, sea) = (ground.land as f32, ground.sea as f32);
     match processing {
         Processing::Filters(all) => (dwell.pattern.iter().zip(all))
@@ -210,15 +209,12 @@ impl Receiver {
     fn gains(&self, ground: GroundLevel, radial_speed_mps: Option<f64>) -> Gains {
         // without a speed, one that all rates like: the middle of a rate is too far from the ground to be hidden by it
         match radial_speed_mps {
-            Some(speed_mps) => gains_at(&self.dwell, &self.processing, self.wavelength_m, -2.0 * speed_mps / self.wavelength_m, ground),
+            Some(speed_mps) => gains_at(&self.dwell, &self.processing, -2.0 * speed_mps / self.wavelength_m, ground),
             None => {
-                let in_ground = |rate: usize| {
-                    gains_at(&self.dwell, &self.processing, self.wavelength_m, 0.37 * self.dwell.pattern[rate].true_rate_hz, ground)[rate]
-                };
+                let in_ground =
+                    |rate: usize| gains_at(&self.dwell, &self.processing, 0.37 * self.dwell.pattern[rate].true_rate_hz, ground)[rate];
                 (0..self.dwell.pattern.len()).map(in_ground).collect()
             }
         }
     }
 }
-
-use Ground as GroundLevel;
