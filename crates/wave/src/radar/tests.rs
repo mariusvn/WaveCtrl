@@ -113,3 +113,45 @@ fn budgets() {
         );
     }
 }
+
+fn approach(elevation: Elevation) -> Radar {
+    Radar { elevation, ..radars_of("Approach").next().unwrap().clone() }
+}
+
+#[test]
+fn the_pattern_is_full_at_its_peak_half_at_its_edges_and_without_a_step() {
+    for elevation in [Elevation::Fan, Elevation::Stacked] {
+        let radar = approach(elevation);
+        let steps = (-9000..9000).map(|step| f64::from(step) * 0.01);
+        assert!((radar.pattern_db(2.0)).abs() < 1e-12 && steps.clone().all(|elevation_deg| radar.pattern_db(elevation_deg) <= 0.0));
+        assert!((radar.pattern_db(2.0 - 2.4) + 3.0).abs() < 1e-9);
+        for elevation_deg in steps {
+            let step_db = radar.pattern_db(elevation_deg + 0.01) - radar.pattern_db(elevation_deg);
+            assert!(step_db.abs() < 0.2, "{elevation:?} jumps by {step_db} dB at {elevation_deg} degrees");
+        }
+        assert_eq!(radar.pattern_db(-89.0), SIDE_LOBES_DB);
+    }
+    assert_eq!(approach(Elevation::Stacked).pattern_db(29.9), 0.0);
+    assert!((approach(Elevation::Fan).pattern_db(4.4) + 3.0).abs() < 1e-9);
+}
+
+#[test]
+fn under_a_fan_an_aircraft_at_a_constant_height_keeps_its_echo() {
+    let radar = approach(Elevation::Fan);
+    // twice the pattern, and the fourth power of the distance
+    let echo_db = |elevation_deg: f64| 2.0 * radar.pattern_db(elevation_deg) + 40.0 * elevation_deg.to_radians().sin().log10();
+    let at_edge_db = echo_db(4.4);
+    assert!([5.0, 10.0, 20.0, 30.0].iter().all(|&elevation_deg| (echo_db(elevation_deg) - at_edge_db).abs() < 1e-9));
+    assert!(echo_db(50.0) < at_edge_db - 20.0);
+}
+
+#[test]
+fn every_radar_of_the_table_has_a_pattern_without_a_step() {
+    for radar in Radar::all() {
+        assert_eq!(radar.pattern_db(radar.tilt_deg), 0.0, "{}", name(radar));
+        for step in -900..900 {
+            let (here_db, next_db) = (radar.pattern_db(f64::from(step) * 0.1), radar.pattern_db(f64::from(step + 1) * 0.1));
+            assert!(here_db <= 0.0 && (next_db - here_db).abs() < 5.0, "{} at {step} tenths of a degree: {here_db} then {next_db}", name(radar));
+        }
+    }
+}

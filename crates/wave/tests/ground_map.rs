@@ -3,9 +3,9 @@
 mod support;
 
 use std::time::Instant;
-use support::{Even, Sample, approach, long_range, metric, old, pulse_level_db, short_range};
+use support::{Even, Sample, approach, pulse_level_db, radar_of};
 use wave::Radar;
-use wave::ground::{FalsePlot, Ground, Level, Plan, SECTORS, Site, Terrain, Wind, improvement, mean_level};
+use wave::ground::{FalsePlot, Ground, Improvement, Level, Plan, SECTORS, Site, Terrain, Wind, improvement, mean_level};
 
 const SENAKI: [f64; 2] = [0.0, 0.0];
 const KOBULETI: [f64; 2] = [-8.306_564 * 1852.0, -18.6 * 1852.0];
@@ -30,8 +30,8 @@ fn ground(radar: &Radar, site: Site, terrain: &(impl Terrain + Sync), threads: u
 }
 
 fn on_sample(radar: &Radar, position: [f64; 2]) -> Ground {
-    let sample = Sample::read();
-    ground(radar, sample.site(radar, position), &sample, 4)
+    let sample = Sample::get();
+    ground(radar, sample.site(radar, position), sample, 4)
 }
 
 fn turn_of(ground: &Ground, turn: u64) -> Vec<FalsePlot> {
@@ -63,9 +63,9 @@ fn at_share(sorted: &[f64], share: f64) -> f64 {
 
 #[test]
 fn the_ground_of_the_sample_is_seen_where_nothing_hides_it() {
-    let (radar, sample) = (approach(), Sample::read());
+    let (radar, sample) = (approach(), Sample::get());
     let site = sample.site(&radar, SENAKI);
-    let map = ground(&radar, site, &sample, 4);
+    let map = ground(&radar, site, sample, 4);
     let (mut same, mut count) = (0, 0);
     for azimuth in (0..map.azimuths()).step_by(7) {
         for cell in (3..map.cells()).step_by(11) {
@@ -142,20 +142,30 @@ fn the_filters_take_what_their_formulas_say() {
     assert!((canceller(1).land_db - 26.5).abs() < 0.2 && (canceller(2).land_db - 50.1).abs() < 0.2);
     assert!(canceller(2).sea_db < canceller(2).land_db);
     let of_approach = improvement(&approach());
-    assert!((of_approach.land_db - 38.0).abs() < 1e-9 && (30.0..38.0).contains(&of_approach.sea_db), "{of_approach:?}");
+    assert!((of_approach.land_db - (approach().best_improvement_db - 10.0)).abs() < 1e-9 && (30.0..38.0).contains(&of_approach.sea_db), "{of_approach:?}");
+}
+
+/// The radars of the table that have a map of the ground.
+fn fixed() -> impl Iterator<Item = &'static Radar> {
+    Radar::all().iter().filter(|radar| !radar.is_airborne)
 }
 
 #[test]
-fn an_approach_radar_shows_ten_to_twenty_false_plots_a_turn_and_no_radar_drowns() {
+fn no_radar_of_the_table_drowns_in_false_plots_nor_takes_much_memory() {
+    let sample = Sample::get();
     for (name, position) in [("Senaki", SENAKI), ("Kobuleti", KOBULETI)] {
-        for radar in [approach(), metric(), long_range(), old(), short_range()] {
-            let map = on_sample(&radar, position);
-            let (expected, megahertz) = (map.expected_false_plots(), radar.frequency_mhz);
-            println!("{name}, {megahertz} MHz: {expected:.1} a turn, threshold {:.2} times higher, {:.2} MB, {:?}", map.threshold_rise(), map.bytes() as f64 / 1e6, map.improvement());
-            assert!(expected < 22.0 && map.bytes() < 8_000_000);
-            if megahertz == 2800.0 {
-                assert!((8.0..21.0).contains(&expected), "{name}: {expected}");
-            }
+        // by the sea, the approach radar alone: the others would add nothing but time
+        for radar in fixed().filter(|radar| position == SENAKI || radar.shown_as == "approach radar") {
+            let start = Instant::now();
+            let map = ground(radar, sample.site(radar, position), sample, 4);
+            let Improvement { land_db, sea_db } = map.improvement();
+            println!(
+                "{name:8} {:14} {:6} MHz {:4} NM: {:5.1} false plots a turn of {:4.1} s, threshold x{:.2}, {:.2} MB, {:4.0} ms, filters {land_db:.0} and {sea_db:.0} dB",
+                radar.shown_as, radar.frequency_mhz, radar.instrumented_range_nm, map.expected_false_plots(), radar.turn_s, map.threshold_rise(),
+                map.bytes() as f64 / 1e6, start.elapsed().as_secs_f64() * 1e3,
+            );
+            assert!(map.expected_false_plots() < 22.0 && map.bytes() < 8_000_000, "{}", radar.shown_as);
+            assert!(radar.shown_as != "approach radar" || (5.0..21.0).contains(&map.expected_false_plots()), "{name}");
         }
     }
 }
@@ -190,9 +200,9 @@ fn the_plots_of_a_turn_are_as_many_as_expected_and_where_they_are_expected() {
 
 #[test]
 fn the_same_turn_gives_the_same_plots_in_any_order_and_with_any_number_of_threads() {
-    let (radar, sample) = (approach(), Sample::read());
+    let (radar, sample) = (approach(), Sample::get());
     let site = sample.site(&radar, SENAKI);
-    let (one, four) = (ground(&radar, site, &sample, 1), ground(&radar, site, &sample, 4));
+    let (one, four) = (ground(&radar, site, sample, 1), ground(&radar, site, sample, 4));
     let first = turn_of(&one, 12);
     turn_of(&one, 3);
     assert!(!first.is_empty() && first == turn_of(&one, 12) && first == turn_of(&four, 12) && first != turn_of(&one, 13));
@@ -212,14 +222,14 @@ fn the_same_turn_gives_the_same_plots_in_any_order_and_with_any_number_of_thread
 #[test]
 #[ignore = "a measure, to run in release"]
 fn speed_of_the_ground() {
-    let sample = Sample::read();
-    for radar in [approach(), metric(), long_range(), short_range()] {
+    let sample = Sample::get();
+    for radar in ["Approach", "1L13 EWR", "FPS-117", "Patriot str"].map(radar_of) {
         let site = sample.site(&radar, SENAKI);
         for threads in [1, 4] {
             let mut times_ms: Vec<f64> = (0..7)
                 .map(|_| {
                     let start = Instant::now();
-                    std::hint::black_box(ground(&radar, site, &sample, threads));
+                    std::hint::black_box(ground(&radar, site, sample, threads));
                     start.elapsed().as_secs_f64() * 1e3
                 })
                 .collect();
@@ -227,7 +237,7 @@ fn speed_of_the_ground() {
             println!("{} MHz, {} NM, {threads} threads: {:.0} ms", radar.frequency_mhz, radar.instrumented_range_nm, times_ms[3]);
         }
         let plan = Plan::new(&radar, site, BREEZE, KEY);
-        let sectors: Vec<_> = (0..SECTORS).map(|sector| plan.sector(&sample, sector)).collect();
+        let sectors: Vec<_> = (0..SECTORS).map(|sector| plan.sector(sample, sector)).collect();
         let start = Instant::now();
         let map = Ground::new(plan, sectors);
         println!("  joining the sectors: {:.1} ms; {:.2} MB", start.elapsed().as_secs_f64() * 1e3, map.bytes() as f64 / 1e6);

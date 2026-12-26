@@ -2,138 +2,25 @@
 #![allow(dead_code)]
 
 use wave::ground::{Flat, Site, Terrain};
-use wave::radar::{Chain, Elevation, Interval, Interrogator, Polarisation, Radar, Reference, Scan};
+use wave::radar::{Radar, Reference, radars_of};
 
-/// Order of magnitude of what is lost on the way, to turn the power of a radar into a strength.
-const LOSSES_DB: f64 = 9.0;
+pub fn radar_of(kind: &str) -> Radar {
+    radars_of(kind).next().unwrap().clone()
+}
 
 pub fn approach() -> Radar {
-    Radar {
-        kinds: vec!["Approach".into()],
-        shown_as: "approach radar".into(),
-        is_airborne: false,
-        mast_m: 25.0,
-        scan: Scan::Turning,
-        turn_s: 4.8,
-        frequency_mhz: 2800.0,
-        polarisation: Polarisation::Vertical,
-        average_power_w: 1180.0,
-        cell_m: 137.0,
-        intervals: vec![Interval { pulses: 10, rate_hz: 1250.0 }, Interval { pulses: 8, rate_hz: 972.0 }],
-        chain: Chain::Filters,
-        best_improvement_db: 48.0,
-        noise_db: 4.1,
-        gain_db: 34.0,
-        beam_width_deg: 1.4,
-        beam_height_deg: 4.8,
-        tilt_deg: 2.0,
-        elevation: Elevation::Fan,
-        lowest_elevation_deg: -2.0,
-        highest_elevation_deg: 30.0,
-        reference: Reference { echo_m2: 1.0, range_nm: 60.0, chance: 0.9 },
-        instrumented_range_nm: 60.0,
-        ceiling_ft: 25_000.0,
-        measures_altitude: false,
-        measures_speed: false,
-        error_range_m: 61.0,
-        error_bearing_deg: 0.16,
-        error_altitude_ft: 0.0,
-        transponder: Some(Interrogator { range_nm: 120.0, has_mode_4: true, is_monopulse: true }),
-    }
+    radar_of("Approach")
 }
 
-/// The metric early warning radar 1L13.
-pub fn metric() -> Radar {
-    Radar {
-        turn_s: 10.0,
-        frequency_mhz: 200.0,
-        polarisation: Polarisation::Horizontal,
-        average_power_w: 840.0,
-        cell_m: 600.0,
-        intervals: vec![Interval { pulses: 50, rate_hz: 300.0 }],
-        chain: Chain::Canceller { delays: 2 },
-        best_improvement_db: 45.0,
-        noise_db: 5.0,
-        gain_db: 25.0,
-        beam_width_deg: 6.0,
-        beam_height_deg: 14.0,
-        tilt_deg: 5.0,
-        instrumented_range_nm: 160.0,
-        transponder: None,
-        ..approach()
-    }
-}
-
-/// The long range radar FPS-117, L band, pencil beams.
-pub fn long_range() -> Radar {
-    Radar {
-        turn_s: 12.0,
-        frequency_mhz: 1300.0,
-        polarisation: Polarisation::Horizontal,
-        average_power_w: 4500.0,
-        cell_m: 190.0,
-        intervals: vec![Interval { pulses: 12, rate_hz: 250.0 }],
-        noise_db: 2.6,
-        gain_db: 38.5,
-        beam_width_deg: 2.2,
-        beam_height_deg: 2.0,
-        tilt_deg: 1.0,
-        elevation: Elevation::Stacked,
-        highest_elevation_deg: 20.0,
-        instrumented_range_nm: 250.0,
-        ..approach()
-    }
-}
-
-/// The old P-19, whose canceller is poor.
-pub fn old() -> Radar {
-    Radar {
-        turn_s: 10.0,
-        frequency_mhz: 856.0,
-        polarisation: Polarisation::Horizontal,
-        average_power_w: 350.0,
-        cell_m: 350.0,
-        intervals: vec![Interval { pulses: 60, rate_hz: 500.0 }],
-        chain: Chain::Canceller { delays: 1 },
-        best_improvement_db: 28.0,
-        noise_db: 6.0,
-        gain_db: 28.0,
-        beam_width_deg: 4.5,
-        beam_height_deg: 10.0,
-        tilt_deg: 3.0,
-        instrumented_range_nm: 140.0,
-        ..approach()
-    }
-}
-
-/// A short range radar in X band.
-pub fn short_range() -> Radar {
-    Radar {
-        turn_s: 2.0,
-        frequency_mhz: 9500.0,
-        average_power_w: 465.0,
-        cell_m: 150.0,
-        intervals: vec![Interval { pulses: 40, rate_hz: 10_000.0 }],
-        best_improvement_db: 55.0,
-        noise_db: 5.0,
-        gain_db: 40.0,
-        beam_width_deg: 1.7,
-        beam_height_deg: 1.7,
-        tilt_deg: 1.0,
-        elevation: Elevation::Stacked,
-        highest_elevation_deg: 55.0,
-        instrumented_range_nm: 40.0,
-        ..approach()
-    }
-}
-
-/// One pulse sent back by 1 m² at 1 m, over the noise.
+/// One pulse sent back by 1 m² at 1 m, over the noise: such that the radar sees its reference.
 pub fn pulse_level_db(radar: &Radar) -> f64 {
-    let pulse_j = radar.average_power_w / (radar.intervals.iter().map(|interval| interval.rate_hz).sum::<f64>() / radar.intervals.len() as f64);
-    wave::to_db(pulse_j / (1.380_649e-23 * 290.0)) + 2.0 * radar.gain_db + 2.0 * wave::to_db(radar.wavelength_m())
-        - 3.0 * wave::to_db(4.0 * std::f64::consts::PI)
-        - radar.noise_db
-        - LOSSES_DB
+    /// Of the filters, of the shape of the beam, of a sum that is not in phase: order of magnitude.
+    const LOST_AFTER_DB: f64 = 4.0;
+    let Reference { echo_m2, range_nm, chance } = radar.reference;
+    let needed = 1e-6f64.ln() / chance.ln() - 1.0;
+    let cycle_s: f64 = radar.intervals.iter().map(|interval| f64::from(interval.pulses) / interval.rate_hz).sum();
+    let pulses = radar.intervals.iter().map(|interval| f64::from(interval.pulses)).sum::<f64>() * radar.dwell_s() / cycle_s;
+    wave::to_db(needed / pulses / echo_m2) + 4.0 * wave::to_db(range_nm * 1852.0) + LOST_AFTER_DB
 }
 
 /// The sample of western Georgia, with the coast of its chart.
@@ -149,7 +36,12 @@ pub struct Sample {
 }
 
 impl Sample {
-    pub fn read() -> Sample {
+    pub fn get() -> &'static Sample {
+        static SAMPLE: std::sync::OnceLock<Sample> = std::sync::OnceLock::new();
+        SAMPLE.get_or_init(Sample::read)
+    }
+
+    fn read() -> Sample {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
         let bytes = std::fs::read(format!("{root}/samples/senaki.terrain")).unwrap();
         let whole = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;

@@ -6,9 +6,10 @@
 mod false_plots;
 mod surface;
 
-use crate::elementary::{Draws, atan, db, exp, key_of, ln, part_of, power, sin_cos};
+use crate::chance::{exp, exponential, key, sin_cos};
+use crate::elementary::{Draws, atan};
 use crate::radar::{Chain, Radar};
-use crate::{TWICE_BENT_RADIUS_M, drop_m};
+use crate::{TWICE_BENT_RADIUS_M, drop_m, from_db, to_db};
 use false_plots::{CLASSES, Chances, Sums, class_of, strength_over_floor};
 use std::sync::OnceLock;
 use surface::{Land, Sea, texture};
@@ -112,7 +113,7 @@ const METRES_PER_NM: f64 = 1852.0;
 
 /// What the filters of the radar take away, limited by its best and, for a canceller, by the movement of its beam.
 pub fn improvement(radar: &Radar) -> Improvement {
-    let best = power(-radar.best_improvement_db);
+    let best = from_db(-radar.best_improvement_db);
     let rate_hz = radar.intervals.iter().map(|interval| interval.rate_hz).sum::<f64>() / radar.intervals.len() as f64;
     let sea_turn = 4.0 * std::f64::consts::PI * SEA_SPEED_MPS / (radar.wavelength_m() * rate_hz);
     // part of the power that is left, from the change of phase or strength between two pulses, when it follows Gauss' law
@@ -124,9 +125,9 @@ pub fn improvement(radar: &Radar) -> Improvement {
             (left(scan_turn, delays), left(sea_turn.hypot(scan_turn), delays))
         }
         // a bank sees the beam pass as a slow movement, which its map takes; the sea stays near its first filters
-        Chain::Filters => (best * (power(STIRRED_LAND_DB) - 1.0), left(sea_turn, 2)),
+        Chain::Filters => (best * (from_db(STIRRED_LAND_DB) - 1.0), left(sea_turn, 2)),
     };
-    let of = |left: f64| (-db(best + left)).max(0.0);
+    let of = |left: f64| (-to_db(best + left)).max(0.0);
     Improvement { land_db: of(land), sea_db: of(sea) }
 }
 
@@ -170,7 +171,7 @@ impl Budget {
             }
         };
         let level_db = self.site.pulse_level_db + 2.0 * self.radar.pattern_db(elevation_rad.to_degrees()) + strength_db;
-        let level = power(level_db + at.area_db) * at.near_gain * seen / (slant_m2 * slant_m2);
+        let level = from_db(level_db + at.area_db) * at.near_gain * seen / (slant_m2 * slant_m2);
         let level = if surface == Surface::Sea { Level { land: 0.0, sea: level } } else { Level { land: level, sea: 0.0 } };
         Mean { level, spread }
     }
@@ -188,7 +189,7 @@ struct Distance {
 
 impl Distance {
     fn new(radar: &Radar, distance_m: f64, width_rad: f64) -> Distance {
-        Distance { distance_m, drop_m: drop_m(distance_m), area_db: db(distance_m * width_rad * radar.cell_m), near_gain: near_gain(radar, distance_m) }
+        Distance { distance_m, drop_m: drop_m(distance_m), area_db: to_db(distance_m * width_rad * radar.cell_m), near_gain: near_gain(radar, distance_m) }
     }
 }
 
@@ -256,13 +257,13 @@ fn to_byte(level: f64) -> u8 {
     if level <= 0.0 {
         return 0;
     }
-    let steps = 2.0 * (db(level) - LOWEST_DB);
+    let steps = 2.0 * (to_db(level) - LOWEST_DB);
     if steps < 0.0 { 0 } else { 1 + steps.round().min(254.0) as u8 }
 }
 
 fn of_byte(byte: u8) -> f64 {
     static LEVELS: OnceLock<[f64; 256]> = OnceLock::new();
-    LEVELS.get_or_init(|| std::array::from_fn(|byte| if byte == 0 { 0.0 } else { power(LOWEST_DB + (byte as f64 - 1.0) / 2.0) }))[usize::from(byte)]
+    LEVELS.get_or_init(|| std::array::from_fn(|byte| if byte == 0 { 0.0 } else { from_db(LOWEST_DB + (byte as f64 - 1.0) / 2.0) }))[usize::from(byte)]
 }
 
 const SPREAD_STEPS: f64 = 32.0;
@@ -291,7 +292,7 @@ impl Plan {
 
     /// The strong points of the ground: always the same for one patch.
     fn texture(&self, azimuth: usize, cell: usize, spread: u8) -> f64 {
-        let wait = -ln(part_of(key_of(&[self.key, azimuth as u64, cell as u64])));
+        let wait = exponential(key(&[self.key, azimuth as u64, cell as u64]));
         texture(wait, f64::from(spread) / SPREAD_STEPS)
     }
 
@@ -300,7 +301,7 @@ impl Plan {
         let steps = self.steps();
         let azimuths = self.azimuths_a_sector();
         let improvement = improvement(&self.budget.radar);
-        let (land_left, sea_left) = (power(-improvement.land_db), power(-improvement.sea_db));
+        let (land_left, sea_left) = (from_db(-improvement.land_db), from_db(-improvement.sea_db));
         let mut made = Sector { land: Vec::with_capacity(azimuths * steps), sea: Vec::new(), spread: Vec::new(), residue: vec![0.0; azimuths * self.cells] };
         let mut line = vec![Mean::default(); steps];
         let walks = (self.step_m() / LONGEST_STEP_M).ceil();
@@ -407,7 +408,7 @@ impl Ground {
                 gathered.iter_mut().zip(of_azimuth(azimuth)).for_each(|(sum, &residue)| *sum += weight * f64::from(residue));
             }
             for (class, &residue) in classes.iter_mut().zip(&gathered) {
-                *class = if residue > 0.0 { class_of(db(residue)) } else { 0 };
+                *class = if residue > 0.0 { class_of(to_db(residue)) } else { 0 };
                 count[usize::from(*class)] += 1;
             }
         }
@@ -516,16 +517,16 @@ impl Ground {
         let plan = &self.plan;
         let steps = plan.steps();
         let beams_a_sector = plan.azimuths_a_sector() / PATCHES_A_BEAM;
-        let mut draws = Draws::new(key_of(&[plan.key, turn, sector as u64, FALSE_PLOTS]));
+        let mut draws = Draws::new(key(&[plan.key, turn, sector as u64, FALSE_PLOTS]));
         let first = plots.len();
         let mut add = |draws: &mut Draws, cell: usize, strength: f64| {
             let bearing_deg = ((cell / steps) as f64 + draws.part()) * plan.azimuth_deg() * PATCHES_A_BEAM as f64;
             let range_m = ((cell % steps) as f64 + draws.part()) * plan.step_m();
             let (sine, cosine) = sin_cos(bearing_deg.to_radians());
             let position = [plan.budget.site.position[0] + sine * range_m, plan.budget.site.position[1] + cosine * range_m];
-            plots.push(FalsePlot { position, range_m, bearing_deg, strength_db: db(strength) });
+            plots.push(FalsePlot { position, range_m, bearing_deg, strength_db: to_db(strength) });
         };
-        let mut places = Draws::new(key_of(&[plan.key, turn, sector as u64, PLACES]));
+        let mut places = Draws::new(key(&[plan.key, turn, sector as u64, PLACES]));
         self.noticed[sector].draw(&mut draws, |cell, strength| add(&mut places, cell as usize, strength));
         // noise alone, everywhere
         let of_noise = self.chances.of_noise() * (beams_a_sector * plan.cells) as f64;

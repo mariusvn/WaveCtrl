@@ -5,9 +5,10 @@
 
 mod trains;
 
-use crate::LIGHT_MPS;
-use crate::elementary::{Draws, asin, db, exp, key_of, sin_cos, sin_deg};
+use crate::chance::{exp, key, sin_cos};
+use crate::elementary::{Draws, asin, sin_deg};
 use crate::radar::Radar;
+use crate::{LIGHT_MPS, to_db};
 use trains::{TRAIN_US, code_of, code_of_altitude, overlapped, train_of};
 
 /// One aircraft whose transponder is on, as the beam passes over it.
@@ -167,7 +168,7 @@ pub fn margins(radar: &Radar, reflection: Option<Reflection>, aircraft: &Asked) 
     let lobes_at = |wavelength_m| reflection.map_or(0.0, |ground| lobes_db(radar, ground, aircraft.elevation_deg, wavelength_m));
     let way_db = |wavelength_m: f64| {
         let spread = 4.0 * std::f64::consts::PI * aircraft.slant_range_m.max(1.0) / wavelength_m;
-        STATION_GAIN_DB - STATION_LOSS_DB + direct_db + body_db + aircraft.path_db - 2.0 * db(spread)
+        STATION_GAIN_DB - STATION_LOSS_DB + direct_db + body_db + aircraft.path_db - 2.0 * to_db(spread)
     };
     let lobes_db = lobes_at(QUESTION_M);
     let up_db = STATION_POWER_DBM + way_db(QUESTION_M) + lobes_db - TRANSPONDER_NEEDS_DBM;
@@ -187,7 +188,7 @@ fn station_pattern_db(radar: &Radar, elevation_deg: f64) -> f64 {
     } else {
         let highest_deg = radar.highest_elevation_deg.max(PEAK_DEG);
         let inside_deg = elevation_deg.min(highest_deg);
-        (2.0 * db(sin_deg(PEAK_DEG) / sin_deg(inside_deg)) - 12.0 * ((elevation_deg - inside_deg) / 5.0).powi(2)).max(-35.0)
+        (2.0 * to_db(sin_deg(PEAK_DEG) / sin_deg(inside_deg)) - 12.0 * ((elevation_deg - inside_deg) / 5.0).powi(2)).max(-35.0)
     }
 }
 
@@ -201,7 +202,7 @@ fn lobes_db(radar: &Radar, ground: Reflection, elevation_deg: f64, wavelength_m:
     let roughness = turn * ground.roughness_m;
     let below_db = station_pattern_db(radar, -elevation_deg) - station_pattern_db(radar, elevation_deg);
     let part = ground.part * exp(-0.5 * roughness * roughness) * exp(below_db / 20.0 * std::f64::consts::LN_10);
-    db((1.0 + part * part - 2.0 * part * sin_cos(turn * ground.height_m).1).max(1e-3))
+    to_db((1.0 + part * part - 2.0 * part * sin_cos(turn * ground.height_m).1).max(1e-3))
 }
 
 /// What the aircraft hides of its antennas from the radar, with the better one of them.
@@ -231,7 +232,7 @@ const PARTED: u64 = 6;
 
 /// As if no other aircraft answered.
 fn alone(radar: &Radar, aircraft: &Asked, margins: Margins, questions: u32) -> Answer {
-    let draws = |purpose: u64| Draws::new(key_of(&[aircraft.key, purpose]));
+    let draws = |purpose: u64| Draws::new(key(&[aircraft.key, purpose]));
     let station = radar.transponder.filter(|station| aircraft.slant_range_m <= station.range_nm * METRES_PER_NM);
     let answers_4 = aircraft.is_friend && station.is_some_and(|station| station.has_mode_4);
     let has_something_to_say = aircraft.code.is_some() || answers_4;
@@ -296,7 +297,7 @@ fn mix_with_others(radar: &Radar, asked: &[Asked], answers: &mut [Answer], index
             least_parted = least_parted.min(parted);
         }
     }
-    if Draws::new(key_of(&[ours.key, PARTED])).part() < least_parted {
+    if Draws::new(key(&[ours.key, PARTED])).part() < least_parted {
         return;
     }
     let doubt = |reading: Reading, mixed: u32, clean: u32| match reading {
@@ -334,7 +335,7 @@ fn is_lost_behind(asked: &[Asked], answers: &[Answer], index: usize) -> bool {
             && rank(other_index) > rank(index)
             && lateness_us(ours, other).is_some_and(|late_us| {
                 let merged = 0.7 * exp(-(between_deg(ours.bearing_deg, other.bearing_deg) / PARTED_DEG).powi(2));
-                late_us.abs() < SAME_PULSE_US && Draws::new(key_of(&[ours.key, other.key, HEARD])).part() < merged
+                late_us.abs() < SAME_PULSE_US && Draws::new(key(&[ours.key, other.key, HEARD])).part() < merged
             })
     };
     asked.iter().enumerate().any(is_behind)

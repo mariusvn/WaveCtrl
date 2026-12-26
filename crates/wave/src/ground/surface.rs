@@ -1,7 +1,9 @@
 //! How much a square metre of land or sea sends back, and how unevenly.
 
-use crate::elementary::{db, exp, ln, raised, sin_deg};
+use crate::chance::{exp, ln};
+use crate::elementary::{raised, sin_deg};
 use crate::radar::Polarisation;
+use crate::to_db;
 use std::sync::OnceLock;
 
 /// Mean strengths of rural land in decibels, propagation over it included, under which stand these shares of the sites. Measured from the
@@ -73,7 +75,7 @@ impl Land {
     pub(super) fn strength_db(&self, relief: f64, grazing_deg: f64) -> f64 {
         let plain = between(&SHARE_BY_GRAZING_DEG, grazing_deg);
         let share = plain + (SHARE_OF_MOUNTAINS - plain) * relief;
-        let steeper_db = if grazing_deg > STEEPEST_MEASURED_DEG { db(sin_deg(grazing_deg.min(90.0)) / sin_deg(STEEPEST_MEASURED_DEG)) } else { 0.0 };
+        let steeper_db = if grazing_deg > STEEPEST_MEASURED_DEG { to_db(sin_deg(grazing_deg.min(90.0)) / sin_deg(STEEPEST_MEASURED_DEG)) } else { 0.0 };
         between(&self.by_share, share) + steeper_db
     }
 
@@ -201,7 +203,7 @@ mod tests {
     fn the_texture_has_a_mean_of_one_and_the_medians_that_were_measured() {
         for (grazing_deg, median_db) in [(1.0, -13.0), (1.9, -11.4), (5.5, -6.9), (7.5, -2.5)] {
             let spread = Land::spread(0.0, grazing_deg, MEASURED_AREA_DB);
-            let found_db = db(texture(std::f64::consts::LN_2, spread));
+            let found_db = to_db(texture(std::f64::consts::LN_2, spread));
             assert!((found_db - median_db).abs() < 1.0, "{found_db} dB for {median_db} at {grazing_deg} degrees");
         }
         for spread in [1.0, 1.8, 2.5] {

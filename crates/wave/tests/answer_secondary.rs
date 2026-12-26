@@ -64,7 +64,7 @@ fn only_what_has_something_to_say_answers_and_only_to_who_can_ask() {
     assert!(without_code.is_heard && without_code.is_friend && without_code.code == Reading::Missing && without_code.altitude == Reading::Missing);
     assert!(!of(&radar, Asked { code: None, is_friend: false, ..friend }).is_heard);
     assert!(!of(&radar, Asked { is_friend: false, ..friend }).is_friend);
-    assert!(!of(&radar, asked(121.0)).is_heard && !of(&Radar { transponder: None, ..approach() }, friend).is_heard);
+    assert!(!of(&radar, asked(121.0)).is_heard && !of(&Radar { transponder: None, ..radar.clone() }, friend).is_heard);
     assert!(!of(&radar, Asked { path_db: -45.0, ..friend }).is_heard, "behind a mountain");
 }
 

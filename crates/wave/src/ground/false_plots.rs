@@ -1,6 +1,8 @@
 //! What passes the threshold without any aircraft: chances of the cells of the ground, and the plots of a turn drawn from them.
 
-use crate::elementary::{Draws, exp, ln, power};
+use crate::chance::{exp, ln};
+use crate::elementary::Draws;
+use crate::from_db;
 
 /// One in a million, for a cell with nothing but noise: the threshold over the mean noise.
 const THRESHOLD: f64 = 13.815_510_557_964_274;
@@ -17,7 +19,7 @@ pub(super) fn class_of(decibels: f64) -> u8 {
 }
 
 fn residue_of(class: usize) -> f64 {
-    if class == 0 { 0.0 } else { power(WEAKEST_DB + class as f64 / 2.0) }
+    if class == 0 { 0.0 } else { from_db(WEAKEST_DB + class as f64 / 2.0) }
 }
 
 /// Chance that a cell passes, whose residue is so many times the noise. The radar compares it with its map of the ground, which is wrong by
@@ -25,7 +27,7 @@ fn residue_of(class: usize) -> f64 {
 fn chance(residue: f64, map_error_db: f64, rise: f64) -> f64 {
     let raised = THRESHOLD * (1.0 + (rise - 1.0) * residue / (1.0 + residue)) * (1.0 + residue);
     let total: f64 = ERRORS.iter().map(|(_, weight)| weight).sum();
-    ERRORS.iter().map(|(error, weight)| weight / total * exp(-raised / (1.0 + residue * power(error * map_error_db)))).sum()
+    ERRORS.iter().map(|(error, weight)| weight / total * exp(-raised / (1.0 + residue * from_db(error * map_error_db)))).sum()
 }
 
 /// Expected number for each class of residue.
