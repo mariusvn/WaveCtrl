@@ -31,7 +31,7 @@ pub fn paint(painter: &Painter, view: &View, relief: Option<&Relief>, theme: &Th
     paint_with(painter, view, relief, Vec::new(), theme, canvas);
 }
 
-/// Same, with what radars receive between the ground and the canvas.
+/// Same, with what radars receive or see over the ground: the relief, then the first shapes of the canvas (`Canvas::ground_count`).
 pub fn paint_with(painter: &Painter, view: &View, relief: Option<&Relief>, polars: Vec<PolarLayer>, theme: &Theme, canvas: Canvas) {
     let scope = ScopeCallback {
         view: *view,
@@ -40,6 +40,7 @@ pub fn paint_with(painter: &Painter, view: &View, relief: Option<&Relief>, polar
         land: theme.land,
         relief_light: theme.relief_light,
         relief_shade: theme.relief_shade,
+        ground_count: canvas.ground_count.min(canvas.instances.len()),
         instances: canvas.instances,
         frame_part: AtomicUsize::new(usize::MAX),
     };
@@ -77,6 +78,7 @@ struct ScopeCallback {
     relief_light: Color32,
     relief_shade: Color32,
     instances: Vec<Instance>,
+    ground_count: usize,
     /// Index in `ScopeResources::frame_parts`, known once prepared.
     frame_part: AtomicUsize,
 }
@@ -194,6 +196,16 @@ impl CallbackTrait for ScopeCallback {
         render_pass.set_bind_group(1, relief.map_or(&resources.no_relief, |relief| &relief.bind_group), &[]);
         render_pass.draw(0..3, 0..1);
 
+        let draw_shapes = |render_pass: &mut wgpu::RenderPass<'static>, shapes: std::ops::Range<usize>| {
+            if !shapes.is_empty() {
+                render_pass.set_pipeline(&resources.shape_pipeline);
+                render_pass.set_vertex_buffer(0, part.instances.slice(..));
+                render_pass.draw(0..6, shapes.start as u32..shapes.end as u32);
+            }
+        };
+        // the sea is a shape of the map: without any radar picture, all of them go at once
+        let first_over = if part.polars.is_empty() { 0 } else { self.ground_count };
+        draw_shapes(render_pass, 0..first_over);
         if !part.polars.is_empty() {
             render_pass.set_pipeline(&resources.polar_pipeline);
             for polar in &part.polars {
@@ -201,12 +213,7 @@ impl CallbackTrait for ScopeCallback {
                 render_pass.draw(0..3, 0..1);
             }
         }
-
-        if !self.instances.is_empty() {
-            render_pass.set_pipeline(&resources.shape_pipeline);
-            render_pass.set_vertex_buffer(0, part.instances.slice(..));
-            render_pass.draw(0..6, 0..self.instances.len() as u32);
-        }
+        draw_shapes(render_pass, first_over..self.instances.len());
     }
 }
 
@@ -502,6 +509,7 @@ mod tests {
             relief_light: Color32::WHITE,
             relief_shade: Color32::BLACK,
             instances: Vec::new(),
+            ground_count: 0,
             frame_part: AtomicUsize::new(0),
         };
         let globals = callback.globals(&ScreenDescriptor { size_in_pixels: [2488, 1668], pixels_per_point: 2.0 });

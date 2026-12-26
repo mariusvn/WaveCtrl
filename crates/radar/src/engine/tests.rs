@@ -2,7 +2,7 @@ use super::*;
 use crate::stage::Stage;
 use picture::geometry::{METRES_PER_NM, offset};
 use std::sync::Arc;
-use world::{Mount, Object, ObjectId, Recording, Sample, Side, Station, World};
+use world::{Mount, Object, ObjectId, Recording, Sample, Side, Station, Terrain, World};
 
 /// One radar at the origin, 25 m high unless its table says otherwise, over a sea without waves.
 struct Sky {
@@ -34,6 +34,10 @@ impl Default for Flight {
 impl Sky {
     /// Each flight is where it is said to be at `NOON_S`.
     fn new(radar: &str, flights: &[Flight]) -> Sky {
+        Sky::with_mast(radar, 25.0, flights)
+    }
+
+    fn with_mast(radar: &str, mast_m: f64, flights: &[Flight]) -> Sky {
         let object = |(index, flight): (usize, &Flight)| {
             let place = offset([0.0, 0.0], flight.bearing_deg, flight.range_nm * METRES_PER_NM);
             let at = |time_s: f64| {
@@ -51,7 +55,7 @@ impl Sky {
             }
         };
         let recording = Recording { duration_s: 400.0, objects: flights.iter().enumerate().map(object).collect(), ..Recording::default() };
-        let station = Station { name: "Test".into(), kind: radar.into(), mount: Mount::Fixed { position: [0.0, 0.0], mast_m: 25.0 }, side: Side::Blue };
+        let station = Station { name: "Test".into(), kind: radar.into(), mount: Mount::Fixed { position: [0.0, 0.0], mast_m }, side: Side::Blue };
         let world = World { recording, terrain: Terrain::flat(), stations: vec![station], airports: Vec::new() };
         Sky { stage: Stage::new(Arc::new(world), Side::Blue) }
     }
@@ -124,10 +128,26 @@ fn a_helicopter_that_hovers_becomes_ground_and_its_blades_show_it_to_old_radars(
     let hovering = || Flight { kind: "Ka-50", tags: &["Air", "Rotorcraft"], speed_kt: 0.0, altitude_m: 500.0, range_nm: 12.0, ..Flight::default() };
     let modern = Sky::new("Approach", &[hovering()]);
     assert!(matches!(modern.reason(), Some(Reason::TooSlow { is_hovering: true, .. })), "{:?}", modern.reason());
-    assert_eq!(modern.seen(), 0);
+    // a blade that flashes at the right moment, once in a while: never enough for a track
+    assert!(modern.seen() < 5, "{}", modern.seen());
     // above the sea some heights lie between two lobes
     let seen = [400.0, 700.0, 1000.0, 1300.0].map(|altitude_m| Sky::new("p-19 s-125 sr", &[Flight { altitude_m, ..hovering() }]).seen());
     assert!(seen.iter().any(|count| *count > 5), "{seen:?}");
+}
+
+#[test]
+fn a_radar_in_flight_sees_what_flies_under_it() {
+    for (radar, nearest_nm) in [("E-3A", 10.0), ("A-50", 10.0), ("KJ-2000", 10.0), ("E-2C", 20.0), ("E-2D", 20.0)] {
+        for altitude_m in [500.0, 5000.0] {
+            for range_nm in [nearest_nm, 30.0] {
+                let sky = Sky::with_mast(radar, 9000.0, &[Flight { altitude_m, range_nm, ..Flight::default() }]);
+                assert!(sky.reason().is_none() && sky.seen() > 60, "{radar} at {altitude_m} m, {range_nm} NM: {:?}, {}", sky.reason(), sky.seen());
+            }
+        }
+    }
+    // too steep for a fan that is not moved: the reason and the coverage say the same
+    let under = Sky::with_mast("E-2C", 9000.0, &[Flight { altitude_m: 500.0, range_nm: 12.0, ..Flight::default() }]);
+    assert_eq!(under.reason(), Some(Reason::BelowBeam));
 }
 
 #[test]
@@ -145,6 +165,24 @@ fn a_transponder_needs_neither_echo_nor_speed_but_a_clear_view() {
     };
     assert!(coded(20.0, 3000.0) > 17 && coded(100.0, 10_000.0) > 17);
     assert_eq!((coded(50.0, 100.0), coded(130.0, 10_000.0)), (0, 0));
+}
+
+#[test]
+fn an_answer_comes_from_as_far_as_the_delay_of_its_transponder_says() {
+    for index in 0..5 {
+        let altitude_m = 3000.0 + f64::from(index);
+        let sky = Sky::new("Approach", &[Flight { altitude_m, squawks: vec![(0.0, Some(4201))], ..Flight::default() }]);
+        let truth_m = (20.0 * METRES_PER_NM).hypot(altitude_m - 25.0 - drop_m(20.0 * METRES_PER_NM));
+        let gaps_m: Vec<f64> = sky.with_looks(0, |looks| {
+            let mut findings = Findings::default();
+            // the same aircraft, with the same transponder, turn after turn
+            (0..400).for_each(|turn| OurModel.observe(&[Look { turn, ..looks[0] }], &mut findings));
+            findings.plots.iter().filter(|plot| plot.code().is_some()).map(|plot| plot.slant_range_m - truth_m).collect()
+        });
+        let expected_m = answer::transponder_delay_us(chance::mix(sky.stage.flyers[0].entropy)) * 1e-6 * wave::LIGHT_MPS / 2.0;
+        let mean_m = gaps_m.iter().sum::<f64>() / gaps_m.len() as f64;
+        assert!(gaps_m.len() > 350 && (mean_m - expected_m).abs() < 6.0, "{mean_m} m for {expected_m}");
+    }
 }
 
 #[test]
@@ -168,6 +206,15 @@ fn an_aircraft_on_its_wheels_is_for_the_surface_radars() {
 }
 
 #[test]
+fn a_slow_helicopter_near_the_ground_is_seen_or_there_is_a_reason() {
+    let flying = |altitude_m: f64| Sky::new("Approach", &[Flight { kind: "Mi-24P", tags: &["Air", "Rotorcraft"], speed_kt: 45.0, altitude_m, range_nm: 4.0, ..Flight::default() }]);
+    let above = flying(45.0);
+    assert!(above.reason().is_none() && above.seen() > 60, "{:?}, {}", above.reason(), above.seen());
+    let rolling = flying(10.0);
+    assert!(matches!(rolling.reason(), Some(Reason::InGround { missing_db }) if missing_db >= 0.0) && rolling.seen() == 0, "{:?}", rolling.reason());
+}
+
+#[test]
 fn two_aircraft_side_by_side_are_one_echo_and_apart_two() {
     let echoes = |apart_nm: f64| {
         let pair = [Flight::default(), Flight { range_nm: 20.0 + apart_nm, ..Flight::default() }];
@@ -176,6 +223,37 @@ fn two_aircraft_side_by_side_are_one_echo_and_apart_two() {
     };
     assert!(echoes(0.03) < 1.1, "{}", echoes(0.03));
     assert!(echoes(0.6) > 1.8, "{}", echoes(0.6));
+}
+
+#[test]
+fn whoever_gave_the_echo_that_goes_with_an_answer_was_detected() {
+    let pair = [Flight { squawks: vec![(0.0, Some(4201))], ..Flight::default() }, Flight { altitude_m: 3010.0, ..Flight::default() }];
+    let sky = Sky::new("Approach", &pair);
+    let detections = |turn: u64| {
+        sky.with_looks(turn, |looks| {
+            let mut findings = Findings::default();
+            OurModel.observe(looks, &mut findings);
+            assert_eq!(findings.plots.len(), 1, "the two are one echo, and it goes with the answer");
+            findings.detected
+        })
+    };
+    let of_the_silent_one = (0..50).filter(|&turn| detections(turn).contains(&1)).count();
+    assert!((10..=40).contains(&of_the_silent_one), "{of_the_silent_one}");
+}
+
+#[test]
+fn the_height_of_two_echoes_in_one_is_that_of_their_middle() {
+    let at = |altitude_m: f64| Flight { altitude_m, range_nm: 30.0, ..Flight::default() };
+    let sky = Sky::new("FPS-117", &[at(4000.0), at(7000.0)]);
+    let machine = machine(sky.stage.sites[0].model.radar);
+    let of_turn = |turn: u64| {
+        sky.with_looks(turn, |looks| {
+            let alike = |look: usize| Echoing { look, range_m: 55_560.0, bearing_deg: 90.0, strength: 1e4, phase_turns: 0.0, away_mps: -200.0, is_turning: false, amplitude: [1.0, 0.0] };
+            play(looks, machine, &[alike(0), alike(1)], &mut Workspace::default(), &mut Probe::default())[0].plot.height.unwrap().altitude_ft * METRES_PER_FOOT
+        })
+    };
+    let mean_m = (0..100).map(of_turn).sum::<f64>() / 100.0;
+    assert!((mean_m - 5500.0).abs() < 100.0, "{mean_m}");
 }
 
 #[test]
@@ -204,5 +282,40 @@ fn speed_of_a_look() {
         const TURNS: u64 = 2000;
         let seen: usize = (0..TURNS).map(|turn| sky.plots(turn).len()).sum();
         println!("{radar}: {:.1} us a look, seen {seen} times of {TURNS}", start.elapsed().as_secs_f64() * 1e6 / TURNS as f64);
+    }
+}
+
+/// One radar at Senaki, and aircraft everywhere over the hills around.
+fn over_the_hills(radar: &str) -> Stage {
+    let terrain = Terrain::parse(include_bytes!("../../../../samples/senaki.terrain")).unwrap();
+    let aircraft = |index: u64| {
+        let (bearing_deg, range_m) = (index as f64 * 137.5, 5000.0 + (index % 40) as f64 * 1500.0);
+        let place = offset([0.0, 0.0], bearing_deg, range_m);
+        let sample = |time_s: f64| Sample::new(time_s, offset(place, bearing_deg + 90.0, 100.0 * (time_s - NOON_S)), terrain.height_m(place) + 150.0, bearing_deg + 90.0);
+        Object { id: ObjectId(index + 1), kind: "Su-25T".into(), tags: vec!["Air".into()], side: Some(Side::Red), samples: vec![sample(0.0), sample(400.0)], ..Object::default() }
+    };
+    let recording = Recording { duration_s: 400.0, objects: (0..200).map(aircraft).collect(), ..Recording::default() };
+    let station = Station { name: "Test".into(), kind: radar.into(), mount: Mount::Fixed { position: [0.0, 0.0], mast_m: 25.0 }, side: Side::Blue };
+    Stage::new(Arc::new(World { recording, terrain: terrain.clone(), stations: vec![station], airports: Vec::new() }), Side::Blue)
+}
+
+/// Rule 1: what the ground sends back must not gather around who is hidden there.
+#[test]
+fn the_ground_alone_makes_no_plot_around_an_aircraft_that_sends_nothing_back() {
+    for radar in ["p-19 s-125 sr", "55G6 EWR", "Hawk sr", "Approach"] {
+        let stage = over_the_hills(radar);
+        let machine = machine(stage.sites[0].model.radar);
+        let antenna = stage.antenna_at(&stage.sites[0], NOON_S).unwrap();
+        let (mut workspace, mut found) = (Workspace::default(), 0);
+        for flyer in &stage.flyers {
+            let state = stage.world.recording.objects[flyer.object].state_at(NOON_S).unwrap();
+            for turn in 0..20 {
+                let look = Look { turn, ..stage.look(0, antenna, flyer, &state, NOON_S) };
+                let (range_m, bearing_deg) = (distance_m(antenna.position, state.position), bearing_deg(antenna.position, state.position));
+                let silent = Echoing { look: 0, range_m, bearing_deg, strength: 1e-12, phase_turns: 0.0, away_mps: 0.0, is_turning: false, amplitude: [0.0; 2] };
+                found += play(&[look], machine, &[silent], &mut workspace, &mut Probe::default()).len();
+            }
+        }
+        assert_eq!(found, 0, "{radar}");
     }
 }

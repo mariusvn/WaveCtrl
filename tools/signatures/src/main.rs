@@ -7,7 +7,7 @@ mod shape;
 mod surface;
 mod vector;
 
-use cells::{BANDS, Cells, is_up_to_date, result_path};
+use cells::{BANDS, Cells, is_up_to_date, optics_key, result_path};
 use shape::Shape;
 use std::path::{Path, PathBuf};
 
@@ -72,11 +72,12 @@ fn compute(shape: &Shape, results: &Path, threads: usize) -> Result<(), String> 
     if shape.flat_m2.is_some() {
         return Ok(());
     }
+    let key = optics_key(shape);
     for (band, frequency_hz) in BANDS {
         let result = result_path(results, shape, band);
-        if !is_up_to_date(&result, &shape.key) {
+        if !is_up_to_date(&result, &key) {
             let start = std::time::Instant::now();
-            Cells::compute(shape, frequency_hz, threads).write(&result, &shape.key).map_err(|error| error.to_string())?;
+            Cells::compute(shape, frequency_hz, threads).write(&result, &key).map_err(|error| error.to_string())?;
             println!("{} {band}: {:.0} s", shape.name, start.elapsed().as_secs_f64());
         }
     }

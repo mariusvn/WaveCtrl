@@ -139,7 +139,7 @@ impl Replay {
         self.end_s = self.end_s.max(settled_s);
         let old_s = self.end_s - FULL_DETAIL_S;
         if old_s - self.thinned_until_s >= THIN_EVERY_S {
-            Arc::make_mut(&mut self.stage.world).recording.thin(self.thinned_until_s, old_s);
+            self.stage.thin(self.thinned_until_s, old_s);
             // a line between two samples begins before
             self.front.doubt(self.thinned_until_s - THIN_EVERY_S);
             self.thinned_until_s = old_s;

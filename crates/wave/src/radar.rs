@@ -104,7 +104,7 @@ pub enum Chain {
 pub enum Elevation {
     /// One beam; above it, the strength falls so that an aircraft at a constant height keeps its echo, up to `highest_elevation_deg`.
     Fan,
-    /// Beams one above the other, or one that is moved: full strength wherever the aircraft is between the lowest and the highest.
+    /// Beams one above the other, or one that is moved: full strength from the middle of the lowest one up to `highest_elevation_deg`.
     Stacked,
 }
 

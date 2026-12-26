@@ -85,7 +85,7 @@ pub struct Answer {
     pub altitude: Reading,
     /// A valid answer in mode 4.
     pub is_friend: bool,
-    /// To add to the true ones.
+    /// To add to the true ones; that of the range holds the delay of the transponder.
     pub range_error_m: f64,
     pub bearing_error_deg: f64,
     pub margins: Margins,

@@ -185,7 +185,7 @@ fn side_of(server: &Server) -> Side {
 }
 
 /// Too long for the interface's thread.
-fn prepare(batch: Batch, client: Client, server: &Server, chart: &Chart, repaint: impl Fn() + Send + 'static) -> Result<Session, String> {
+fn prepare(batch: Batch, client: Client, server: &Server, chart: &Chart, repaint: impl Fn() + Send + Sync + 'static) -> Result<Session, String> {
     let mut recording = Recording::default();
     recording.add(batch.piece);
     if recording.title.is_empty() {

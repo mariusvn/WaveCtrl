@@ -55,7 +55,7 @@ fn polar_color(position: vec2<f32>) -> vec4<f32> {
         let farther = polar_cell(min(distance + step_m, polar.range_m), bearing).r;
         let aside = polar_cell(distance, fract(bearing + step_m / (TURN * max(distance, step_m)))).r;
         let steepness = length(vec2<f32>(farther - both.r, aside - both.r));
-        let line = max(contour(both.r, 0.5, steepness, 1.6), 0.45 * contour(both.r, 0.9, steepness, 1.0)) * edge;
+        let line = contour(both.r, 0.5, steepness, 1.6) * edge;
         let fill = polar.color * both.r * polar.strength * edge;
         return fill * (1.0 - line) + polar.second_color * line;
     }

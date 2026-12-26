@@ -1,4 +1,4 @@
-//! The five views of the window, one tab each, and the panels of each one.
+//! The five views of the window, one tab each, the inspector that opens from them, and the panels of each one.
 
 use i18n::tr;
 use ui::panels::{Dock, PanelState, Panels};
@@ -10,10 +10,13 @@ pub enum Mode {
     Coverage,
     Approach,
     Debrief,
+    /// No tab: opened for one radar, then left for the view one came from.
+    Inspector,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 5] = [Mode::Control, Mode::Labels, Mode::Coverage, Mode::Approach, Mode::Debrief];
+    pub const TABS: [Mode; 5] = [Mode::Control, Mode::Labels, Mode::Coverage, Mode::Approach, Mode::Debrief];
+    pub const ALL: [Mode; 6] = [Mode::Control, Mode::Labels, Mode::Coverage, Mode::Approach, Mode::Debrief, Mode::Inspector];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -22,6 +25,7 @@ impl Mode {
             Mode::Coverage => tr!("Coverage"),
             Mode::Approach => tr!("Approach"),
             Mode::Debrief => tr!("Debrief"),
+            Mode::Inspector => tr!("Inspector"),
         }
     }
 
@@ -33,6 +37,7 @@ impl Mode {
             Mode::Coverage => [380.0, 250.0, 221.0],
             Mode::Approach => [344.0, 250.0, 193.0],
             Mode::Debrief => [380.0, 250.0, 172.0],
+            Mode::Inspector => [380.0, 250.0, 200.0],
         }
     }
 
@@ -60,10 +65,15 @@ impl Mode {
             (Mode::Approach, BrokenOff) => in_column(100.0),
             (Mode::Approach, Spacing) => Some((Dock::Bottom, 193.0)),
             (Mode::Debrief, Unseen) => in_column(170.0),
-            (Mode::Debrief, Why) => in_column(230.0),
+            (Mode::Debrief, Why) => in_column(360.0),
             (Mode::Debrief, Check) => in_column(130.0),
             (Mode::Debrief, Done) => in_column(400.0),
             (Mode::Debrief, Timeline) => Some((Dock::Bottom, 172.0)),
+            (Mode::Inspector, InspectedRadar) => in_column(190.0),
+            (Mode::Inspector, AircraftInRange) => in_column(600.0),
+            (Mode::Inspector, EchoStrength) => in_column(290.0),
+            (Mode::Inspector, TurnAfterTurn) => in_column(110.0),
+            (Mode::Inspector, Measures) => in_column(170.0),
             _ => None,
         }
     }
@@ -126,18 +136,25 @@ pub enum Panel {
     Plugin2,
     Plugin3,
     Plugin4,
+    // Inspector
+    InspectedRadar,
+    EchoStrength,
+    TurnAfterTurn,
+    Measures,
+    AircraftInRange,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 26] = [
+    pub const ALL: [Panel; 31] = [
         Panel::Flight, Panel::SayNow, Panel::Sequence, Panel::Radio, Panel::Coordination, Panel::Radars, Panel::Controllers, Panel::Detection, Panel::CoverageRadars, Panel::ChosenPoint,
         Panel::RadarDetails, Panel::Answers, Panel::LineOfSight, Panel::ApproachSettings, Panel::BrokenOff, Panel::Spacing, Panel::Unseen, Panel::Why, Panel::Check, Panel::Done, Panel::Timeline, Panel::Sectors,
-        Panel::Plugin1, Panel::Plugin2, Panel::Plugin3, Panel::Plugin4,
+        Panel::Plugin1, Panel::Plugin2, Panel::Plugin3, Panel::Plugin4, Panel::InspectedRadar, Panel::EchoStrength, Panel::TurnAfterTurn, Panel::Measures, Panel::AircraftInRange,
     ];
 
     /// Which of those that plugins fill it is.
     pub fn plugin_slot(self) -> Option<usize> {
-        (self as usize).checked_sub(Panel::Plugin1 as usize)
+        let plugins = Panel::Plugin1 as usize..=Panel::Plugin4 as usize;
+        plugins.contains(&(self as usize)).then(|| self as usize - plugins.start())
     }
 
     pub fn title(self) -> &'static str {
@@ -149,9 +166,13 @@ impl Panel {
             Panel::Controllers => tr!("Controllers"),
             Panel::Detection => tr!("Detection"),
             Panel::ChosenPoint => tr!("Chosen point"),
-            Panel::RadarDetails => tr!("Radar"),
+            Panel::RadarDetails | Panel::InspectedRadar => tr!("Radar"),
+            Panel::AircraftInRange => tr!("Aircraft in range"),
+            Panel::EchoStrength => tr!("Strength of the echo"),
+            Panel::TurnAfterTurn => tr!("Turn after turn"),
+            Panel::Measures => tr!("What the radar measures"),
             Panel::Answers => tr!("What an answer tells you"),
-            Panel::LineOfSight => tr!("Line of sight"),
+            Panel::LineOfSight => tr!("Seen above the terrain"),
             Panel::SayNow => tr!("Say now"),
             Panel::Sequence => tr!("Sequence"),
             Panel::ApproachSettings => tr!("Settings"),
@@ -180,6 +201,13 @@ mod tests {
         let mut restored = Mode::Approach.panels();
         Mode::Approach.restore(&mut restored, &saved);
         assert!(!restored.state(Panel::SayNow as usize).open && restored.state(Panel::Sequence as usize).open);
+    }
+
+    #[test]
+    fn only_the_panels_of_plugins_are_theirs() {
+        let slots: Vec<usize> = Panel::ALL.iter().filter_map(|panel| panel.plugin_slot()).collect();
+        assert_eq!(slots, [0, 1, 2, 3]);
+        assert_eq!((Panel::Plugin1.plugin_slot(), Panel::Sectors.plugin_slot(), Panel::InspectedRadar.plugin_slot()), (Some(0), None, None));
     }
 
     #[test]

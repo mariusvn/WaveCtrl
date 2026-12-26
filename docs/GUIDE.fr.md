@@ -85,7 +85,16 @@ Un écho reste un écho. Un radar donne une position ; il ne dit pas « Su-27
 | Réponse valide en mode 4 | un ami, rien de plus. L'absence de réponse ne prouve rien |
 | Vous | ce que vous déclarez : hostile, neutre, un nom, un nombre d'avions |
 
-**Pourquoi un avion disparaît.** Il est passé derrière une montagne ou sous l'horizon ; il est trop loin, ou juste au-dessus du radar ; son écho est trop faible, vu de face par exemple ; il est en stationnaire, ou vole en travers du faisceau, et le radar le prend pour le sol ; ou bien le radar a été détruit. Un transpondeur s'entend même quand l'appareil est en stationnaire, mais pas à travers une montagne. Deux avions en formation serrée peuvent ne faire qu'un écho.
+**Pourquoi un avion disparaît.** Le programme calcule ce que chaque radar reçoit, à chaque tour d'antenne : l'onde part, se courbe au-dessus des crêtes, rebondit sur l'avion et revient au milieu des échos du sol. Un avion est donc rarement visible ou caché pour de bon :
+- derrière une crête ou sous l'horizon, il s'efface d'abord, et peut revenir un tour ou deux ;
+- vu de face il est petit, de côté il jette un éclat ;
+- en stationnaire, ou en travers du faisceau d'un AWACS, le radar le prend pour le sol. Un vieux radar peut encore voir les pales d'un hélicoptère ;
+- trop loin, juste au-dessus du radar, ou noyé dans les échos d'une montagne, il est perdu ;
+- en formation serrée, deux avions peuvent ne faire qu'un écho.
+
+Un transpondeur s'entend même quand l'appareil est en stationnaire, mais pas à travers une montagne, et il peut se taire un tour ou deux quand l'avion vire serré : son antenne est sous le ventre. Un radar peut aussi être détruit.
+
+**Un nouvel écho attend.** Un avion sans transpondeur apparaît à son deuxième ou troisième écho, un peu après le premier : avant, ce pourrait être un rocher.
 
 Quand plus aucun radar ne le voit, son symbole devient une croix en pointillés, qui avance au jugé. L'étiquette écrit `CST` et le nombre de secondes. Au bout d'une minute, il est retiré.
 
@@ -224,15 +233,30 @@ Approche montre alors le circuit vu de dessus et l'altitude à tenir. Si quelqu'
 
 **Couverture** (F3) trace jusqu'où chaque radar voit, à l'altitude du curseur. Cochez les radars qui vous intéressent. Cliquez un endroit de la carte : le programme dit à partir de quelle altitude on y est vu, par quel radar, et dessine la montagne qui cache le reste. C'est le moyen de savoir par où quelqu'un pourrait arriver sans être vu.
 
+**Chance d'être vu** remplace les bords par des nuances, pour un radar et une taille d'appareil, du drone à l'avion de ligne : combien de fois on le trouve à chaque tour d'antenne.
+
+**Vidéo brute** (V, ou le menu **Radar**) met sous le trafic ce que l'antenne entend avant tout tri : montagnes, mer, bruit, et les avions au milieu. **Filtré**, c'est la même après que le radar a retiré ce qui ne bouge pas.
+
 ## Débriefing
 
 ![Deux hélicoptères qu'aucun radar n'a vus](progress/debrief.png)
 
 **Débriefing** (F5) montre la vérité : en violet, les appareils qu'aucun radar n'a vus, avec la raison pour chaque radar. Ne l'ouvrez pas pendant que vous jouez si vous voulez garder la surprise.
 
+Pour l'appareil choisi, **Pourquoi** dit ce qui a manqué à chaque radar, en décibels (3 dB, c'est le double), et ce qui s'est passé pendant ses quinze derniers tours.
+
 **Montrer** choisit entre ce que vous avez vu, ce qu'aucun radar n'a vu, et les deux. **Ce que vous avez fait** liste tous les ordres : cliquez-en un pour revenir à ce moment. La frise du bas porte les conflits, la radio, les ordres et les radars perdus.
 
 **Fichier > Enregistrer l'exercice sous…** écrit les plans de vol et tous vos ordres dans un fichier. Posé à côté d'une copie de l'enregistrement, sous le même nom, il se donne à quelqu'un d'autre.
+
+## À l'intérieur d'un radar
+**L'inspecteur** (I, ou le menu **Radar**) ouvre un radar et montre comment il fonctionne, sur la mission que vous regardez. Échap revient en arrière.
+- **L'onde le long du faisceau** : une coupe de l'air, de l'antenne au bout de sa portée. Clair veut dire fort. Les rayures viennent du sol, qui fait miroir ; derrière une crête l'onde se courbe un peu vers le bas, puis c'est le noir.
+- **Ce qui revient** : un tour d'antenne, brut ou filtré.
+- **Signal et seuil** : ce que le radar entend dans une direction. Ce qui dépasse le seuil est une détection.
+- À droite, le radar, et le compte d'un écho : ce qui est parti, ce qui s'est perdu en route, ce qui reste au-dessus du bruit.
+
+Tirez le relèvement dans l'image ronde pour regarder ailleurs. Pendant une mission en direct, il n'y a que ce que vos radars ont vu ; le reste attend le Débriefing.
 
 ## L'arranger à votre goût
 
@@ -280,6 +304,7 @@ Sur un Mac, Ctrl est la touche Commande. Ctrl+F trouve un vol, un point, un rada
 | Ctrl+F ou Ctrl+Maj+P | rechercher |
 | F6, F7, F8 | prendre en charge, transférer, acquitter |
 | Ctrl+Z, Ctrl+Y | annuler le dernier ordre, le redonner |
+| V, I | vidéo brute, inspecteur de radar |
 | S, M, P, H | sélectionner, distance et relèvement, séparation minimale, cercle de séparation |
 | `+` et `-`, Home (↖) | zoomer, centrer sur votre position |
 | Fin | l'aéroport de près |
@@ -315,7 +340,7 @@ Dans le premier dossier : `app.ron` (préférences, vues enregistrées, fenêtr
 
 **Un panneau ou une fenêtre a disparu.** F11 remontre les panneaux, et **Affichage > Panneaux** ramène celui que vous avez fermé. Les fenêtres posées sur l'écran radar (Arrivées dans le secteur, Finale vue de côté, Alertes) sont dans le menu **Affichage**.
 
-**Les radars sont-ils ceux de DCS ?** Non. Portées, tailles d'écho et vitesses minimales sont des valeurs plausibles, pas encore vérifiées avec DCS.
+**Les radars sont-ils ceux de DCS ?** Non. Ils sont plus proches des vrais : DCS décide avec des règles simples, WaveCtrl calcule l'onde. Portées, puissances et faisceaux ont été publiés pour beaucoup de ces radars, et sont supposés pour d'autres ; les échos des avions sont calculés à partir de formes simples. Rien n'a encore été comparé avec DCS. [RADAR_ENGINE.md](RADAR_ENGINE.md) explique le calcul, et [radar/](radar) dit d'où vient chaque nombre (en anglais).
 
 **Quelque chose ne va pas.** **Signaler un problème**, sur la carte d'accueil (**Aide > Carte d'accueil**). Joignez l'enregistrement si vous pouvez.
 

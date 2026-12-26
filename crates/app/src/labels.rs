@@ -8,7 +8,7 @@ mod edit;
 mod fields;
 mod library;
 mod lists;
-mod pieces;
+pub mod pieces;
 mod preview;
 mod properties;
 mod sample;
