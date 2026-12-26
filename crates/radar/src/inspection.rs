@@ -1,7 +1,35 @@
 //! What the views ask about one radar: its coverage, its raw video, the wave along a bearing, the echo of one aircraft. Rule 1 holds here
-//! too: `Stand` and `Video` hold only what the radar itself knows, `EchoStudy` is the truth and is for recordings alone.
+//! too: `Sheet`, `Video` and `Beam` hold only what the radar itself knows; `EchoStudy` and `Attempts` are the truth, for recordings alone.
+
+pub mod draft;
 
 use picture::Flat;
+
+/// What one looks at with a radar.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Aim {
+    /// Degrees from true north.
+    Bearing(f64),
+    /// By its number in the picture.
+    Track(u32),
+    /// An aircraft that no radar has: its type, and where it was. The truth, for recordings alone.
+    Unseen { kind: String, position: Flat },
+}
+
+/// Echoes that a controller knows the size of, more or less.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum UsualEcho {
+    #[default]
+    FighterAhead,
+    FighterAside,
+    Transport,
+    Helicopter,
+    Drone,
+}
+
+impl UsualEcho {
+    pub const ALL: [UsualEcho; 5] = [UsualEcho::FighterAhead, UsualEcho::FighterAside, UsualEcho::Transport, UsualEcho::Helicopter, UsualEcho::Drone];
+}
 
 /// The radar's own sheet, as its maker would write it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -60,8 +88,6 @@ pub struct Video {
     pub raw: TwoTurns,
     /// Once still echoes are taken away.
     pub filtered: TwoTurns,
-    /// Decibels over the noise of a byte of 0 and of 255.
-    pub scale_db: [f32; 2],
 }
 
 /// Bearing after bearing, clockwise from north.
@@ -69,6 +95,8 @@ pub struct Video {
 pub struct TwoTurns {
     pub now: Vec<u8>,
     pub before: Vec<u8>,
+    /// Decibels over the noise of a byte of 0 and of 255.
+    pub scale_db: [f32; 2],
 }
 
 /// The signal along one bearing, in decibels over the noise, one value for each cell of `Sheet::cell_m`.
@@ -78,6 +106,17 @@ pub struct SignalLine {
     pub raw_db: Vec<f32>,
     pub filtered_db: Vec<f32>,
     pub threshold_db: Vec<f32>,
+}
+
+/// The last time that the beam of a radar passed a bearing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Beam {
+    /// Index in `Picture::radars`.
+    pub radar: usize,
+    pub time_s: f64,
+    /// From true north.
+    pub bearing_deg: f64,
+    pub signal: SignalLine,
 }
 
 /// Distance against speed around one aircraft.
@@ -144,7 +183,33 @@ pub struct EchoStudy {
     pub passes: Vec<Pass>,
     pub measured: Option<Measured>,
     pub speeds: Option<RangeDoppler>,
-    pub signal: SignalLine,
+}
+
+/// The last turns of one radar over an aircraft that it did not see: the truth, for recordings alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attempts {
+    /// Name of the radar.
+    pub radar: String,
+    /// The oldest first; none when it does not work.
+    pub passes: Vec<Pass>,
+}
+
+impl Attempts {
+    /// What the echo lacks in the mean, in decibels.
+    pub fn missing_db(&self) -> Option<f64> {
+        let count = self.passes.len() as f64;
+        let missing_db = self.passes.iter().map(|pass| f64::from(pass.needed_db - pass.strength_db)).sum::<f64>() / count;
+        (count > 0.0).then_some(missing_db.max(0.0))
+    }
+}
+
+/// What a radar sees above one place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Above {
+    /// It sees the echo one turn in two from this altitude on; none: at no altitude.
+    pub half_from_m: Option<f64>,
+    /// In one turn, 0 to 1, at the altitude that was asked.
+    pub chance: f64,
 }
 
 /// What the plot of the last turn said, with its errors: one standard deviation.

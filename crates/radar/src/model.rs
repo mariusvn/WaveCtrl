@@ -49,11 +49,19 @@ impl RadarModel {
     }
 }
 
+fn radar_table() -> &'static [RadarModel] {
+    static TABLE: OnceLock<Vec<RadarModel>> = OnceLock::new();
+    TABLE.get_or_init(|| ron::from_str(RADARS).expect("a test reads data/radars.ron"))
+}
+
 /// The radar that stands for a DCS type, or for "Approach".
 pub fn radar_model(kind: &str) -> Option<&'static RadarModel> {
-    static TABLE: OnceLock<Vec<RadarModel>> = OnceLock::new();
-    let table = TABLE.get_or_init(|| ron::from_str(RADARS).expect("a test reads data/radars.ron"));
-    table.iter().find(|model| model.kinds.iter().any(|known| known == kind))
+    radar_table().iter().find(|model| model.kinds.iter().any(|known| known == kind))
+}
+
+/// Same, from what the controller is told: `RadarStatus::kind`.
+pub(crate) fn radar_shown_as(kind: &str) -> Option<&'static RadarModel> {
+    radar_table().iter().find(|model| model.shown_as == kind)
 }
 
 /// Radar cross-section seen from three sides.
@@ -74,16 +82,16 @@ struct TypeEcho {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EchoTable {
+pub(crate) struct EchoTable {
     types: Vec<TypeEcho>,
-    fighter: Echo,
-    heavy: Echo,
+    pub fighter: Echo,
+    pub heavy: Echo,
     light: Echo,
-    helicopter: Echo,
-    drone: Echo,
+    pub helicopter: Echo,
+    pub drone: Echo,
 }
 
-fn echo_table() -> &'static EchoTable {
+pub(crate) fn echo_table() -> &'static EchoTable {
     static TABLE: OnceLock<EchoTable> = OnceLock::new();
     TABLE.get_or_init(|| ron::from_str(ECHOES).expect("a test reads data/echoes.ron"))
 }
